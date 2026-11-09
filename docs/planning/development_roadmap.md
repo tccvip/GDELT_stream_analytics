@@ -1,6 +1,6 @@
 # Incremental development roadmap
 
-Status: proposed sequence; only Phase 0.1/0.2 documentation is authorized by the current task. No dates or delivery-duration estimates are committed.
+Status: proposed sequence with Candidate A selected as the preferred baseline, pending [ADR-001 approval](../architecture/adr/ADR-001-spark-hybrid-baseline.md). The current review authorizes documentation refinement and a proposed ADR only, not prototype execution, application code or infrastructure. No dates or delivery-duration estimates are committed.
 
 ## Phase 0 — discovery and architecture review
 
@@ -8,16 +8,18 @@ Status: proposed sequence; only Phase 0.1/0.2 documentation is authorized by the
 
 **0.2 Architecture exploration:** produced pattern/technology alternatives, two candidates, requirement coverage, a comparison, an unapproved recommendation, logical contracts and experiment plans. See [review recommendation](../architecture/recommended_architecture.md).
 
-**0.3 Review gate:** discuss and explicitly approve or revise the architecture before application implementation. Create numbered ADRs for accepted significant decisions. Record remaining hypotheses as validation gates rather than claiming they are resolved.
+**0.3 Review gate:** review the refined preferred Candidate A and explicitly approve or revise [proposed ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md) before application implementation. Record accepted scope and outstanding validation gates; baseline preference is not final architecture approval. Candidate B stays conditional under its documented reconsideration criteria.
+
+**0.4 Compatibility gate, planned:** after separate authorization, execute [P01–P09](storage_compatibility_prototype.md) in small staged local sessions, followed by distributed cases when hosts exist. Validate the pinned Spark/Iceberg/PostgreSQL JDBC catalog/S3 store and actual checkpoint connector, including interrupted commits and worker permissions. Retain Iceberg as preferred while testing. A proposed ADR and prototype specification do not establish compatibility or authorize deployment.
 
 Suggested review agenda:
 
 1. Agree on the product's metric grains, observation-time interpretation, exact article identity, feed population and country semantics.
-2. Challenge A's bounded micro-batch recomputation against B's native state: acceptable processing delay, replay rates, operational burden and coursework expectations.
-3. Choose storage/table/serving roles provisionally, with compatibility proof required. Review MinIO's changed maintenance status and avoid assuming paid S3.
+2. Review A's exact 15m/1h/24h recomputation, serial commit-owner bottleneck and future exact 15m-cell path against H1–H7. Keep B conditional rather than reopening the preference without evidence.
+3. Retain Iceberg subject to the storage compatibility gate; choose the S3-compatible endpoint/version and confirm catalog/checkpoint connectors without assuming paid S3.
 4. Confirm local staged-development budgets and a path to multi-host compute/storage: university resources first, borrowed hardware next, credits only if verified.
-5. Approve late-data/repair semantics, completeness flags, baseline versioning, publication authority and intended recovery guarantees.
-6. Define processed-volume accounting, pilot interval, target experimental workload and numeric acceptance goals. Approve the first module and its independent tests.
+5. Review staged worker permissions, whole-window ownership, epoch/revision rejection, fail-closed commit-owner replacement, Gold acceptance/serving activation, late repair and baseline dependencies.
+6. Approve or revise processed-volume accounting, pilot interval, H1–H7 and the prototype/first-module test scope. The current documentation task does not authorize those executions.
 
 No approval question is needed merely to deliver these review documents. Implementation authorization is a later decision, not implied by the recommendation.
 
@@ -43,7 +45,7 @@ Build/test M03 separately: deterministic envelopes/routing, paced replay, offset
 
 Implement M06 for the approved candidate. For A, prove custom micro-batch retry safety and affected-window recomputation against M05. For B, prove stateful distinct counts, event-time behavior and baseline activation against the same reference. Test disorder, duplicates, late files, gaps, all-empty slots and beyond-horizon repairs.
 
-Exit: repeated replay converges to the reference, checkpoint restart works, data accounting balances, and publication generations cannot race. Measure A's 24h read cost or B's checkpoint/state size before increasing complexity.
+Exit: repeated replay converges to the reference, checkpoint restart works, data accounting balances, and publication generations cannot race. Measure A's 24h read cost, queue/repair delays and recovery under [Experiment 2A](experiment_plan.md#experiment-2a--bounded-recomputation-cost-and-15m-optimization). Any future exact 15m-cell optimization must match the initial bounded reference and meet its adoption gate; B requires a reviewed reconsideration proposal.
 
 ## Phase 4 — analytical serving and dashboard
 

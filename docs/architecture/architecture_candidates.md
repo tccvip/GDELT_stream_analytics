@@ -1,6 +1,6 @@
 # Architecture patterns and candidates — Phase 0.2
 
-Status: alternatives for discussion, not approved designs. Both candidates use the [analytical definitions](../project/business_problem.md) and [contracts](../data/preliminary_data_model.md). Architecture is evaluated against [R01–R22](../project/requirements.md), not technology popularity.
+Status: Candidate A is the user-selected preferred baseline, pending [ADR-001 approval](adr/ADR-001-spark-hybrid-baseline.md). Candidate B is retained as a conditional alternative, not an approved second pipeline. Both use the [analytical definitions](../project/business_problem.md) and [contracts](../data/preliminary_data_model.md). Architecture is evaluated against [R01–R22](../project/requirements.md), not technology popularity.
 
 ## Patterns considered
 
@@ -24,7 +24,7 @@ Pattern references: [original Lambda description](https://nathanmarz.com/blog/ho
 
 ## Candidate A — Spark hybrid with versioned lakehouse tables
 
-This proposal uses Spark Structured Streaming to consume Kafka in micro-batches and distributed Spark batch operations to maintain canonical facts and recompute affected event-time windows. Historical jobs use the same parser, validation rules and bounded aggregate functions. It deliberately begins with bounded recomputation rather than maintaining three large native streaming window states. This preserves exact distinct-document metrics and avoids assuming all batch operations are legal on streaming DataFrames.
+The preferred proposal uses Spark Structured Streaming to consume Kafka in micro-batches and distributed Spark batch operations to maintain canonical facts and recompute affected observation-time windows. Historical jobs use the same parser, validation rules and bounded aggregate functions. Keep bounded recomputation initially; [window computation](window_computation.md) defines 15m/1h/24h processing, repeated scan cost and the future exact 15m-cell path. Native streaming states or scalar sums of bucket-level distinct counts are not part of the initial design.
 
 ```mermaid
 flowchart LR
@@ -34,13 +34,16 @@ flowchart LR
     B --> P[Row publisher or isolated replay]
     P --> K[Kafka dataset topics]
     K --> S[Spark Structured Streaming micro-batches]
-    S --> V[Silver canonical Iceberg tables]
+    S --> X[Canonical commit owner]
     B --> H[Spark bounded historical jobs]
-    H --> V
+    H --> X
+    X --> V[Silver canonical Iceberg tables]
     V --> W[Shared Spark window and baseline functions]
     S --> W
     H --> W
-    W --> O[Gold Iceberg publications and baselines]
+    W --> X
+    X --> O[Gold Iceberg publications and baselines]
+    L -. ownership and publication control .-> X
     O --> E[Retryable serving publisher]
     E --> C[ClickHouse complete generations]
     C --> D[Grafana analytics]
@@ -53,15 +56,15 @@ flowchart LR
 
 **Responsibilities and end-to-end flow.** Downloader owns file completeness and original bytes; publisher converts verified files into row envelopes; Kafka provides buffering and replay. Spark owns validation, canonical deduplication, event-time aggregates and baselines. Iceberg stores reproducible analytical history; its JDBC catalog holds table metadata pointers in PostgreSQL. Gold is authoritative analytical output; ClickHouse is a rebuildable serving projection. Grafana queries approved views and Prometheus metrics. [Responsibility boundaries](component_responsibilities.md) separate these modules even if local tests execute them sequentially.
 
-**Historical ingestion and batch.** Freeze a dataset/feed/date-range manifest and checksums, download to Bronze, then let Spark read those files in bounded mode. ZIP is not assumed splittable: distribute across archives and extract/parse on workers; avoid collecting all decompressed rows on the driver. MERGE typed facts by canonical key into Silver. Build complete Gold windows and baseline versions using pinned input snapshots. Historical backfill bypasses Kafka for efficiency; a separate replay tool routes the same Bronze rows through Kafka for streaming experiments.
+**Historical ingestion and batch.** Freeze a dataset/feed/date-range manifest and checksums, download to Bronze, then let Spark read those files in bounded mode. ZIP is not assumed splittable: distribute across archives and extract/parse on workers; avoid collecting all decompressed rows on the driver. Stage typed facts and assigned window results; the single canonical commit owner applies Silver changes and accepts Gold using pinned snapshots/epoch/revision checks. Historical workers cannot directly overwrite live tables or heads. Backfill bypasses Kafka for efficiency; a separate replay tool routes the same Bronze rows through Kafka for streaming experiments. Bronze is the durable archive even after Kafka retention expires.
 
-**Incremental ingestion and streaming.** Poll latest manifests but periodically reconcile missed intervals against history. Files become publishable only after size/checksum validation. A long-running Structured Streaming query consumes dataset topics, running shared bounded Spark functions inside `foreachBatch`: canonical Silver upserts, impacted-window computation, and durable Gold publication. A proposed 60-second trigger checks for input; do no window scans on empty batches. Current source cadence normally means new data every 15 minutes, not every trigger. Repair jobs and the live writer coordinate ownership of affected ranges.
+**Incremental ingestion and streaming.** Poll latest manifests but periodically reconcile missed intervals against history. Files become publishable only after size/checksum validation. A long-running Structured Streaming query runs shared bounded Spark functions inside `foreachBatch`: submit fact changes to the canonical commit owner, compute assigned windows and request validated Gold acceptance. A proposed 60-second trigger checks for input; skip scans unless facts or due window boundaries change. Source cadence normally means new data every 15 minutes, not every trigger. [Writer coordination](data_flow.md#writer-ownership-and-fencing) serializes authoritative mutations and rejects old staged work; owner failover requires confirmed termination and uncertain-commit reconciliation.
 
 **Windows and lateness.** Compute `[T-W,T)` windows for W=15m/1h/24h, step=15m, over observation timestamps. Recompute complete group results for affected window ends from canonical Silver snapshots; use bounded `countDistinct` for documents and explicit event-document grain. Include denominator/empty-window metadata. Initially hot-recompute window ends within a proposed two-hour correction horizon; older inputs still enter Silver and enqueue historical repair. This is an application-level event-time cutoff and completeness policy, **not a claim that Spark watermarks establish source completeness**. Durable Silver is analytical state; Kafka checkpoints retain stream progress. Native stateful window operators are a later optimization requiring review and parity tests, not an implicit feature of this first design.
 
 **Bronze/Silver/Gold.** Bronze keeps original ZIP bytes and discovery evidence. Silver holds typed canonical facts and byte-preserving quarantine in Parquet-backed Iceberg. Gold holds full metric/window generations, baseline versions and burst results. Daily partitioning and scheduled compaction avoid one partition/file per entity or window. Keep publication metadata separate from raw-data immutability.
 
-**Serving and consistency.** A retryable publisher copies committed Gold generations to ClickHouse and marks them visible after verifying completeness. Dashboard views select exactly one authoritative generation per metric/window; they never sum revisions. Repair supersedes a provisional window as a complete unit. No distributed transaction across Kafka, Iceberg and ClickHouse is assumed. See [failure flow](data_flow.md) for commit ordering and fencing.
+**Serving and consistency.** A retryable publisher copies only accepted Gold generations to ClickHouse, verifies the whole payload, then mirrors an authorized monotonic activation sequence. Dashboard views select one active generation per whole metric/window, never revisions summed together. Unaccepted/incomplete/wrong-revision candidates remain invisible; a delayed older activation cannot displace a newer visible one. The last good accepted as-of result may remain visible while correction/export is pending. No distributed transaction across Kafka, Iceberg and ClickHouse is assumed. See [failure flow](data_flow.md).
 
 **Recovery.** Producer delivery is at least once across file replays; stable row and business keys make retries detectable. `foreachBatch` must be made retry-safe through deterministic Silver upserts, durable batch plans and publication identities. Restart with the same checkpoint and offsets; a lost checkpoint requires replay into a new generation and reconciliation. ClickHouse outages do not invalidate already committed Gold. History and late-data repair remain possible after Kafka retention expires because Bronze is retained.
 
@@ -69,11 +72,11 @@ flowchart LR
 
 **Distributed strategy.** Multi-node Kubernetes schedules a Spark driver and multiple executors, replicated Kafka, durable catalog/ledger and distributed object storage. Prefer university resources; evaluate SeaweedFS or existing Ceph rather than assuming paid S3. Kafka replicas and storage replicas reside on separate hosts. An initial single ClickHouse serving node is rebuildable; replication is optional unless serving availability is required. Scheduled Jobs/CronJobs handle gap scans, baselines, repairs and maintenance.
 
-**Main trade-off.** Recomputing a 24-hour range per nonempty micro-batch increases read/shuffle cost. It is easier to compare with a batch reference but may limit high-rate replay. Test that cost before adopting the design. A 15-minute aggregate-cell optimization can reduce repeated scans later, provided exact distinct semantics and corrections remain correct.
+**Main trade-off.** Repeated 24h scans, distinct shuffles and serial canonical commit work may limit replay/repair throughput. [Experiment 2A](../planning/experiment_plan.md#experiment-2a--bounded-recomputation-cost-and-15m-optimization) compares the initial exact computation with tuned bounded work and any future exact 15m-cell/membership optimization. [H1–H7](../planning/experiment_plan.md#provisional-numerical-targets) are provisional numerical hypotheses; no capacity or exactly-once result is claimed. Iceberg stays preferred subject to the [storage prototype](../planning/storage_compatibility_prototype.md).
 
 ## Candidate B — Flink speed path and separate Spark historical path
 
-This is a Lambda-style proposal with continuous stateful streaming, independent bounded history, and an explicit authority handoff. It uses immutable Parquet generations with manifests rather than requiring a lakehouse catalog. The two runtimes can be tuned independently; schema and analytical meaning are shared, while execution implementations may differ.
+This conditional Lambda-style alternative has continuous stateful streaming, independent bounded history, and an explicit authority handoff. It uses immutable Parquet generations with manifests rather than requiring a lakehouse catalog. The two runtimes can be tuned independently; schema and analytical meaning are shared, while execution implementations may differ. It is retained for the [Flink reconsideration criteria](architecture_comparison.md#flink-reconsideration-criteria), not for parallel implementation now.
 
 ```mermaid
 flowchart LR

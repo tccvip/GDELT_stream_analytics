@@ -1,8 +1,17 @@
 # Recommended architecture for review
 
-**Status: proposed, not approved.** Recommend Candidate A: Kafka + Spark Structured Streaming and bounded Spark jobs + versioned lakehouse storage + a rebuildable analytical serving layer. [Candidates](architecture_candidates.md) and [comparison](architecture_comparison.md) describe the alternative Flink/Spark design and reasons to reconsider.
+**Status: Candidate A is the user-selected preferred baseline; architecture approval is pending.** The proposed baseline is Kafka + Spark Structured Streaming and bounded Spark jobs + versioned lakehouse storage + a rebuildable analytical serving layer. [ADR-001](adr/ADR-001-spark-hybrid-baseline.md) records the preference and approval boundary. [Candidate B](architecture_candidates.md#candidate-b--flink-speed-path-and-separate-spark-historical-path) remains a conditional alternative under the [explicit reconsideration criteria](architecture_comparison.md#flink-reconsideration-criteria).
 
 The recommendation rests on workload characteristics: quarter-hour upstream publication, historical baseline scans, exact document/event grains, reproducible corrections, and limited local development resources. A single engine can reuse bounded functions inside streaming micro-batches. This trades repeated window scans for simpler correctness and shared logic. Neither its processing latency nor its replay capacity has been measured.
+
+## Refined baseline and review commitments
+
+- Keep **bounded recomputation initially**: exact `[T-W,T)` windows for 15m/1h/24h, advancing every 15m, with per-window input snapshot vectors and complete-result generations. [Window computation](window_computation.md) defines dirty endpoints, clock/late-data handling, the estimated `96D` daily 24h-read cost, and the future 15m-cell/membership optimization. No incremental-cell implementation is implied.
+- Use **one canonical commit owner** with staging-only historical/repair workers, explicit whole-window epochs/revisions, conditional acceptance and ordered serving activation. [Ownership/fencing](data_flow.md#writer-ownership-and-fencing) deliberately pauses owner failover until the previous writer is stopped and uncertain commits are resolved. An ordinary PostgreSQL lease is not catalog-enforced fencing.
+- Retain **Iceberg as preferred, subject to prototype validation** of the exact Spark/runtime, PostgreSQL JDBC catalog, selected S3 endpoint and checkpoint connector. [Prototype cases P01–P09](../planning/storage_compatibility_prototype.md) are planned evidence, not completed tests.
+- Keep **Bronze as durable archive and Kafka as transport/replay**. Rebuilding after retention/checkpoint loss must use original Bronze identities in an isolated epoch; Kafka is not the only historical store.
+- Use the [refined identity/time/completeness contracts](../data/preliminary_data_model.md), including exact document counting across selected feeds and explicit disputed-record exclusions. "Event time" for monitoring is the declared observation clock, not an invented occurrence timestamp.
+- Test [H1–H7](../planning/experiment_plan.md#provisional-numerical-targets): proposed p95 ready-to-query <=120s, sustained 10× profiled replay with all widths, live freshness <=20m under stated source conditions, and compute-worker catch-up <=300s. The [bounded-scan experiment](../planning/experiment_plan.md#experiment-2a--bounded-recomputation-cost-and-15m-optimization) compares future cells against exact initial recomputation. All are hypotheses within a declared distributed resource envelope.
 
 ## Preliminary technology evaluation
 
@@ -27,7 +36,7 @@ Choices below are recommendations or alternatives, not an approved bill of mater
 
 **Mandatory system roles:** historical/incremental downloader and progress ledger; raw immutable storage; distributed broker; distributed batch/stream compute; canonical Silver and analytical Gold; baseline/burst functions; query serving; dashboard/monitoring; checkpoints/recovery; reproducible deployment and experiments. The specific products fulfilling these roles require approval.
 
-**Candidate A's necessary supporting components:** catalog with durable metadata, retry-safe publication and correction control, plus a scheduled repair/baseline/maintenance runner. These enable the proposed correctness design rather than adding analytics features. PostgreSQL can host both catalog and control schemas initially. ClickHouse is recommended for serving isolation; a smaller Gold-only PostgreSQL alternative remains reviewable.
+**Candidate A's necessary supporting components:** catalog with durable metadata, retry-safe publication/correction control, one logical canonical commit owner, plus a scheduled repair/baseline/maintenance runner. These are roles in the Spark/control modules, not a request for another orchestration product. PostgreSQL can host both catalog and control schemas initially. ClickHouse is recommended for serving isolation; a smaller Gold-only PostgreSQL alternative remains reviewable.
 
 **Optional:** dedicated REST catalog, schema-registry service (versioned schemas/fixtures are required regardless), workflow platform, Kafka Connect, ClickHouse replication/Keeper, custom API, richer BI, centralized log store. Promote any to mandatory only when its requirement is explicit. Final Kafka replication and distributed object storage are not optional.
 
@@ -40,6 +49,8 @@ Spark documents that [`foreachBatch` is at least once by default](https://spark.
 [Iceberg streaming reads](https://iceberg.apache.org/docs/latest/spark-structured-streaming/) consume append snapshots and do not automatically process overwrite/delete corrections. Candidate A uses bounded snapshot reads after Silver upserts; it does not stream-read a corrected Silver table while skipping changes. Iceberg maintenance includes file compaction and snapshot retention; never expire snapshots/checkpoints still needed by a live reader or experiment.
 
 Before implementation, pin a compatible Spark/Scala/JDK/Python/Iceberg runtime/FileIO/JDBC/client set, Kafka broker/client versions, storage release, ClickHouse and Grafana/plugin versions. Documentation under `latest` can move; this investigation is not an installation compatibility test. Record chosen versions and immutable image digests in the module design. Confirm checkpoint filesystem behavior against the selected engine/storage connector rather than assuming all S3-compatible systems are equivalent.
+
+The [storage compatibility prototype](../planning/storage_compatibility_prototype.md) defines lifecycle/MERGE/snapshot/evolution cases, multipart/restart checks, interrupted/unknown commit recovery, staging permissions, stale-window rejection, catalog restore and the actual checkpoint path. Run it only after separate authorization. A local endpoint pass proves interface compatibility; multi-host executor/storage recovery requires its distributed follow-up. Unsupported combinations must be changed and retested before being accepted.
 
 ## Provisional resource estimates
 
@@ -87,10 +98,10 @@ Do not create billing accounts, accept paid services or provision cloud infrastr
 ## Risks and unresolved decisions
 
 - **Blocking final experiments:** access to separate hosts, storage capacity, network and a deployment budget/credit policy. Local development can proceed after architecture approval while access is arranged.
-- **Design approval:** A versus B; whether bounded recomputation satisfies the desired latency/streaming demonstration; optional serving simplification.
+- **Design approval:** accept/refine the selected Candidate A baseline and ADR-001; approve its bounded-recomputation, single-commit-owner and serving contracts. Candidate B is conditional, not a co-equal pending selection.
 - **Data scope:** feeds, interval, retained Silver fields, cross-feed ID overlap, encoding policy and processed-volume accounting.
-- **Semantics:** acceptable lateness and repair interval, exact article identity across revisions, baseline seasonality, thresholds, completeness and publication handoff.
-- **Technical risk:** repeated 24h scans, ZIP file parallelism, data skew/theme fan-out, object-store/checkpoint compatibility, catalog availability, ClickHouse read consistency and version compatibility.
-- **Evaluation:** numeric freshness/throughput/query/recovery targets and expectations for worker failure versus node/broker loss.
+- **Semantics:** review the proposed exact-identifier/cross-feed conflict policy, two-hour hot window-end horizon, repair budget and source/quality completeness gates; baseline seasonality and thresholds remain uncalibrated.
+- **Technical risk:** repeated 24h scans, exact membership-union cost, serial commit-owner contention/failover availability, ZIP file parallelism, skew/theme fan-out, unknown commit outcomes, object-store/checkpoint compatibility, catalog restore and ClickHouse activation/read consistency.
+- **Evaluation:** approve or adjust H1–H7 and the declared infrastructure/late-arrival schedule before measuring; determine the available distributed corpus and resource envelope. No target has passed yet.
 
-Review these in the [roadmap](../planning/development_roadmap.md). No accepted ADR is created in this discovery phase because no architectural decision has been adopted. On approval, record decisions and consequences in numbered ADRs before implementation.
+Review these in the [roadmap](../planning/development_roadmap.md). [ADR-001](adr/ADR-001-spark-hybrid-baseline.md) is proposed and pending approval; selection of a preferred baseline does not accept the architecture, authorize prototype execution, or establish runtime guarantees.

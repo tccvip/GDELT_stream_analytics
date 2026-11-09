@@ -1,14 +1,14 @@
 # Architecture comparison
 
-Status: qualitative engineering assessment, not benchmark results. [Candidate A and B](architecture_candidates.md) remain proposals. Resource ranges are in the [recommendation](recommended_architecture.md#provisional-resource-estimates).
+Status: Candidate A is the user-selected preferred baseline, pending [ADR-001 approval](adr/ADR-001-spark-hybrid-baseline.md). Candidate B remains a conditional alternative. This is qualitative assessment, not benchmark evidence; resource ranges remain [provisional](recommended_architecture.md#provisional-resource-estimates).
 
 | Criterion | A: Spark hybrid + lakehouse | B: Flink speed + Spark history | Assessment for this workload |
 | --- | --- | --- | --- |
 | Functional coverage | All R01–R22 covered by design, subject to tests | All R01–R22 covered by design, subject to tests | Tie on required functions |
 | Streaming capabilities | Micro-batch arrival processing; exact bounded recomputation; more scan work | Native keyed state, timers/watermarks and incremental windows | B stronger for fine latency/state control |
 | Historical analytics | Snapshot-addressed Silver/Gold and shared Spark functions | Efficient Spark scans of immutable committed generations | A simplifies correction/input-version management; B avoids table-format service |
-| Processing correctness | One engine/shared metrics; repeatable snapshots; explicit retry/publication protocol still needed | Two implementations and historical/live authority handoff; exact distinct state needs care | A has fewer opportunities for semantic drift |
-| Scalability | Executors scale scans/shuffles, but repeated long-window reads may dominate | Streaming state scales independently from batch; skew and checkpoint I/O remain limits | B likely better at high sustained rates; unmeasured |
+| Processing correctness | Shared metrics, pinned input vectors, one canonical commit owner and conditional whole-window acceptance; implementation/tests pending | Two implementations and historical/live authority handoff; exact distinct state needs care | A reduces drift; fencing and unknown-commit recovery are explicit validation gates |
+| Scalability | Repeated 24h scans and serial commits may dominate; exact 15m-cell optimization is a future measured path | Streaming state scales independently from batch; skew and checkpoint I/O remain limits | Relative capacity unmeasured; compare all windows at fixed resources |
 | Fault tolerance | Checkpoints + canonical facts + durable Gold; idempotent custom sink required | Checkpointed state + Kafka transactional boundary; external serving still requires idempotency | Neither automatically guarantees end-to-end exactly once |
 | Operational complexity | Kafka, Spark, object storage, catalog/ledger, serving, monitoring | Kafka, Flink, Spark, object storage, ledger/manifests, serving, monitoring | A one compute runtime; B one fewer catalog interface but extra engine |
 | Development complexity | Shared batch functions inside micro-batches; publication and late repair | Cross-engine parity, state handling, baseline activation and handoff | A lower initial cost |
@@ -25,10 +25,19 @@ Replaying every historical rebuild through Kafka would exercise the same stream 
 
 Versioned tables help identify exactly which cleaned input produced a baseline or corrected window. Plain Parquet with committed manifests is a credible simpler storage alternative, represented in B. The choice is not “Parquet versus Iceberg”: Iceberg typically organizes Parquet files and metadata. A table format does not replace an object store, a catalog, or a serving database.
 
-## Conditional recommendation and reversal criteria
+## Preferred baseline after review
 
-Prefer A for review because GDELT publishes in quarter-hour batches, the mandatory analytics require exact historical comparisons, and local resources favor shared transformations and one compute engine. This is a workload argument, not measured proof of superior performance.
+The user selected A as the preferred baseline before final approval. Keep bounded recomputation initially, Iceberg subject to compatibility validation, Kafka as transport and Bronze as archive. The review adds [explicit window cost/optimization](window_computation.md), [writer/publication coordination](data_flow.md), and [H1–H7 measurement hypotheses](../planning/experiment_plan.md#provisional-numerical-targets). Shared Spark logic fits quarter-hour delivery and historical comparison; it is not measured proof of performance superiority.
 
-Reconsider B if an agreed prototype shows A cannot meet processing-latency or sustained-replay requirements within the available distributed resources, or if true continuous-state features become mandatory. Reconsider Iceberg if its catalog/version compatibility and maintenance cost outweigh the reproducibility/correction benefit. Revisit storage/deployment if no multi-host infrastructure becomes available; that blocks final distributed evidence, not permission to redefine the project as a laptop demo.
+## Flink reconsideration criteria
+
+Open a Candidate B/Flink proof-of-concept proposal if either condition is evidenced:
+
+1. With agreed distributed resources and complete representative inputs, **three matched runs** of A miss H2's p95 120s ready-to-query budget or H3's sustained 10× replay/lag budget because window recomputation/exact membership work is the measured bottleneck. First evaluate projection/pruning/compaction, intake/dirty-key batching and bounded repair scheduling (B1); assess whether exact 15m cells can meet the need within memory/storage/recovery limits. Record why those remedies failed or why a cell prototype would not address the bottleneck. Laptop OOM, insufficient source partitions or an underprovisioned object store alone do not satisfy this criterion.
+2. A newly approved requirement needs native continuous timers, complex event patterns or a materially tighter per-record latency budget that the approved Spark micro-batch approach cannot demonstrate. Name the concrete operation/SLO and why the source cadence still makes it useful; richer features by themselves are not a migration requirement.
+
+Reconsideration is not automatic adoption. Any Flink prototype must compare the same exact metrics, window endpoints, duplicate/late-data schedule, baseline versions and declared resource budget; meet the missed target and H1/recovery requirements; include historical/live reconciliation and external serving consistency; and justify the added engine, state operations and development burden. Adopt it only through a reviewed follow-on ADR. No such comparison has run.
+
+Object-store/catalog compatibility failure triggers a storage/version review, not a Flink decision. Lack of multi-host access blocks distributed evidence and does not justify shrinking the architecture to a laptop-only system. No evidence currently satisfies a Flink reconsideration trigger.
 
 Do not assign numerical weighted scores until the team agrees weights and gathers evidence. No measured throughput, cost advantage or recovery-time comparison exists yet.

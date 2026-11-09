@@ -1,16 +1,16 @@
 # Component responsibilities and interfaces
 
-Status: proposed module boundaries. Implement one authorized module at a time after architecture review. These are responsibilities, not necessarily separate deployed services.
+Status: refined Candidate A module boundaries, pending [ADR-001 approval](adr/ADR-001-spark-hybrid-baseline.md). Implement one authorized module at a time after architecture review. These are responsibilities, not necessarily separate deployed services; the canonical commit owner is a role within the Spark/control modules.
 
 | Module | Owns | Inputs → outputs | Independent validation |
 | --- | --- | --- | --- |
 | M01: source discovery/download | Interval selection, manifest snapshots, retries, checksum validation and source gaps | GDELT manifests/URLs → immutable Bronze + ingestion ledger | Fixed-file rerun, HTTP failures, corrupt ZIP/checksum, delayed file and changed content |
 | M02: contracts/normalization | Positional parsers, type/quality rules, canonical identities and country/label mappings | Raw row bytes + provenance → typed facts or quarantine | Codebook fixtures, trailing empty fields, leading zeros, invalid encoding, nulls and conflicting IDs |
 | M03: broker publication/replay | Kafka row envelopes, stable routing, acknowledgements, rate control and replay isolation | Verified Bronze → dataset topics + offset barriers | Partial publish/restart, duplicates, backpressure and rate measurement |
-| M04: canonical historical storage | Silver deduplication, snapshot/manifest versions and historical rebuild | Fixed Bronze manifests or normalized batches → canonical Silver | Same input twice, snapshot selection, cross-feed conflict and metadata restore |
+| M04: canonical historical storage | Silver deduplication, staging, canonical commit-owner permissions/serialization, snapshot receipts and historical rebuild | Fixed Bronze manifests or normalized batches → staged facts → canonical Silver | Same input twice, cross-feed conflict/retraction, unknown commit reconciliation, rejected direct worker writes and metadata restore |
 | M05: analytical definitions/baselines | Country/category/attention/geography, rolling windows, denominators and burst formulas | Pinned Silver + historical cutoff → complete Gold/reference/baselines | Hand-calculated fixtures, zero/missing distinction, boundary times, distinct-document counts and leakage checks |
-| M06: incremental analytics/recovery | Micro-batch plans or Flink state, progress, hot corrections and repair requests | Kafka + baseline versions + Silver → Gold revisions/repair queue | Late data, duplicate replay, executor/driver failure and recovery parity |
-| M07: serving publication | Gold projection, retry deduplication, full-window authority and visibility | Complete Gold generations → ClickHouse serving views | Crash before marker, replay export, disappearing dimensions and historical/live handoff |
+| M06: incremental analytics/recovery | Shared commit-owner control loop, window claims/epochs/input revisions, dirty queue and retry plans | Kafka + baseline versions + Silver → staged/accepted Gold and repair queue | Competing live/history/repair jobs, expired worker token, changed-input rejection, late data, driver fail-closed takeover and recovery parity |
+| M07: serving publication | Accepted Gold projection, retry deduplication, ordered verified activation and visibility | Accepted Gold + authorized activation sequence → ClickHouse serving views | Crash before marker, old marker after newer activation, empty generations, disappearing dimensions and pending-correction labels |
 | M08: dashboard | Analyst views, consistent time/population labels, drill-down and freshness | Serving views + monitoring → versioned dashboard definitions | Required analytics panels and reproducible example queries |
 | M09: observability/experiments | Metrics/log schema, run manifests, correctness audit and experimental reports | Component telemetry + controlled workload → evidence/artifacts | Counter consistency, timestamp definitions and repeatable experiment command |
 | M10: deployment/integration | Local profiles, images, distributed manifests, secrets interfaces and runbooks | Versioned module artifacts/config → reproducible environments | Independent-node placement, distributed smoke test, teardown/restart and persistent storage |
@@ -20,6 +20,8 @@ Monitoring hooks and configuration contracts begin with each module; M09 does no
 ## Control-plane boundaries
 
 The ingestion ledger owns expected files and publication progress, not analytical truth. The catalog or committed file manifests own table visibility. Kafka owns log offsets within retention. Canonical Silver owns deduplicated input facts. Gold owns analytical generations and baseline provenance. Serving is a disposable projection. The dashboard has read-only query access and must not contain hidden correction logic.
+
+Canonical Gold objects alone are candidates; the control ledger's conditional accepted head grants analytical publication, and a verified activation grants serving visibility. [Writer ownership/fencing](data_flow.md#writer-ownership-and-fencing) is normative: only one canonical commit owner initially, staging-only parallel workers, and no failover while the old writer may still commit. Iceberg table-level optimistic concurrency does not enforce application window ownership. Budget and observe commit-owner queue time alongside distributed task time.
 
 One PostgreSQL process may host separate control and catalog schemas in Candidate A. That simplifies local operations but creates a shared availability dependency; document backups/restore and separate logical permissions. Do not add a REST catalog, schema registry, workflow platform or custom API merely to create service boundaries.
 

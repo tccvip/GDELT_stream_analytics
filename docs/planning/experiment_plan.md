@@ -1,6 +1,6 @@
 # System experiment plan
 
-Status: proposed protocols and hypotheses, **no performance or recovery experiments executed**. Small download/schema diagnostics are recorded separately in [dataset analysis](../data/gdelt_dataset_analysis.md). Final topology and targets require review.
+Status: proposed validation for Candidate A, the preferred baseline under [pending ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md). **No performance, optimization, compatibility or recovery experiments have been executed.** Small download/schema diagnostics are recorded separately in [dataset analysis](../data/gdelt_dataset_analysis.md). Final topology and targets require review; Candidate B remains conditional.
 
 ## Goals, workloads and evidence
 
@@ -25,15 +25,34 @@ Record both source rows/s and bytes/s, plus normalized contribution count/fan-ou
 | Processing rate | Unique canonical facts and source rows completed per second; include expanded dimension contributions separately |
 | Kafka lag | Per-partition log-end offset minus engine-processed offset; do not sum opaque “consumer lag” without defining offsets |
 | Transport-to-Gold latency | Time from Kafka acknowledgement/ingestion timestamp to durable analytical publication, p50/p95/p99 |
-| Transport-to-query latency | Time from ingestion timestamp to first correct query-visible publication, p50/p95/p99 |
+| Transport-to-query latency | Time from ingestion timestamp to first correct query-visible publication, p50/p95/p99; report normal wait for a window to close separately |
+| Ready-window latency | Ready instant → accepted Gold / query-visible publication, p50/p95/p99; readiness is defined independently of consumer progress below |
 | Source freshness | Query time minus latest complete source observation cutoff; distinct from processor latency |
-| Batch/trigger work | Duration, scheduling delay, input size, Silver writes, window scans, shuffle, publication/export duration |
+| Batch/trigger work | Duration, scheduling delay, input size, Silver writes, window scans, shuffle, commit-owner wait, publication/export duration |
 | Resource use | CPU, peak/steady RSS, swap, disk bytes/IOPS, network, executor/task use, GC; record sampling interval |
 | Analytical state | A: canonical tables, affected ranges, checkpoint metadata, read/shuffle bytes; B: keyed-state size, checkpoint duration/bytes/alignment and recovery |
 | Query performance | Fixed serving queries' latency and concurrency with output/publication identity |
 | Recovery | Failure time → first restored output and → correct caught-up output, with lag and reference comparison |
 
 Spark Structured Streaming progress/checkpoint offsets, rather than an assumed Kafka consumer-group commit position, define processed offsets for A. Query-visible latency includes export backlog; a healthy processor with a stalled publisher is not a healthy serving pipeline. Use monotonic timing inside a process and synchronized UTC clocks across hosts; document synchronization uncertainty. Replay event times may be months old, so event-time-to-now is not a valid processor-latency measure.
+
+For a scheduled end, define `ready_at=max(window_end_wall_clock,last_required_input_ack_at)`: all selected file rows have been Kafka-acknowledged, including completion/offset barriers, but need **not** yet be consumed. For a correction also include its input acknowledgement time. In bounded prototypes substitute verified Bronze readiness. Use the replay scheduler's mapped wall-clock end for accelerated input. Record source retrieval/publisher delay independently; never start this timer after computation/consumer catch-up, which would hide backlog. Revisions caused only by a completeness/baseline change use its control-event readiness time.
+
+### Provisional numerical targets
+
+These are measurable **hypotheses for review**, not achieved results or promises for the 6.6 GiB laptop. Use the fixed declared distributed topology/resource envelope, all mandatory window widths and exact metrics. Define `r_ref=N_raw / observation_duration_seconds` and the corresponding bytes/s from the frozen representative feed/date manifest, preserving dataset mix and burst timing. Profile r_ref rather than adopting the earlier one-slot extrapolation as truth.
+
+| ID | Proposed target | Measurement/conditions |
+| --- | --- | --- |
+| H1 correctness | Zero unexplained canonical loss/excess counts; exact integer window/reference agreement | Same validated input population/policies, including duplicates, conflicts, late repairs and empty windows; declared floating tolerance for scores |
+| H2 publication latency | p95 ready-to-Gold <=90s and ready-to-query <=120s at r_ref | Steady operation on eligible windows; per-record end-to-end latency still includes natural window-close wait |
+| H3 replay capacity | Sustain 10× r_ref and its representative byte rate for >=30 measured minutes after >=5 warm-up minutes, with all requested endpoints | Three repetitions; accepted/processed rates balance, no persistent upward processed-offset lag trend; p95 oldest unprocessed acknowledgement age <=120s; drain and verify all inputs |
+| H4 end-to-end freshness | p95 live source-observation freshness <=20 minutes | Complete/quality-eligible intervals, upstream files available within 3 minutes of their scheduled boundary and ingestion healthy; report availability/polling uncertainty and failures separately, not as excluded successes |
+| H5 recovery | Correct catch-up <=300s after a compute-worker termination at r_ref | Checkpoint/offset evidence, full output comparison and publication audit; driver/network-partition recovery measured separately, no five-minute promise while the old owner cannot be fenced |
+| H6 serving | p95 standard dashboard query <=3s | Fixed query suite and provisionally two concurrent analyst sessions, declared corpus/cache/serving node |
+| H7 late repair | p95 dirty-window completion <=15 minutes at r_ref for the declared injected late-data schedule | Include commit-owner wait, complete-window replacement and dependent version invalidation; report repair backlog age and fairness |
+
+H3 also reports H2 latency under accelerated load; its latency pass criterion is proposed as the same 120s query budget, to expose unsustainable endpoint backlogs. Keep CPU/RSS, spill, object I/O, Kafka lag and recovery measurements for each target. No hidden extra workers or omission of 24h views is permitted to claim a pass. If capacity is unavailable, mark targets untested; if targets fail, document the bottleneck and revisit tuning/targets through review rather than retroactively declaring success. Replay freshness uses the recorded virtual observation clock and is reported separately from live H4.
 
 For every run preserve run ID, Git revision and dirty diff/hash, source manifests and checksums, parser/metric/baseline versions, image digests, all commands/configuration, host/CPU/RAM/disk/network details, node/pod/worker placement, Kafka partitions/replication/retention, checkpoint identity, start/end offsets, replay seed/rate/disorder, input cutoff and publication IDs. Export raw telemetry before resetting services. Store large evidence outside Git with versioned manifests and checksums.
 
@@ -47,9 +66,9 @@ Verify distinct event counts, distinct event-document attention, distinct-docume
 
 ## Experiment 1 — input rate and throughput
 
-Fix dataset, topology, partition count, windows, per-worker resources and serving query mix. First establish measured natural/replay baseline `r0`; then test candidate multipliers 1×, 10×, 50× and 100× until saturation, adjusting after a small pilot. These are planned levels, not supported capacity claims. Preserve dataset mix and file-burst shape. Include one rate-limited smooth input run to separate burst sensitivity from average rate.
+Fix dataset, topology, partition count, windows, per-worker resources and serving query mix. First establish the profiled natural/replay rate `r_ref` defined above; then test candidate multipliers 1×, 10×, 50× and 100× until saturation, adjusting after a small pilot. These are planned levels, not supported capacity claims. Preserve dataset mix and file-burst shape. Include one rate-limited smooth input run to separate burst sensitivity from average rate.
 
-Provisional protocol: five-minute warm-up followed by at least fifteen minutes measured operation per level, three independent repetitions, then drain to verify correctness. Extend runs if they do not cover enough source slots, GC cycles or backlog behavior; record actual durations. Randomize level order where practical and report cache conditions. Define sustainable rate as accepted input matched by processing with no persistent upward lag slope over the measured interval, stable resource use and correct final results. Report all failed/OOM/backpressure runs, not only successful maxima.
+Provisional protocol: at least five-minute warm-up followed by at least thirty minutes measured operation per level, three independent repetitions, then drain to verify correctness. Extend runs if they do not cover enough source slots, GC cycles or backlog behavior; record actual durations. Randomize level order where practical and report cache conditions. Define sustainable rate as accepted input matched by processing with no persistent upward lag slope over the measured interval, stable resource use and correct final results. Report all failed/OOM/backpressure runs, not only successful maxima.
 
 ## Experiment 2 — window processing
 
@@ -58,6 +77,26 @@ Hold input and worker limits constant; run W=15m, 1h and 24h separately with sli
 A's initial design reads/recomputes bounded canonical ranges, so measure scan amplification and distinct-count shuffle rather than claiming native window-state size. In B, larger sliding windows retain more contribution state; direct 24h/15m windows can assign a fact to up to 96 windows, so compare an aggregate-cell design only as a separate reviewed optimization. For distinct documents, summing per-cell distinct counts is incorrect when a document appears in multiple cells; exact union/membership semantics must be preserved.
 
 Sweep late arrival at 0, 15m, 1h and beyond the proposed two-hour hot horizon; test duplicates after state/cutoff expiry. Compare immediate provisional output, repaired output and time to convergence. Also test missing files and idle partitions; a watermark or clock tick must not label missing coverage as zero news.
+
+## Experiment 2A — bounded recomputation cost and 15m optimization
+
+This is a required Candidate A experiment before deciding whether intermediate cells are worthwhile. Use the [window algorithm/cost model](../architecture/window_computation.md), all exact grains and the same pinned logical Silver inputs, baseline versions, source coverage and observation/replay clock for each variant. Preload at least 24h of preceding context without future evaluation data; baseline training is separate and as-of. Choose low/median/high-volume actual source periods from the profiling manifest rather than manufacturing size by repeating IDs.
+
+| Variant | Computation | Purpose |
+| --- | --- | --- |
+| B0: initial comparison baseline | Exact bounded Silver recomputation for every requested 15m/1h/24h endpoint | Correctness and performance reference; record this first |
+| B1: tuned bounded, optional | Same function/outputs with projection, file pruning/compaction and coalesced dirty keys/range scans | Establish whether ordinary Spark/I/O tuning is enough before materialized cells |
+| O1: future cell optimization | Rebuild affected 15m cells, then exact additive sums or membership unions over coherent 1/4/96-cell manifests | Evaluate saved work against cell storage/maintenance, union, correction and publication overhead |
+
+O1 is not implemented or authorized by this plan. It must not approximate distinct counts, skip requested endpoints, use fewer fields/feeds, omit repair/export work or reuse warmed state unavailable to B0 without disclosure. Read-only shared snapshots or isolated warehouses with equivalent canonical-content hashes and matching cutoff traces are acceptable; record the input-vector mapping. Hand-calculated fixtures supplement B0 so common-code agreement cannot hide a shared error.
+
+Sweep widths separately then together, r_ref and 10× r_ref, cold versus warm cache, normal one-update-per-end versus 5/15 sub-batch revisions per slot, and late-file repairs. Hold total input identities fixed when changing batch fragmentation. Seed enough historical context for every measured 24h endpoint. Include documents recurring in multiple cells/feeds, same-ID conflicts, corrections moving time/country/theme, removed dimensions, empty cells, missing files recovered later, and an interrupted partial-cell/window publication.
+
+For each run collect actual Silver physical bytes scanned, object GET/request bytes where available, files/row groups read, projected input size D, dirty-end count, cell/member cardinalities and fan-out, shuffle/spill, CPU-seconds, peak RSS/GC, task and commit-owner queue times, Gold/export bytes, Kafka rate/processed-offset lag, ready-to-query latency and source freshness. Report `scan_amplification=Silver_physical_bytes_read / newly_changed_canonical_bytes`; when the denominator is zero, report absolute work and mark the ratio undefined. Keep logical estimates distinct from actual filesystem/object bytes and warm-cache reads.
+
+Use H3's >=5-minute warm-up and >=30-minute measurement, three repetitions, or longer when too few full endpoints/corrections are exercised. Record total elapsed and steady-state cost separately. For O1 include bootstrap/rebuild cost, cell and membership storage, dependent-window invalidation, and repair/recovery time. Kill a compute worker during 24h recomputation and interrupt publication; compare loss/duplication, time to correct catch-up, reference parity and stale-candidate rejection across variants.
+
+Publish a table by width/rate/revision count with physical read amplification, p95 ready latency, throughput, lag slope/age, CPU/RSS/spill, repair age and recovery. Validate the analytical `96D`/day estimate against observed scan behavior; do not report that estimate as measured I/O. Suggested optimization adoption threshold is exact parity plus >=30% less steady-state compute duration or physical read bytes than B0, with H2/H3/H5/H7 and the resource envelope preserved. Compare against B1 too and prefer the simpler approach when benefits are marginal. Failure to improve is a valid result; O1 does not become the default merely because it was designed.
 
 ## Experiment 3 — scale-out
 
@@ -77,6 +116,10 @@ Run a stable paced replay below measured saturation with complete expected IDs a
 4. Stop the serving publisher/ClickHouse during output, including after staging rows but before the visibility marker; verify export retry and hidden partial publications.
 5. Optional distributed-storage/broker node loss after compute-worker semantics are understood. This expands the failure model and needs planned node placement/replication; it does not replace the mandatory streaming-worker test.
 
+Candidate A must also exercise competing historical/live/repair jobs for the same key and the [writer protocol](../architecture/data_flow.md#writer-ownership-and-fencing): expire a staging worker's lease, transfer epoch, let its old result finish, and verify rejection; correct Silver while an older calculation is staged; fail between table commit and ledger receipt; lose an acceptance acknowledgement; retry a serving activation after a newer one is visible. Assert that incomplete, wrong-revision and unaccepted generations never become heads and that a disappearing dimension does not survive replacement. A previously accepted as-of result may remain visible while correction/export is pending, but may not displace a newer active sequence.
+
+For commit-owner partition/loss, prove writes stop while the previous owner might still run. Restart ownership only after confirming termination and resolving uncertain commits. Measure this availability cost; a lease-expiry-only automatic takeover is an intentional negative test, not supported operation. Validate one canonical writer's credentials and staging-only permissions in the [storage prototype](storage_compatibility_prototype.md).
+
 At each boundary record failure, detection, restart, checkpoint restoration, first output, lag drain and correct convergence timestamps. Compare recovered source offsets and state with the last completed checkpoint; record which records re-executed, duplicate transport writes, canonical loss/duplication and visible intermediate errors. Measure time to first output separately from time to full recovery. Validate before and after late-data repair.
 
 Add a controlled checkpoint-loss/expired-offset test only after recoverable failures pass: restore a valid backup or rebuild a new epoch from Bronze. The expected behavior is explicit recovery/reconciliation, never silently setting offsets to latest. Classify observed semantics per boundary (source publication, analytical state, Gold visibility, serving), explaining checkpoint atomicity, external sinks and deduplication limits. Do not infer exactly once from a successful restart alone.
@@ -87,6 +130,6 @@ For selected documented news periods, inspect top-k topics/entities, support, so
 
 ## Acceptance hypotheses and reporting
 
-Propose for review: correctness after recovery must match the agreed reference with zero unexplained canonical losses/excess counts; on complete source slots, initial processing-to-serving p95 below two minutes after ingestion; standard dashboard p95 below three seconds at a declared query load; a worker failure converges within five minutes at the chosen sub-saturation rate. These are provisional goals, not requirements supplied by the user or achieved results. Upstream quarter-hour publication remains outside processor control.
+Use [H1–H7](#provisional-numerical-targets) as the proposed numerical acceptance hypotheses. The 120s publication budget starts when the window is ready, not after consumption and not before its normal close time. Per-record end-to-end freshness, upstream availability, Kafka/commit-owner lag and serving lag must still be reported separately. Upstream quarter-hour publication remains outside processor control. Run the [storage compatibility gate](storage_compatibility_prototype.md) before claiming a working Spark/Iceberg/catalog/store combination, and [Experiment 2A](#experiment-2a--bounded-recomputation-cost-and-15m-optimization) before recommending incremental cells. No targets, optimization gains or processing guarantees are claimed as achieved.
 
 Each report includes the question/hypothesis, fixed and varied variables, exact commands/configuration, data and topology identity, repetitions, plots/tables from raw results, correctness comparison, failures, uncertainty and limitations. Separate local smoke results from distributed experiments. If runs are too short or too small to establish sustainability/scaling, state that explicitly and extend the evidence rather than extrapolating performance claims.

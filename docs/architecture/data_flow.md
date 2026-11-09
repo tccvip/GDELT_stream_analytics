@@ -1,6 +1,6 @@
 # Data flow, consistency and recovery
 
-Status: proposed operational contract, primarily for [Candidate A](architecture_candidates.md). Candidate B differences appear below. No recovery behavior has yet been tested.
+Status: proposed operational contract for Candidate A, the user-selected preferred baseline, pending [ADR-001 approval](adr/ADR-001-spark-hybrid-baseline.md). Candidate B remains conditional. No recovery behavior has yet been tested.
 
 ## Historical and incremental paths
 
@@ -10,7 +10,7 @@ sequenceDiagram
     participant B as Bronze store
     participant L as Control ledger
     participant K as Kafka
-    participant S as Spark live query
+    participant S as Spark canonical commit owner
     participant V as Silver tables
     participant G as Gold publications
     participant C as Serving publisher/ClickHouse
@@ -20,18 +20,22 @@ sequenceDiagram
     B->>K: Publish raw row envelopes with stable IDs
     K-->>L: Record acknowledged publication progress and offset barriers
     K->>S: Read a checkpointed micro-batch range
+    S->>L: Persist operation intent before canonical mutation
     S->>V: Validate and idempotently upsert canonical facts
     S->>L: Persist batch plan and pinned Silver snapshot IDs
     S->>G: Commit complete affected-window generations
-    S->>L: Mark analytical batch committed
+    S->>L: Conditionally accept complete Gold generation
     Note over S,K: Query can advance checkpoint after durable analytical commit
     G->>C: Retryable complete-generation export
-    C->>C: Verify rows, then publish visibility marker
+    C->>C: Stage and verify complete payload
+    C->>L: Recheck head and authorize activation
+    L-->>C: Monotonic activation sequence
+    C->>C: Publish authorized visibility marker
 ```
 
 The diagram is logical; a Kafka acknowledgement is observed by the publisher, which updates the ledger. The ledger and Kafka are not one atomic transaction. Ledger progress therefore supports safe retries, not a claim of exactly-once file publication.
 
-Historical jobs follow Bronze → bounded Spark → Silver → Gold with the same normalization/window definitions; Kafka is used for controlled replay rather than being compulsory for bulk backfill. A historical job locks its partition/window ownership or stages a separate generation so it cannot race the live writer. Every job records its exact file manifest and input snapshots.
+Historical jobs follow Bronze → bounded Spark staging → canonical commit owner → Silver/Gold with the same normalization/window definitions; Kafka is used for controlled replay rather than being compulsory for bulk backfill. Every job records its exact file manifest and input snapshots. Workers may compute in parallel; canonical commits are initially serialized as described below. Bronze, not Kafka retention, is the long-term rebuild source.
 
 ## Ingestion state and completeness
 
@@ -41,11 +45,33 @@ A latest-file cursor cannot recover skipped updates after downtime. Reconcile th
 
 Publish rows only after Bronze durability. A crash after Kafka acknowledges rows but before ledger progress persists may republish them. Transport/business keys and canonical upserts must absorb this. A file-complete entry contains the producer's acknowledged per-partition offset barriers; analytics can claim that file is consumed only when its processed offsets cover those barriers. A single completion message alone cannot order all Kafka partitions globally.
 
-Process counts distinguish valid rows, quarantine rows, duplicates/conflicts and unconsumed rows. Publish source completeness by metric: topic rankings need the selected GKG feeds; category metrics need Events; event-attention needs Mentions, plus Events only if enriched. Do not let a missing unrelated dataset falsely label every metric complete or incomplete.
+Process counts distinguish valid rows, quarantine rows, duplicates/conflicts and unconsumed rows. Publish source completeness by metric: topic rankings need the selected GKG feeds; category metrics need Events; event-attention needs Mentions, plus Events only if enriched. Do not let a missing unrelated dataset falsely label every metric complete or incomplete. `source_complete` and `quality_complete` are distinct: a downloaded file with quarantined required rows is source-available but analytically degraded. Strict complete-window burst rankings withhold degraded windows until resolution; exploratory partial results disclose exclusions.
+
+## Writer ownership and fencing
+
+**One canonical commit owner initially.** This is a logical role of one managed Spark driver/control loop, not a new orchestration product. It alone has canonical catalog/control write permissions and serializes Silver mutations, Gold commits and acceptance. Workers have read access plus write access to isolated staging namespaces. Historical and repair jobs cannot bypass this role with direct canonical MERGE, compaction or publication-marker writes. Physical tasks/executors still run distributed; serialization concerns authoritative commits and their dependencies.
+
+Initially stage immutable Parquet payloads/manifests outside canonical table prefixes. Worker database roles can read canonical catalog metadata but cannot update its tables or authoritative control heads; object credentials permit canonical reads and staging-prefix writes only. An Iceberg namespace name by itself is not an access-control/fencing boundary. A future staging catalog would need separate permissions, not shared canonical writer credentials. The storage prototype verifies these negative permission cases.
+
+| Actor | Allowed work | Coordination rule |
+| --- | --- | --- |
+| Live query | Read Kafka, normalize and submit fact changes; compute assigned hot windows | Commit owner applies one micro-batch plan at a time; checkpoint success waits for its hot publications or an accepted covering replacement |
+| Historical batch | Read frozen Bronze manifests, stage facts and closed-window/baseline candidates | Commit owner deduplicates/merges facts, then assigns snapshot-pinned windows; overlap with live/repair is queued, never overwritten blindly |
+| Late-data repair | Read durable dirty-window queue; stage recomputation from current approved inputs | Claim each affected window explicitly; live work for that key waits or is superseded; unrelated staging may continue |
+| Maintenance | Stage compaction/retention proposals | Canonical commits use the same owner; respect protected snapshot/plan references |
+| Serving publisher | Read accepted Gold, stage rows, verify and publish authorized activations | Cannot accept a candidate or change canonical facts; uses an ordered activation protocol below |
+
+Use a whole-window ownership key `K=(metric_id,metric_version,identity_policy_version,population,time_basis,width,window_end)`. Dimensions belong to the generation payload, not separate ownership keys; otherwise a partial dimension replacement could leak stale rows. Historical bootstrap assigns a closed range, live computation owns eligible unsealed ends, and repair takes a specifically registered key/range. Old windows normally remain batch-authoritative; release to live is explicit and only permitted while the window is hot. There is no automatic "stream wins" or "batch wins" rule based on finishing time.
+
+PostgreSQL control rows record owner job, `authority_epoch`, lease expiry, `input_revision`, baseline/completeness revisions and accepted publication head. Claim/renew/transfer uses short row-lock transactions with database time; acquiring multiple keys uses deterministic order. A takeover increments the epoch. A candidate carries its key, epoch, job and exact expected revisions. Acceptance is a compare-and-set transaction: owner/epoch/lease, revisions, validation status and expected previous head must still match. A stale token or changed input is rejected and the key is requeued from a new plan; a valid unchanged retry retains its publication ID. These are proposed application rules using [PostgreSQL row locks](https://www.postgresql.org/docs/current/explicit-locking.html).
+
+Every canonical change records dirty keys for old and new contributions. A source-coverage correction can invalidate a window even without new fact rows. A live batch initially keeps canonical mutation and hot-window acceptance serialized before the next Silver mutation; long historical/repair calculations can stage outside this critical sequence and must pass revision validation when they return. Chunk repairs and prioritize live work with a bounded repair budget; both queue age and starvation require measurement.
+
+**A lease alone is insufficient fencing for Iceberg.** [Iceberg optimistic concurrency](https://iceberg.apache.org/docs/latest/reliability/) protects table commits, not this application's window epochs. It does not automatically consult PostgreSQL ownership tokens. Expiring a worker lease fences its candidate at acceptance, but must not authorize a second canonical writer while an old driver might still commit. Commit-owner replacement requires confirming the old process is stopped and resolving in-flight/unknown catalog commits before activating the new owner. If termination cannot be confirmed, pause canonical writes and publication; prefer a visible outage over split-brain mutation. Automated takeover with stronger catalog-enforced fencing is future work, not a claimed property of JDBC catalog.
 
 ## Event-time windows and baseline flow
 
-Candidate A reads canonical Silver snapshots in bounded mode after each nonempty micro-batch. For a fact at time `t`, affected window ends satisfy `T-W <= t < T`, aligned every 15 minutes. Recompute all groups for each affected metric/window within the hot correction horizon and at or before the current source-observation frontier. Full-window replacement also handles disappearing dimensions; copying only changed positive rows is insufficient.
+Candidate A reads canonical Silver snapshots in bounded mode after each micro-batch that changes eligible inputs or scheduled boundaries. The exact 15m/1h/24h algorithm, endpoint enumeration, scan-cost model and intermediate-cell optimization are specified in [window computation](window_computation.md). Full-window replacement also handles disappearing dimensions; copying only changed positive rows is insufficient.
 
 A scheduler advances eligible window ends every 15 minutes, including valid empty-source windows. Lack of Kafka rows alone does not prove an empty news window. It may indicate a missing file or failed publisher. Skip data scans on empty micro-batches unless a scheduled window/publication transition is due. Mark partial coverage visibly and withhold complete-window burst eligibility when required slots are absent.
 
@@ -57,13 +83,17 @@ Baselines read pinned canonical inputs strictly earlier than the scored interval
 
 ## Commit and publication protocol
 
-1. Identify a micro-batch by persistent query epoch and batch ID, alongside Kafka start/end offsets and schema/metric versions. A new checkpoint must get a new epoch.
-2. Deduplicate within the batch and apply deterministic Silver MERGEs using canonical keys; same-key conflicting payloads are surfaced. Quarantine invalid rows with byte references. No record vanishes solely because it is too old for the hot path.
-3. Under one writer lease for affected ranges, persist a retry plan containing Silver snapshot IDs, affected windows, baseline versions, observation frontier, and stable publication IDs. A retry uses the persisted plan rather than a changing current-time baseline.
-4. Compute complete metric/window generations and commit durable Gold data. Register a complete publication only after all required outputs and validation totals exist. Cross-table commits are not assumed atomic; an unfinished publication is invisible and retryable.
-5. Return successful analytical completion only after Gold and the control state are durable. If the ledger update fails after Gold commits, retry must discover/reuse the same publication. Duplicate execution is allowed; canonical visible values must not multiply.
-6. Export Gold independently to ClickHouse. Stage all rows, deduplicate retries by publication and dimension identity, verify expected key count/hash, and only then add a complete visibility marker. A zero-result window also needs a marker.
-7. Serving views select the latest authorized complete publication for a whole metric/window, then deduplicate its rows. A repaired window takes authority from the stream writer via a monotonic authority epoch/lease. Stale stream attempts cannot replace a batch-authoritative generation. A later repair receives a new authority epoch.
+Generation states are `PLANNED → STAGED → VALIDATED → ACCEPTED → EXPORTED → SERVING_ACTIVE`, with `REJECTED/SUPERSEDED` outcomes. The accepted Gold head and serving-active head are separate pointers: serving may lag accepted analytical output, but must expose its actual cutoff. Iceberg table files/snapshots alone do not confer acceptance. Consumers use registered heads/manifests, not all rows under a Gold prefix.
+
+1. Persist an operation intent **before** canonical mutation. For live input its ID includes query epoch/batch ID and Kafka offset ranges; historical/repair input uses run/manifest identity. Include parser/identity policy, candidate old/new dirty keys and source evidence. A fresh checkpoint creates a new query epoch.
+2. The canonical owner deduplicates and applies deterministic Silver changes, preserving conflict/quarantine outcomes. Record per-table operation receipts/snapshot IDs and a full input vector; mark dependent keys dirty and advance their revisions. A pending or uncertain mutation blocks acceptance of dependent windows until reconciled. No cross-table/ledger transaction is presumed. On a crash after an Iceberg commit but before its receipt, inspect operation metadata/current canonical content and resolve the outcome; never blindly repeat an append after a timeout. The [compatibility prototype](../planning/storage_compatibility_prototype.md) must prove this recovery path.
+3. Claim affected keys and persist plans with authority epoch, input/completeness revisions, baseline version, clock F and stable publication IDs. Compute from the pinned input vector in staging. Do not silently recalculate a retry using a newer baseline/current clock. If a plan is invalidated, explicitly supersede it and create a new revision.
+4. Validate complete payloads, exact dimensional-key uniqueness, expected counts/hash, denominator and source/quality status. The owner commits Gold candidate data and registers the manifest/snapshot references. Then atomically validate the expected control state and advance the accepted head in PostgreSQL. Lost-lease/changed-revision candidates remain invisible even if their Gold objects exist. Per-table commits need not all succeed simultaneously; acceptance requires all referenced outputs to exist.
+5. A lost acknowledgement after acceptance is resolved by querying the same publication/operation ID. Return live micro-batch success only when its planned hot outputs are accepted or covered by an accepted replacement with the required input revision; beyond-hot work must have a durable dirty/repair entry. Source re-execution is allowed, but must not increase canonical counts. Serving export is asynchronous and does not hold the Kafka checkpoint open.
+6. Export accepted full-window payloads to ClickHouse under immutable publication identity; deduplicate repeated staging rows by publication/dimension. Verify exact unique-key count/hash and an explicit empty-window marker before activation. For cross-metric panels requiring one coherent release, use a release manifest listing all required window publications; individual table writes do not provide that coherence automatically.
+7. An activation request rechecks that its publication is the currently authorized accepted head. PostgreSQL allocates a monotonic per-key activation sequence only after verification; rejected/superseded candidates cannot allocate one. The ordered serving publisher mirrors the authorized marker. Serving views choose the greatest valid activation sequence, then exactly its publication rows, including the empty-result case. A delayed retry with an older sequence cannot displace a newer visible generation. A publication authorized before a correction may remain the last good as-of result until the replacement is exported; display backlog/pending correction rather than implying it is current.
+
+The serving publisher has sole marker-write permissions and initially operates as one ordered writer. On restart it resumes authorized activations and reconciles existing markers; it does not invent visibility from staged payloads. Activations authorized just before a control-head change can arrive later in ClickHouse: this is bounded serving lag, not permission for an unaccepted candidate to appear. Ordering and read routing must be tested under the fault schedule. Exactly-once end-to-end processing is **not** claimed by this proposed protocol.
 
 ClickHouse background replacement alone is not a correctness boundary. Use an explicitly tested `FINAL` or equivalent version-selection view. Multi-table data/marker insertion is not assumed transactional. Initially route verification and reads to one consistent serving node; adding replicas requires a tested publication/read-consistency policy so markers cannot become visible before their data on a lagging replica. Gold remains the source of truth throughout.
 
