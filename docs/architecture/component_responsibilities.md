@@ -1,6 +1,6 @@
 # Component responsibilities and interfaces
 
-Status: refined Candidate A module boundaries, pending [ADR-001 approval](adr/ADR-001-spark-hybrid-baseline.md). Implement one authorized module at a time after architecture review. These are responsibilities, not necessarily separate deployed services; the canonical commit owner is a role within the Spark/control modules.
+Status: module boundaries for Candidate A under [accepted ADR-001](adr/ADR-001-spark-hybrid-baseline.md). Begin with M02's offline Events parser in the [roadmap](../planning/development_roadmap.md#first-task--m02-offline-events-row-parser), then integrate incrementally. These are responsibilities, not necessarily separate deployed services; the canonical commit owner is a role within the Spark/control modules.
 
 | Module | Owns | Inputs → outputs | Independent validation |
 | --- | --- | --- | --- |

@@ -1,12 +1,12 @@
 # System experiment plan
 
-Status: proposed validation for Candidate A, the preferred baseline under [pending ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md). **No performance, optimization, compatibility or recovery experiments have been executed.** Small download/schema diagnostics are recorded separately in [dataset analysis](../data/gdelt_dataset_analysis.md). Final topology and targets require review; Candidate B remains conditional.
+Status: later implementation/evaluation plan for Candidate A under [accepted ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md). **No performance, optimization, compatibility or recovery experiments have been executed.** Small source diagnostics remain in [dataset analysis](../data/gdelt_dataset_analysis.md). Targets/topology remain provisional. Candidate B is historical reference, not an experiment workstream. This plan does not block the first parser module or reopen Phase 0.
 
 ## Goals, workloads and evidence
 
 Answer four engineering questions: what sustainable input rate is achievable; what window width costs; how workers affect capacity/latency; and whether failures preserve correct output after recovery. Separately inspect whether burst rankings are useful and stable.
 
-Choose a fixed real-source manifest across main/translingual feeds, record checksums/row counts and split baseline training from evaluation in time. Prefer 28 days of training and a later evaluation interval if available; the initial seven-day profile determines capacity and missingness. A smaller local fixture is only for correctness/smoke work. Do not call replaying one file repeatedly a 20–100 GB unique processed dataset.
+Choose a fixed real-source manifest across main/translingual feeds, record checksums/row counts and split baseline training from evaluation in time. Use the [seven-day profiling protocol/output tables](gdelt_workload_profiling.md) for workload evidence and r_ref inputs, not a second profiling specification. It remains unexecuted. Prefer 28 days of training and a later evaluation interval if available; the seven-day profile is not that baseline. A smaller local fixture is only for correctness/smoke work. Do not call replaying one file repeatedly a 20–100 GB unique processed dataset.
 
 Workload modes:
 
@@ -30,7 +30,7 @@ Record both source rows/s and bytes/s, plus normalized contribution count/fan-ou
 | Source freshness | Query time minus latest complete source observation cutoff; distinct from processor latency |
 | Batch/trigger work | Duration, scheduling delay, input size, Silver writes, window scans, shuffle, commit-owner wait, publication/export duration |
 | Resource use | CPU, peak/steady RSS, swap, disk bytes/IOPS, network, executor/task use, GC; record sampling interval |
-| Analytical state | A: canonical tables, affected ranges, checkpoint metadata, read/shuffle bytes; B: keyed-state size, checkpoint duration/bytes/alignment and recovery |
+| Analytical state | Canonical tables, affected ranges, checkpoint metadata, read/shuffle bytes and restoration behavior |
 | Query performance | Fixed serving queries' latency and concurrency with output/publication identity |
 | Recovery | Failure time → first restored output and → correct caught-up output, with lag and reference comparison |
 
@@ -74,7 +74,7 @@ Provisional protocol: at least five-minute warm-up followed by at least thirty m
 
 Hold input and worker limits constant; run W=15m, 1h and 24h separately with slide=15m, then all three simultaneously. Keep equivalent populated historical context available before measurement. Compare processing/query-visible latency, CPU/RSS, scan/shuffle bytes, checkpoint/state size, export volume and query latency.
 
-A's initial design reads/recomputes bounded canonical ranges, so measure scan amplification and distinct-count shuffle rather than claiming native window-state size. In B, larger sliding windows retain more contribution state; direct 24h/15m windows can assign a fact to up to 96 windows, so compare an aggregate-cell design only as a separate reviewed optimization. For distinct documents, summing per-cell distinct counts is incorrect when a document appears in multiple cells; exact union/membership semantics must be preserved.
+The initial design reads/recomputes bounded canonical ranges, so measure scan amplification and distinct-count shuffle rather than claiming native window-state size. Evaluate intermediate cells only as the conditional optimization in Experiment 2A. Summing per-cell distinct counts is incorrect when a document appears in multiple cells; exact union/membership semantics must be preserved.
 
 Sweep late arrival at 0, 15m, 1h and beyond the proposed two-hour hot horizon; test duplicates after state/cutoff expiry. Compare immediate provisional output, repaired output and time to convergence. Also test missing files and idle partitions; a watermark or clock tick must not label missing coverage as zero news.
 
@@ -100,7 +100,7 @@ Publish a table by width/rate/revision count with physical read amplification, p
 
 ## Experiment 3 — scale-out
 
-Compare 1, 2 and 4 equal-sized compute workers/executors, subject to verified cluster capacity. Record actual processes, cores, slots and physical host distribution; two workers sharing one host do not equal two independent hosts. For Flink report TaskManagers/slots/operator parallelism separately. Keep Kafka partitions at least sufficient for the tested source parallelism, with stable partition keys and broker/storage topology.
+Compare 1, 2 and 4 equal-sized Spark workers/executors, subject to verified cluster capacity. Record actual processes, cores and physical host distribution; two workers sharing one host do not equal two independent hosts. Keep Kafka partitions sufficient for tested source parallelism, with stable partition keys and broker/storage topology.
 
 Use both a fixed moderate rate (latency comparison) and a saturation sweep (maximum sustainable throughput). Freeze per-worker resources; this measures adding resources. Where feasible add a fixed-total-CPU/RAM comparison to distinguish parallelism efficiency from added hardware. Disable adaptive worker allocation for the controlled comparison.
 
@@ -110,8 +110,8 @@ Report throughput scaling `S(n)=throughput(n)/throughput(1)` and efficiency `S(n
 
 Run a stable paced replay below measured saturation with complete expected IDs and a no-fault control. Capture checkpoint/offset/publication identities immediately before failure. Inject one failure at a time and repeat at least three times at recorded points:
 
-1. Terminate a Spark executor (A) or Flink TaskManager (B) while input continues.
-2. Terminate the Spark driver or Flink JobManager; test the configured restart procedure and durable checkpoint.
+1. Terminate a Spark executor while input continues.
+2. Terminate the Spark driver; test the configured restart procedure and durable checkpoint.
 3. Terminate the row publisher after a known partial file acknowledgement to exercise transport duplicates.
 4. Stop the serving publisher/ClickHouse during output, including after staging rows but before the visibility marker; verify export retry and hidden partial publications.
 5. Optional distributed-storage/broker node loss after compute-worker semantics are understood. This expands the failure model and needs planned node placement/replication; it does not replace the mandatory streaming-worker test.
@@ -130,6 +130,6 @@ For selected documented news periods, inspect top-k topics/entities, support, so
 
 ## Acceptance hypotheses and reporting
 
-Use [H1–H7](#provisional-numerical-targets) as the proposed numerical acceptance hypotheses. The 120s publication budget starts when the window is ready, not after consumption and not before its normal close time. Per-record end-to-end freshness, upstream availability, Kafka/commit-owner lag and serving lag must still be reported separately. Upstream quarter-hour publication remains outside processor control. Run the [storage compatibility gate](storage_compatibility_prototype.md) before claiming a working Spark/Iceberg/catalog/store combination, and [Experiment 2A](#experiment-2a--bounded-recomputation-cost-and-15m-optimization) before recommending incremental cells. No targets, optimization gains or processing guarantees are claimed as achieved.
+Use [H1–H7](#provisional-numerical-targets) as numerical hypotheses. The 120s publication budget starts when the window is ready, not after consumption or before normal close time. Report end-to-end freshness, upstream availability, Kafka/commit-owner lag and serving lag separately. During storage implementation, use the [integration validation](storage_compatibility_prototype.md) before claiming compatibility; use [Experiment 2A](#experiment-2a--bounded-recomputation-cost-and-15m-optimization) before adopting incremental cells. Neither is a Phase 1 entry requirement. No targets, optimization gains or processing guarantees are claimed as achieved.
 
 Each report includes the question/hypothesis, fixed and varied variables, exact commands/configuration, data and topology identity, repetitions, plots/tables from raw results, correctness comparison, failures, uncertainty and limitations. Separate local smoke results from distributed experiments. If runs are too short or too small to establish sustainability/scaling, state that explicitly and extend the evidence rather than extrapolating performance claims.

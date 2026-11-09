@@ -29,7 +29,7 @@ Status: coursework constraints preserved from the user brief; acceptance details
 
 ## Constraints and gates
 
-Develop module by module: architecture discovery → explicit architecture approval → module design → implementation → independent tests → integration tests → relevant performance evaluation → documentation → commit only if requested → next authorized module. Do not silently change approved architecture or contracts.
+Architecture discovery and approval are complete under [ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md). Proceed module by module: scoped design → implementation → independent tests → integration tests → relevant performance evaluation → documentation → commit only if requested. Do not silently change the working architecture or data semantics; significant architectural changes use ADRs.
 
 Local Ubuntu is an initial development environment, not the final distributed-system evidence. Preserve configurable storage URIs, endpoints, checkpoints and resource limits. Hardware and deployment availability remain as recorded in [project context](project_context.md).
 
@@ -37,9 +37,9 @@ No hard numeric latency, throughput, availability or query-time SLO was supplied
 
 The 20–100 GB figure is a recommended target, not permission to inflate volume through replication or duplicate replay. Report compressed input, expanded input, normalized physical bytes, logical record counts and replication overhead separately. Select the final interval after profiling and resource review.
 
-## Scope of this phase
+## Phase 0 record — completed
 
-Deliver dataset evidence, pattern and technology alternatives, at least two end-to-end proposals, a comparison, an unapproved recommendation, preliminary contracts, and plans for development and experiments. Do not create application code, deploy services, choose an approved stack, claim performance, or start implementation.
+Phase 0 produced dataset evidence, architecture alternatives, diagrams, a comparison, working contracts and experiment plans. The owner accepted Candidate A and closed discovery. Profiling, full field mapping and compatibility validation continue with implementation; none is a prerequisite for starting Phase 1. Architecture approval does not assert measured performance or distributed readiness. The [roadmap](../planning/development_roadmap.md) defines the current first task.
 
 ## Common acceptance invariants
 

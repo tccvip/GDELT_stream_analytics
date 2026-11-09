@@ -1,6 +1,6 @@
 # Architecture comparison
 
-Status: Candidate A is the user-selected preferred baseline, pending [ADR-001 approval](adr/ADR-001-spark-hybrid-baseline.md). Candidate B remains a conditional alternative. This is qualitative assessment, not benchmark evidence; resource ranges remain [provisional](recommended_architecture.md#provisional-resource-estimates).
+Status: **historical Phase 0 comparison; the owner has accepted Candidate A in [ADR-001](adr/ADR-001-spark-hybrid-baseline.md)**. Retained trade-offs and possible future reconsideration conditions are not an active implementation plan or a request to reopen the comparison. Candidate B is reference only. This is qualitative assessment, not benchmark evidence; resource ranges remain [provisional](recommended_architecture.md#provisional-resource-estimates).
 
 | Criterion | A: Spark hybrid + lakehouse | B: Flink speed + Spark history | Assessment for this workload |
 | --- | --- | --- | --- |
@@ -27,7 +27,7 @@ Versioned tables help identify exactly which cleaned input produced a baseline o
 
 ## Preferred baseline after review
 
-The user selected A as the preferred baseline before final approval. Keep bounded recomputation initially, Iceberg subject to compatibility validation, Kafka as transport and Bronze as archive. The review adds [explicit window cost/optimization](window_computation.md), [writer/publication coordination](data_flow.md), and [H1–H7 measurement hypotheses](../planning/experiment_plan.md#provisional-numerical-targets). Shared Spark logic fits quarter-hour delivery and historical comparison; it is not measured proof of performance superiority.
+The owner has accepted A as the working baseline. Keep bounded recomputation initially, Iceberg subject to implementation-time compatibility validation, Kafka as transport and Bronze as archive. [Window computation](window_computation.md), [writer/publication coordination](data_flow.md) and [H1–H7 measurement hypotheses](../planning/experiment_plan.md#provisional-numerical-targets) retain the technical rationale. Acceptance is not measured proof of performance superiority.
 
 ## Flink reconsideration criteria
 

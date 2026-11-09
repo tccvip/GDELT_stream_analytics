@@ -1,6 +1,6 @@
 # Candidate A: bounded windows and optimization path
 
-Status: preferred-baseline refinement, pending architecture approval under [ADR-001](adr/ADR-001-spark-hybrid-baseline.md). No costs or targets below are measured results.
+Status: working window design under [accepted ADR-001](adr/ADR-001-spark-hybrid-baseline.md). Bounded recomputation is the initial implementation; intermediate aggregates remain conditional on later measurements. No costs or targets below are measured results. Window implementation follows the first parser/ingestion modules.
 
 ## Initial computation contract
 

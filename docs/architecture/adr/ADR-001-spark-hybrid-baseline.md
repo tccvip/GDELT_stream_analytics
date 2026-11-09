@@ -1,32 +1,37 @@
-# ADR-001: Candidate A as the preferred Spark hybrid baseline
+# ADR-001: Spark hybrid working architecture baseline
 
-- Status: **Proposed — pending explicit architecture approval**.
-- Date: 2026-11-09.
+- Status: **Accepted**.
+- Decision and acceptance date: 2026-11-09.
 - Decision owner: project owner/user.
-- Review evidence: the user selected Candidate A as the preferred baseline and requested refinements **before approving it**. This is preference evidence, not acceptance or implementation authorization.
+- Approval evidence: the owner explicitly instructed, “Use Candidate A (Spark hybrid) as the approved working baseline,” to close Phase 0 and begin the Phase 1 transition.
+- History: this record was previously Proposed during architecture discovery. Acceptance records architectural direction; it does not assert that prototypes or experiments passed.
 
 ## Context
 
-The platform must satisfy distributed batch/stream processing, immutable raw evidence, reproducible historical baselines, exact analytical grains, multiple observation-time windows, recovery experiments and eventual multi-node deployment. GDELT updates arrive in quarter-hour files; local development has approximately 6.6 GiB RAM reported by the user. Distributed infrastructure and funding remain unconfirmed.
+The coursework requires distributed batch/stream processing and storage, reproducible ingestion, Bronze/Silver/Gold layers, historical baselines, event-time windows, analytical serving, recovery experiments and eventual Kubernetes/cloud deployment. Initial development is local and resource constrained.
 
-## Proposed decision
+## Decision
 
-Use Kafka as transport and controlled replay, with Bronze as the durable checksum-addressed source archive. Use Spark Structured Streaming micro-batches and bounded Spark jobs with shared parsing/metric definitions. Retain Iceberg over Parquet for canonical Silver and versioned Gold, with PostgreSQL JDBC catalog/control, subject to a [compatibility prototype](../../planning/storage_compatibility_prototype.md). The S3-compatible store is still to be selected; serving remains a rebuildable projection.
+Use Candidate A as the project's working architecture baseline:
 
-Initially compute 15m/1h/24h windows by exact bounded recomputation as specified in [window computation](../window_computation.md). Use one canonical commit owner, staged workers, versioned window ownership and conditional complete-generation publication under the [coordination protocol](../data_flow.md#writer-ownership-and-fencing). Preserve source-time distinctions and cross-feed identity policies in the [data model](../../data/preliminary_data_model.md).
+- Bronze retains immutable checksum-addressed source archives; Kafka provides transport and controlled replay.
+- Spark batch and Structured Streaming share parsing and analytical functions. Start with exact bounded recomputation for 15m/1h/24h rolling views.
+- Canonical Silver and versioned Gold preserve reproducible inputs/results. Coordinate canonical commits and complete-generation publication as described in [data flow](../data_flow.md).
+- Analytical serving is a rebuildable projection, with dashboard and monitoring separated from processing.
+- Implement small modules independently before integration, initially locally and eventually on distributed infrastructure.
 
-Intermediate 15m cells/membership relations are an optimization path subject to measurement, not part of the initial implementation. [Numerical targets](../../planning/experiment_plan.md#provisional-numerical-targets) are hypotheses. No exactly-once processing claim is accepted without boundary-specific evidence.
+The [architecture baseline](../recommended_architecture.md) summarizes components, [data contracts](../../data/preliminary_data_model.md) record working semantics, and the [roadmap](../../planning/development_roadmap.md) owns implementation order.
 
-## Alternatives
+## Conditional choices
 
-Candidate B retains Flink stateful streaming plus Spark history as a conditional alternative. Reopen it only under the [Flink reconsideration criteria](../architecture_comparison.md#flink-reconsideration-criteria). Pure Kappa and plain immutable Parquet generations remain documented alternatives; adding an engine or changing table format requires review rather than an automatic fallback.
+Iceberg over Parquet with PostgreSQL JDBC catalog remains preferred, **subject to compatibility validation with the selected S3-compatible store and runtime versions during storage implementation**. No endpoint/version combination is accepted as verified by this ADR.
 
-## Consequences
+Intermediate 15m cells, native incremental state and other performance optimizations remain conditional on correctness and measured benefit. Keep bounded recomputation first. Numerical experiment targets remain hypotheses. End-to-end exactly-once processing is not claimed.
 
-Shared bounded functions and pinned snapshots simplify reference comparison and replayable correction. Repeated 24h scans, exact distinct shuffles and serial canonical commits may limit latency or replay capacity. Commit-owner failover intentionally pauses when the previous owner cannot be proven stopped. PostgreSQL/control availability and tested serving publication become correctness dependencies. Staged local development does not establish final distributed performance.
+Candidate B remains a documented alternative, not an active implementation path. Reconsidering it or making another significant architecture change requires a new ADR and supporting evidence; no parallel Flink implementation is planned.
 
-## Validation and open decisions
+## Consequences and implementation follow-up
 
-Before implementation, obtain architecture approval and separate authorization for the first prototype/module. Confirm canonical identity/conflict rules, selected feeds, lateness and repair budgets, window/serving contracts, object-store/version combination and infrastructure access. The prototype and subsequent experiments establish compatibility/performance after they are authorized; this ADR does not claim those gates have passed.
+Shared Spark logic and versioned results support reproducible correction. Repeated 24h scans, exact distinct operations, commit-owner contention/failover, external serving consistency and metadata recovery need implementation tests and experiments. Distributed infrastructure/budget remain unconfirmed.
 
-Acceptance of this ADR may retain explicit validation gates. Later acceptance of the tested storage combination, optimization or a Flink migration must record its evidence and any significant follow-on ADR. Until then, this record remains proposed. No application code, deployment, benchmark or recovery experiment was performed as part of this refinement.
+The owner has closed Phase 0. A seven-day profile, full positional field mapping and full compatibility prototype are **not prerequisites for Phase 1**. Refine contracts against real source files and parser/integration tests as modules are built. Validate storage compatibility before relying on that storage combination, and processing guarantees before claiming them. Routine implementation details do not require individual ADRs or another architecture approval.

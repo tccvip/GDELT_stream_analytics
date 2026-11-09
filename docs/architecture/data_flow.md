@@ -1,6 +1,6 @@
 # Data flow, consistency and recovery
 
-Status: proposed operational contract for Candidate A, the user-selected preferred baseline, pending [ADR-001 approval](adr/ADR-001-spark-hybrid-baseline.md). Candidate B remains conditional. No recovery behavior has yet been tested.
+Status: working operational design for Candidate A under [accepted ADR-001](adr/ADR-001-spark-hybrid-baseline.md). Refine implementation details through module/integration tests. Candidate B notes are historical reference only. No recovery behavior has yet been tested; this design is not a Phase 1 entry requirement.
 
 ## Historical and incremental paths
 

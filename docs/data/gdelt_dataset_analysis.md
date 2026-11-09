@@ -1,6 +1,6 @@
 # GDELT dataset analysis — Phase 0.1
 
-Status: investigation completed for a small sample; production interval, capacity and parsing policy remain unapproved. Research date: 2026-11-09. GB below is decimal (10^9 bytes); GiB is binary.
+Status: retained Phase 0 small-sample evidence; Phase 0 is complete and Candidate A is accepted. Larger workload profiling and parser/volume refinements continue during implementation. No seven-day profile or capacity result is implied. Research date: 2026-11-09. GB below is decimal (10^9 bytes); GiB is binary.
 
 ## Sources and scope
 
@@ -65,7 +65,7 @@ The one matched main+translation historical slot gives a different scenario: `(s
 
 Under that paired-slot scenario, 20–100 GB of expanded source TSV spans about 5.3–26.5 days. It is **not** a prediction of compressed Silver size. If Silver retains fraction `f` of expanded bytes physically, `days = target_GB / (3.771 * f)`: illustrative `f=0.25` implies about 21–106 days. No Parquet conversion or retained-column compression was measured, so `f` is an assumption, not a compression result.
 
-Next profile at least seven contiguous days spanning weekdays/weekend across both feeds using manifests, initially streaming ZIP metadata/rows to avoid retaining a large local corpus. Measure daily p50/p95/max bytes/rows, decode/validation rates, distinct IDs/URLs, field cardinality/fan-out, lateness/availability lag, overlap and sample normalized file sizes. For baselines, a candidate 28-day training period plus a separate evaluation period is analytically useful; do not select it solely to hit bytes. Capture missing intervals and use complete observations only. Final processed-volume definition and any smaller-volume justification require review.
+The later [workload profile](../planning/gdelt_workload_profiling.md) uses six streams, frozen manifests, expected-file accounting, identity audits and capacity calculations once ingestion is usable. It has **not** been executed and does not block Phase 1. Historical archive retrieval cannot establish live upstream publication/lateness distributions. Preserve this document's measured values and extrapolations as historical evidence; a 28-day analytical baseline is separate from seven-day workload sizing.
 
 ## Quality and evolution risks
 

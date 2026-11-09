@@ -1,6 +1,6 @@
 # Architecture patterns and candidates — Phase 0.2
 
-Status: Candidate A is the user-selected preferred baseline, pending [ADR-001 approval](adr/ADR-001-spark-hybrid-baseline.md). Candidate B is retained as a conditional alternative, not an approved second pipeline. Both use the [analytical definitions](../project/business_problem.md) and [contracts](../data/preliminary_data_model.md). Architecture is evaluated against [R01–R22](../project/requirements.md), not technology popularity.
+Status: retained Phase 0 design history and diagrams. **Candidate A is now the accepted working baseline** under [ADR-001](adr/ADR-001-spark-hybrid-baseline.md). Candidate B remains a documented alternative only; no parallel implementation or new comparison is planned. The current [baseline summary](recommended_architecture.md), [data contracts](../data/preliminary_data_model.md) and [roadmap](../planning/development_roadmap.md) take precedence over discovery-era proposal wording below.
 
 ## Patterns considered
 

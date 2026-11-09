@@ -1,76 +1,45 @@
-# Incremental development roadmap
+# Development roadmap
 
-Status: proposed sequence with Candidate A selected as the preferred baseline, pending [ADR-001 approval](../architecture/adr/ADR-001-spark-hybrid-baseline.md). The current review authorizes documentation refinement and a proposed ADR only, not prototype execution, application code or infrastructure. No dates or delivery-duration estimates are committed.
+**Phase 0: completed. Phase 1: ready to begin.** Candidate A is the accepted working baseline under [ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md). The owner's transition instruction supersedes the former Phase 0 exit/approval plan. No additional architecture gate is required to start the first module.
 
-## Phase 0 — discovery and architecture review
+## Phase 1 — small local ingestion and parser modules
 
-**0.1 Dataset discovery:** completed a sourced schema/semantics review and small actual-file investigation. See [dataset evidence](../data/gdelt_dataset_analysis.md). A full-week profile, cross-feed identity audit and normalized storage measurement remain future validation work, not completed results.
+Start with M02's offline Events-row parser, then extend parsing to Mentions/GKG and add M01 retrieval incrementally. Test each component independently before integrating it. No Kafka, Spark, catalog, dashboard or infrastructure deployment is needed for the first task.
 
-**0.2 Architecture exploration:** produced pattern/technology alternatives, two candidates, requirement coverage, a comparison, an unapproved recommendation, logical contracts and experiment plans. See [review recommendation](../architecture/recommended_architecture.md).
+### First task — M02 offline Events-row parser
 
-**0.3 Review gate:** review the refined preferred Candidate A and explicitly approve or revise [proposed ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md) before application implementation. Record accepted scope and outstanding validation gates; baseline preference is not final architecture approval. Candidate B stays conditional under its documented reconsideration criteria.
+Implement a small Python module with one pure interface:
 
-**0.4 Compatibility gate, planned:** after separate authorization, execute [P01–P09](storage_compatibility_prototype.md) in small staged local sessions, followed by distributed cases when hosts exist. Validate the pinned Spark/Iceberg/PostgreSQL JDBC catalog/S3 store and actual checkpoint connector, including interrupted commits and worker permissions. Retain Iceberg as preferred while testing. A proposed ADR and prototype specification do not establish compatibility or authorize deployment.
+```text
+parse_event_row(raw_row: bytes, *, source_id: str, row_number: int)
+    -> ParsedEvent | RejectedRow
+```
 
-Suggested review agenda:
+**Input:** one headerless GDELT 2.0 Events TSV row and caller-supplied source identity/1-based row number. The caller owns file iteration; this module does not download files, open ZIP archives or mutate storage.
 
-1. Agree on the product's metric grains, observation-time interpretation, exact article identity, feed population and country semantics.
-2. Review A's exact 15m/1h/24h recomputation, serial commit-owner bottleneck and future exact 15m-cell path against H1–H7. Keep B conditional rather than reopening the preference without evidence.
-3. Retain Iceberg subject to the storage compatibility gate; choose the S3-compatible endpoint/version and confirm catalog/checkpoint connectors without assuming paid S3.
-4. Confirm local staged-development budgets and a path to multi-host compute/storage: university resources first, borrowed hardware next, credits only if verified.
-5. Review staged worker permissions, whole-window ownership, epoch/revision rejection, fail-closed commit-owner replacement, Gold acceptance/serving activation, late repair and baseline dependencies.
-6. Approve or revise processed-volume accounting, pilot interval, H1–H7 and the prototype/first-module test scope. The current documentation task does not authorize those executions.
+**Parsed output:** event ID, reported occurrence date, UTC first-observation timestamp, event/base/root codes as strings, all 61 source fields, and source/row provenance. Verify the positions of only these projected fields against the existing codebook/sample evidence during implementation. Keep other fields as strings until their consumers need typed mappings.
 
-No approval question is needed merely to deliver these review documents. Implementation authorization is a later decision, not implied by the recommendation.
+**Rejected output:** source/row provenance, original row bytes, a stable reason code and concise diagnostic. Reject invalid UTF-8, incorrect field count, invalid/missing event ID, or invalid/missing required date/time. Preserve optional blanks and leading-zero event codes. Handle LF/CRLF record terminators without stripping field content. Do not replace bad timestamps with arrival time.
 
-## Phase 1 — data contracts and reproducible ingestion
+**Tests:** a valid row with independently specified expected values; optional/trailing blanks; leading-zero codes; LF/CRLF/no final newline; invalid UTF-8; too few/many columns; bad/missing ID/date/time; occurrence date older than observation time; and deterministic results/provenance on repeated input. Construct small edge fixtures honestly and add checksum/provenance for a real source fixture when used. Source observations inform tests; do not label synthetic rows as downloaded data.
 
-Design M01/M02 interfaces together, then implement/test each module separately. Freeze real sample checksums and hand-constructed edge fixtures. Verify Events/Mentions/GKG widths and nested parsing, encoding/quarantine policy, IDs, time fields and country mappings. Add configuration and structured evidence from the first module.
+**Acceptance:** every supplied row yields one typed result or explicit rejection; projected fields and UTC semantics match independent fixture expectations; raw rejected bytes are recoverable; repeated input is deterministic; relevant unit tests and Python compilation pass offline. Report exact commands and results. Global deduplication/conflict resolution, geography normalization, other datasets and downstream analytics are separate work.
 
-M01 exit: fixed interval manifest, resumable verified downloads, visible missing-file ledger, and identical raw identities on rerun. M02 exit: valid/invalid/duplicate accounting and stable typed outputs for fixtures; no silent lossy decoding.
+This is the exact first implementation task. A full typed positional mapping, seven-day dataset or storage prototype is not required to implement or test it. Refine the existing [data contract](../data/preliminary_data_model.md) only as source behavior/tests require; document minor details there rather than creating an ADR for each field.
 
-Use small input limits locally. Profile a contiguous week with streaming/bounded-memory probes when authorized, rather than downloading a full week into laptop RAM/disk. Measure CPU/free disk and real process headroom before growing sample retention. Keep large archives outside Git; version manifests, hashes and retrieval commands.
+### Subsequent Phase 1 work
 
-## Phase 2 — canonical history and analytical reference
+After the first module passes its tests, extend the same approach to Mentions/GKG and verified historical/incremental retrieval, then integrate on a small fixed input set. Run the [workload profile](gdelt_workload_profiling.md) when ingestion is usable and local disk permits; reuse its evidence for sizing. Keep changes module scoped and documentation synchronized. Commit only when explicitly requested.
 
-Build M04 after approved storage/catalog choices, initially with local files and then one storage boundary at a time. Validate repeatable Silver upserts or immutable-generation commits and recovery of metadata. Distribute archive tasks across files without driver collection.
+## Later implementation sequence
 
-Implement M05 metrics on canonical facts in bounded Spark. Independently verify hand-calculated country/category, document/mention distinctions, exact rolling boundaries, coverage shares, concentration and burst formulas. Create a frozen batch reference with pinned inputs and baseline cutoffs.
+| Phase | Work |
+| --- | --- |
+| 2: canonical history/reference | M04 Silver storage and compatibility validation; M05 bounded analytics/baselines; refine actual field mappings and measure retained data size |
+| 3: transport/streaming | M03 Kafka publication/replay, M06 Spark micro-batches, late repair and recovery; compare with the bounded reference |
+| 4: serving | M07 accepted-Gold export and query visibility; M08 required dashboard views |
+| 5: distributed integration | M10 multi-node deployment, persistent state, replication and placement evidence on confirmed resources |
+| 6: experiments | M09 throughput/window/scale/fault experiments and measured optimization decisions |
+| 7: reproducibility | Clean reproduction, final requirement evidence and operational documentation |
 
-Exit: repeatable Bronze → Silver → Gold for a small interval, correct analytical fixtures, and measured sample physical sizes/cardinalities. Decide the larger interval from evidence; do not commit to 20–100 GB based on ZIP size alone.
-
-## Phase 3 — messaging and incremental processing
-
-Build/test M03 separately: deterministic envelopes/routing, paced replay, offset barriers, resumable publication and isolated run namespaces. Integrate with M01/M02 only after component checks pass.
-
-Implement M06 for the approved candidate. For A, prove custom micro-batch retry safety and affected-window recomputation against M05. For B, prove stateful distinct counts, event-time behavior and baseline activation against the same reference. Test disorder, duplicates, late files, gaps, all-empty slots and beyond-horizon repairs.
-
-Exit: repeated replay converges to the reference, checkpoint restart works, data accounting balances, and publication generations cannot race. Measure A's 24h read cost, queue/repair delays and recovery under [Experiment 2A](experiment_plan.md#experiment-2a--bounded-recomputation-cost-and-15m-optimization). Any future exact 15m-cell optimization must match the initial bounded reference and meet its adoption gate; B requires a reviewed reconsideration proposal.
-
-## Phase 4 — analytical serving and dashboard
-
-Implement/test M07 export independently using small Gold fixtures, including crashes during staging and corrected windows that lose an old dimension. Test visibility and duplicate handling before enabling a dashboard. Then integrate M08 panels for every mandatory analytic, source/processing freshness and baseline/completeness metadata.
-
-Exit: representative historical/live queries, source drill-down, correct generation selection, and explainable topic rankings. A custom API or extra BI service requires a concrete unmet need.
-
-## Phase 5 — distributed integration
-
-Arrange infrastructure access in parallel with earlier phases, without assuming it exists. Implement M10 Kubernetes deployment only when authorized. Pin images/runtime compatibility, configure secrets externally, persistent checkpoints/metadata, replication, quotas and node placement.
-
-Run independent module checks in the distributed environment, then end-to-end integration with a modest corpus. Demonstrate Spark/Flink workers on multiple nodes and replicated storage across failure domains. A local kind/k3d deployment alone is deployment practice, not final scale evidence.
-
-Exit: reproducible deploy/restart instructions, a recorded topology, durable state, requirement traceability and baseline end-to-end correctness. If no multi-host environment is available, report the unmet deployment requirement explicitly and continue useful local modules; do not claim final completion.
-
-## Phase 6 — experiments and evaluation
-
-Use M09 and the [experiment plan](experiment_plan.md) for rate/window/worker-count sweeps and controlled fault injection. Grow to the agreed measured corpus, preferably 20–100 GB processed. If a smaller corpus is necessary, document retained-field volume, expanded workload, joins/cardinality, state/scan/shuffle pressure, observed bottlenecks and distributed evidence; obtain review of that justification.
-
-Exit: versioned run manifests, raw metrics/results, correctness comparisons, repetitions and interpretation of throughput, latency, scaling and recovery semantics. Optimize only identified bottlenecks, rerun affected experiments, and record design changes as reviewed ADRs when significant.
-
-## Phase 7 — reproducibility and handover
-
-Synchronize implementation, module testing evidence, experiment reports, deployment/runbooks and requirement acceptance. Reproduce a selected run from its manifest in a clean environment. State remaining limitations and failed/unrun checks. Commit focused changes only when explicitly requested; do not automatically push.
-
-## Documentation organization as modules appear
-
-Keep current discovery documents under `docs/project`, `docs/data`, `docs/architecture`, and `docs/planning`. Create `docs/architecture/adr/` when recording significant decisions, and `docs/modules/<module>/` plus `docs/experiments/<phase-or-run>/` only as the corresponding work starts. Testing evidence belongs with the relevant module/experiment. Store large artifacts externally with stable URIs, checksums and access instructions. This roadmap does not authorize creating an empty full project tree.
+Monitoring hooks and configuration portability accompany each module. Seven-day profiling and storage compatibility are implementation/validation tasks, not retrospective Phase 0 blockers. Final infrastructure access, data volume and performance remain unverified; address them in the corresponding work. Candidate B is historical reference only. Preserve [experiment plans](experiment_plan.md) and technical semantics; significant changes to the accepted baseline use follow-on ADRs.
