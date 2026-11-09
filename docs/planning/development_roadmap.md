@@ -1,12 +1,14 @@
 # Development roadmap
 
-**Phase 0: completed. Phase 1: ready to begin.** Candidate A is the accepted working baseline under [ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md). The owner's transition instruction supersedes the former Phase 0 exit/approval plan. No additional architecture gate is required to start the first module.
+**Phase 0: completed. Phase 1: download, validation, Kafka publication and historical replay implemented; validation evidence is recorded by the tests and retained run reports.** Candidate A is the accepted working baseline under [ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md). The owner's transition instruction supersedes the former Phase 0 exit/approval plan.
 
 ## Phase 1 — small local ingestion and parser modules
 
-Start with M02's offline Events-row parser, then extend parsing to Mentions/GKG and add M01 retrieval incrementally. Test each component independently before integrating it. No Kafka, Spark, catalog, dashboard or infrastructure deployment is needed for the first task.
+M01/M02/M03 now form the integrated Phase 1 module: `ingestion/downloader` discovers/retrieves all six streams, `validator` checks and preserves archive evidence, `publisher` parses and publishes acknowledged Kafka batches, and `replay` selects historical Bronze with configurable rate and resumable progress. Existing pure parser and immutable local storage helpers are retained. Historical download does not publish; incremental ingestion and replay use the same publisher. The only local service added is a minimal Kafka broker through Compose. See [module interfaces](../modules/ingestion.md), [operations](../operations/ingestion.md) and README for exact setup/test commands. No Spark, Silver/Gold or production deployment has been implemented.
 
 ### First task — M02 offline Events-row parser
+
+Status: completed for this scoped row parser; all 11 unit tests and Python compilation pass. See the [implemented contract](../data/preliminary_data_model.md#implemented-m02-events-projection). The broader local ingestion work is now implemented as described above.
 
 Implement a small Python module with one pure interface:
 
@@ -29,14 +31,14 @@ This is the exact first implementation task. A full typed positional mapping, se
 
 ### Subsequent Phase 1 work
 
-After the first module passes its tests, extend the same approach to Mentions/GKG and verified historical/incremental retrieval, then integrate on a small fixed input set. Run the [workload profile](gdelt_workload_profiling.md) when ingestion is usable and local disk permits; reuse its evidence for sizing. Keep changes module scoped and documentation synchronized. Commit only when explicitly requested.
+Parser/retrieval integration, publisher/replay unit tests, offline CLI tests and the opt-in real local Kafka producer/consumer fixture tests cover the Phase 1 workflows. These are small correctness/recovery observations, not scalability benchmarks. Run the [workload profile](gdelt_workload_profiling.md) when ingestion is usable and local disk permits; reuse its evidence for sizing. Keep changes module scoped and documentation synchronized. Commit only when explicitly requested.
 
 ## Later implementation sequence
 
 | Phase | Work |
 | --- | --- |
 | 2: canonical history/reference | M04 Silver storage and compatibility validation; M05 bounded analytics/baselines; refine actual field mappings and measure retained data size |
-| 3: transport/streaming | M03 Kafka publication/replay, M06 Spark micro-batches, late repair and recovery; compare with the bounded reference |
+| 3: streaming processing | M06 Spark micro-batches consuming Phase 1 Kafka, late repair and recovery; compare with the bounded reference |
 | 4: serving | M07 accepted-Gold export and query visibility; M08 required dashboard views |
 | 5: distributed integration | M10 multi-node deployment, persistent state, replication and placement evidence on confirmed resources |
 | 6: experiments | M09 throughput/window/scale/fault experiments and measured optimization decisions |

@@ -1,0 +1,1 @@
+"""Local GDELT storage components."""

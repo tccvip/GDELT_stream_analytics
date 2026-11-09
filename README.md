@@ -1,16 +1,16 @@
 # Global News Event Stream Analytics with GDELT
 
-A distributed platform for historical and streaming analysis of global news events, media attention, themes and entities.
+Candidate A is the accepted Spark hybrid architecture under [ADR-001](docs/architecture/adr/ADR-001-spark-hybrid-baseline.md). Phase 0 is complete. Phase 1 implements local ingestion, immutable Bronze, Kafka publication and historical replay. Spark, Silver/Gold, analytics and distributed deployment remain later work; storage compatibility and performance optimizations remain conditional.
 
-**Phase 0 is complete. Phase 1 is ready to begin with the offline Events parser.** The project owner approved Candidate A as the working architecture baseline in [ADR-001](docs/architecture/adr/ADR-001-spark-hybrid-baseline.md).
+## Phase 1 ingestion
 
-The baseline uses immutable Bronze archives, Kafka transport/replay, shared Spark batch and Structured Streaming processing, canonical Silver and versioned Gold, analytical serving and monitoring. Initial rolling analytics use bounded recomputation. Iceberg/PostgreSQL JDBC catalog/object-storage compatibility remains to be validated during storage implementation; intermediate 15-minute aggregates remain an optional measured optimization. Candidate B is retained as historical alternative documentation, not an active implementation path.
+The canonical component documentation lives alongside its implementation:
 
-Development starts locally on Ubuntu with small, independently tested modules. Final distributed storage/processing and Kubernetes or cloud deployment remain coursework requirements. Profiling, benchmarks, recovery behavior and storage compatibility have not been demonstrated by the architecture documents.
+- [Ingestion overview](ingestion/README.md): scope, workflows and code organization.
+- [Technical design](ingestion/DESIGN.md): interfaces, data contracts and delivery semantics.
+- [Operations](ingestion/OPERATIONS.md): prerequisites, local Kafka, commands, tests and troubleshooting.
 
-## Start here
-
-The [development roadmap](docs/planning/development_roadmap.md#first-task--m02-offline-events-row-parser) defines the first task's interface, inputs, outputs, tests and acceptance criteria. It requires no deployed services, seven-day profile or complete positional field mapping. This transition performs documentation cleanup; it does not claim a parser already exists.
+Run from the repository root using `python3 -m ingestion`; prepare the environment using the operational guide. Historical download, incremental publication and historical replay are separate operations. Local fixture/Kafka tests do not establish distributed readiness or scalability.
 
 ## Authoritative documentation
 

@@ -1,6 +1,6 @@
 # Preliminary data model and contracts
 
-Status: working data contracts for Candidate A under [accepted ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md). Implement and refine the fields needed by each module against actual source files/tests. These are logical contracts, not a claim that schemas or parsers are implemented. The [roadmap](../planning/development_roadmap.md#first-task--m02-offline-events-row-parser) scopes the first Events parser; no complete mapping is required before starting it.
+Status: working data contracts for Candidate A under [accepted ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md). Implement and refine the fields needed by each module against actual source files/tests. Canonical Silver remains a later phase; the local parsers and intermediate flow below are implemented. The [roadmap](../planning/development_roadmap.md#first-task--m02-offline-events-row-parser) scopes the first Events parser; no complete mapping is required before starting it.
 
 ## Source population and file identity
 
@@ -21,11 +21,36 @@ Encode hashed identity tuples as compact UTF-8 JSON arrays in the documented fie
 
 Use `file_id=SHA256(JSON(['gdelt-file-v1',dataset,feed,update_slot_utc,upstream_basename]))` and `file_version_id=SHA256(JSON(['gdelt-file-version-v1',file_id,source_file_sha256]))` under that same encoding. Store original identity fields alongside hashes so equality/conflicts are auditable.
 
-## Shared ingestion envelope
+## Implemented local Phase 1 ingestion
 
-Each Kafka record represents one raw source row, never an entire ZIP: `envelope_version`, `dataset`, `feed`, `source_url`, `file_id`, `file_version_id`, `source_file_sha256`, `file_update_time_utc`, `row_number`, `raw_row_bytes` (binary or base64), `record_id`, `ingested_at_utc`, `run_id`. Kafka adds topic/partition/offset. The identity tuple above defines transport identity; keep business identity separate. Retain invalid bytes for quarantine; do not silently decode with replacement characters. Binary versus base64 wire encoding remains a module-level choice with measured size overhead and versioned fixtures.
+The coordinator in `ingestion.coordinator` connects `ingestion.downloader`, `validator`, `publisher` and `replay` with the retained pure parsers and `storage.bronze`; discovery snapshots the official main/translingual master lists, validates their entries, and constructs an expected quarter-hour grid for an explicit UTC range. Incremental mode selects a bounded recent range against those lists, not a shared latest timestamp. Historical download stops at validated Bronze. Incremental ingestion publishes accepted records to Kafka; historical replay is a separate operation over registered archives. Run reports retain selected entries and index SHA-256 hashes. A run may be missing/incomplete even when other feeds processed successfully.
 
-Partition by event ID for Events/Mentions and document identity for GKG, with deterministic routing for malformed rows. Three dataset topics, with feed in the envelope, are sufficient initially; archive replay uses isolated topics and run namespaces. Size broker/client limits against measured maximum rows plus encoding overhead, not average row size. Producer retries do not deduplicate a new replay run automatically.
+Local metadata is atomic JSON, not a database. Completed `manifests/sources/<dataset>/<feed>/<slot>/source.json` registers the original ZIP SHA-256, MD5, compressed size, dataset/feed/URL/filename/update slot, logical quarter-hour interval, member, validation status and download time. Content is validated before registration. Changed versions retain both ZIPs and conflict metadata while keeping the original selection; all conflicted sources remain blocked from automatic processing. Local file locking serializes writers. Interrupted HTTP requests restart the file; interrupted processing resumes from Bronze. A frozen run keeps missing entries missing until fresh discovery. CLI and layout are authoritative in [README](../../README.md#setup-and-commands).
+
+Parsers live in `ingestion.parsers.events`, `.mentions` and `.gkg`, with unchanged record fields and parser version. Runtime configuration is in `ingestion.config`; CLI is `python3 -m ingestion`. Raw ZIPs, intermediate JSONL, registrations/reports and runtime logs have independently configurable directories. Run summaries include artifact paths/hashes, per-dataset/file counts, execution history/duration and transport; fixture mode is explicitly labeled. The existing Events implementation was moved, not replaced. Archive validation returns structured diagnostics and explicitly distinguishes a valid empty CSV from an invalid ZIP. Nonempty invalid/partial transfers are retained under `bronze/_invalid` with diagnostic metadata and no valid registration. Publisher/replay operations generate the intermediate files; historical download alone does not parse them.
+
+The additional pure APIs are `parse_mention_row` and `parse_gkg_row`, returning immutable typed projections or the same `RejectedRow` type. Positional projections follow the [Events/Mentions codebook](https://data.gdeltproject.org/documentation/GDELT-Event_Codebook-V2.0.pdf) and [GKG 2.1 codebook](https://data.gdeltproject.org/documentation/GDELT-Global_Knowledge_Graph_Codebook-V2.1.pdf):
+
+| Dataset | Zero-based projected fields | Semantics |
+| --- | --- | --- |
+| Mentions, 16 fields | 0 event ID; 1 first-event observation; 2 mention observation; 3 collection; 4 source; 5 document identifier | Positive integer ID/collection, strict UTC timestamps; source strings preserved; other fields remain untouched |
+| GKG, 27 fields | 0 record ID; 1 observation/publication proxy; 2 collection; 3 source; 4 document identifier; 7 themes; 11 persons; 13 organizations | Timestamp-serial or timestamp-Tserial ID, strict UTC proxy and positive collection; nonempty document identifier; base lists split on semicolons |
+
+GKG label arrays preserve order/repeats/interior empty entries and remove only the optional terminal delimiter. Commas inside base names are retained. All enhanced locations/offsets, tone, GCAM, translation and XML fields remain in `source_fields`; there is no lossy advanced normalization. Entire original source fields remain strings in every accepted projection. Invalid UTF-8, row structure, widths or required fields are explicit rejections. GKG special-collection DATE=0 is currently rejected for an unusable observation timestamp, with raw bytes retained, never replaced by arrival time. Document identifiers may be citations/DOIs, not just URLs.
+
+Additional stable reasons are `INVALID_EVENT_TIME_DATE`, `INVALID_MENTION_TIME_DATE`, `INVALID_COLLECTION_ID`, `INVALID_DOCUMENT_IDENTIFIER`, `INVALID_RECORD_ID` and `INVALID_GKG_DATE`. Version `local-v1` JSONL envelopes include dataset/feed, file/version identity, URL, ZIP hash and row provenance. Rejection bytes use base64. Per-file and per-run totals reconcile accepted+rejected=total. Outputs are deterministic and published as complete directories; byte-different reruns under the same version fail. They are rebuildable intermediates, **not canonical Silver or globally deduplicated facts**.
+
+Prior implementation notes record live smoke verification (not rerun by the Kafka/structure changes) against both latest manifests/historical-index prefixes and six archives at 2026-11-06 00:00 UTC passed: Events main/translingual 2,591/859 accepted; Mentions 3,804/964; GKG 1,308/1,439, with one translingual UTF-8 rejection out of 1,440 rows. These are sample observations, not a volume/performance benchmark. Metadata and smoke reports are generated outside Git; regular tests use synthetic fixed fixtures offline.
+
+## Implemented Phase 1 Kafka envelope
+
+Each valid Kafka message represents one parsed source row, never a ZIP. Envelope `gdelt-kafka-v1` contains the existing intermediate fields (`schema_version=local-v1`, dataset/feed, file/version IDs, URL, `source_sha256`, parsed `record`) plus `source_filename`, `file_update_time_utc` (timezone-aware UTC ISO string), `row_number`, deterministic transport `record_id` and `run_id`. The parsed record contains all source-field strings, provenance and the minimal typed projections above. `record_id` uses the exact domain-tagged tuple defined in [file identity](#source-population-and-file-identity), independent of run/topic.
+
+Occurrence date, event/mention observation time and GKG observation/publication proxy keep their existing meanings; no arrival timestamp substitutes for source time. Kafka adds its transport timestamp, partition and offset. Download/arrival time is in source registration/logs, not a fabricated source timestamp. Accepted-row raw bytes are recoverable from immutable Bronze using file version and row; Kafka carries the lossless decoded field vector. Rejected rows are retained locally as original base64 bytes plus reason/provenance and are not sent to valid-record topics.
+
+Events/Mentions message keys are decimal event IDs; GKG keys are compact JSON `[collection_id, exact_document_identifier]`. Three dataset topics preserve feed in each envelope. Live defaults to `gdelt.*`; replay defaults to isolated `gdelt-replay.*`, with configurable prefix. Keys route related records and do not impose uniqueness. Broker/client size limits must be checked against measured rows; oversize messages fail explicitly rather than being truncated.
+
+Only fully acknowledged publication batches advance a contiguous accepted-row checkpoint. The incremental ledger is shared per configured destination/file/parser version; replay has a separate run namespace. Producer idempotence handles retries within a producer session, while restarts, partially failed batches and new replay runs may duplicate delivery. No end-to-end exactly-once or global business deduplication is claimed. [Module documentation](../modules/ingestion.md) defines receipt/counter meanings; [operations](../operations/ingestion.md) defines paths and recovery commands.
 
 ## Logical tables and grains
 
@@ -50,6 +75,23 @@ Partition by event ID for Events/Mentions and document identity for GKG, with de
 Events/Mentions field semantics follow the [Event codebook](https://data.gdeltproject.org/documentation/GDELT-Event_Codebook-V2.0.pdf); GKG naming follows the [GKG 2.1 codebook](https://data.gdeltproject.org/documentation/GDELT-Global_Knowledge_Graph_Codebook-V2.1.pdf). Proposed derived identities and tables above are our design.
 
 ## Schema and equality rules
+
+### Implemented M02 Events projection
+
+`ingestion.parsers.parse_event_row(raw_row: bytes, *, source_id: str, row_number: int)` returns immutable `ParsedEvent` or `RejectedRow` without I/O. The [official Events codebook](https://data.gdeltproject.org/documentation/GDELT-Event_Codebook-V2.0.pdf) defines the source order and time/code meanings. Only these zero-based positions are projected:
+
+| Position | Source | Output / validation |
+| --- | --- | --- |
+| 0 | GLOBALEVENTID | `event_id`: 1–19 ASCII digits, positive signed 64-bit integer |
+| 1 | SQLDATE / Day | `occurrence_date`: valid eight-digit YYYYMMDD, Python `date`, no invented time/zone |
+| 26 / 27 / 28 | EventCode / EventBaseCode / EventRootCode | Corresponding string attributes: nonempty ASCII digits; no stripping or loss of leading zeros |
+| 59 | DATEADDED | `first_observed_at`: valid 14-digit YYYYMMDDHHMMSS, timezone-aware UTC `datetime` |
+
+`source_fields` is an immutable tuple of all 61 decoded strings, including optional/trailing blanks and untouched unprojected values. Remove exactly one terminal LF or CRLF; remaining CR/LF is rejected as a multiple/malformed row. Strict UTF-8 decoding and exact field count precede projected-field validation. No occurrence/observation ordering, quarter-hour alignment, taxonomy membership or code-hierarchy/length validation is imposed.
+
+Rejections include `raw_row`, `source_id`, `row_number`, `reason_code` and `diagnostic`. Stable first-error precedence is `INVALID_UTF8`, `INVALID_ROW_STRUCTURE`, `INVALID_COLUMN_COUNT`, `INVALID_EVENT_ID`, `INVALID_SQLDATE`, `INVALID_DATEADDED`, `INVALID_EVENT_CODE`, `INVALID_EVENT_BASE_CODE`, then `INVALID_EVENT_ROOT_CODE`. Caller argument type errors raise `TypeError`; a nonpositive row number raises `ValueError`. These are API misuse, separate from source-data rejection. No global deduplication is performed.
+
+Verification: `python3 -m unittest discover -s tests -v` passed 11 tests with synthetic edge fixtures on Python 3.14.4; `python3 -m compileall -q ingestion storage tests` passed. No downloaded real-row fixture or broader integration is claimed by these tests.
 
 Build the positional mapping incrementally for the sampled 61/16/27-field layouts as consumers need typed fields; preserve original source fields/bytes. Start with the Events ID, date/time and code projection in the roadmap, retaining the remaining columns as strings. For each implemented field record position, type, nullability and validation in code/tests and synchronize this contract. Working types: lossless signed 64-bit event IDs; string GKG/document/CAMEO/country identifiers; UTC timestamps parsed from `YYYYMMDDHHMMSS`; occurrence date from `YYYYMMDD`; nullable coordinates with range checks; distinct label arrays. Missing optional geography/labels are null/empty, not failures or zero coordinates. A complete typed mapping is not a Phase 1 entry requirement.
 

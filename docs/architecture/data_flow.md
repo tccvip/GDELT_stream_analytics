@@ -1,6 +1,6 @@
 # Data flow, consistency and recovery
 
-Status: working operational design for Candidate A under [accepted ADR-001](adr/ADR-001-spark-hybrid-baseline.md). Refine implementation details through module/integration tests. Candidate B notes are historical reference only. No recovery behavior has yet been tested; this design is not a Phase 1 entry requirement.
+Status: working operational design for Candidate A under [accepted ADR-001](adr/ADR-001-spark-hybrid-baseline.md). Refine implementation details through module/integration tests. Candidate B notes are historical reference only. Phase 1 local archive/publication resume is tested as described in the [ingestion module](../modules/ingestion.md); Spark, table and serving recovery remain untested. This design is not a Phase 1 entry requirement.
 
 ## Historical and incremental paths
 

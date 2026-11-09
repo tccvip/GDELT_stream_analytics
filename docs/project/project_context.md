@@ -1,6 +1,6 @@
 # Project context
 
-**Phase 0 completed on 2026-11-09 by explicit owner instruction. Candidate A is the accepted working baseline; Phase 1 begins with the offline Events parser defined in the [roadmap](../planning/development_roadmap.md#first-task--m02-offline-events-row-parser).**
+**Phase 0 completed on 2026-11-09 by explicit owner instruction. Candidate A is the accepted working baseline; Phase 1 now implements local download/validation, Kafka publication and historical replay as described in the [module documentation](../modules/ingestion.md); later work remains in the [roadmap](../planning/development_roadmap.md).**
 
 Global News Event Stream Analytics with GDELT is a distributed platform for historical exploration and near-real-time monitoring of global news. It must integrate automated ingestion, distributed messaging/storage/compute, Bronze/Silver/Gold, analytical serving, visualization, monitoring and measurable recovery/scalability experiments.
 
