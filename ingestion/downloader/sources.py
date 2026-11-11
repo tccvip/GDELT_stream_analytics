@@ -37,7 +37,10 @@ def expected_source(dataset: str, feed: str, slot: str) -> Source:
     return Source(dataset, feed, slot, name, BASE + name)
 
 def manifest_entry(line: str) -> Source:
-    size, md5, url = line.split()
+    fields = line.split()
+    if len(fields) != 3:
+        raise ValueError("Malformed GDELT manifest entry: expected size, MD5 and URL")
+    size, md5, url = fields
     match = re.fullmatch(r"https?://data\.gdeltproject\.org/gdeltv2/([0-9]{14})(\.translation)?\.(export\.CSV|mentions\.CSV|gkg\.csv)\.zip", url)
     if not match or not re.fullmatch("[0-9a-fA-F]{32}", md5) or not size.isdecimal():
         raise ValueError("Malformed GDELT manifest entry")
@@ -60,10 +63,19 @@ def discover(root, client, start, end, datasets=DATASETS, feeds=FEEDS):
     discovered = {}
     for feed in feeds:
         url = BASE + ("masterfilelist-translation.txt" if feed == "translingual" else "masterfilelist.txt")
-        for line in client.lines(url, root / f"{feed}-index.txt"):
+        directory_entries = 0
+        for line_number, line in enumerate(client.lines(url, root / f"{feed}-index.txt"), 1):
             if not line.strip():
                 continue
-            source = manifest_entry(line)
+            # Real master lists contain bare directory URLs without file metadata.
+            # These identify no source interval; preserve the snapshot and report them.
+            if line.strip() in (BASE, BASE.replace("https://", "http://", 1)):
+                directory_entries += 1
+                continue
+            try:
+                source = manifest_entry(line)
+            except ValueError as exc:
+                raise ValueError(f"Invalid {feed} manifest entry at line {line_number}: {exc}") from exc
             if source.feed != feed:
                 raise ValueError("Manifest feed mismatch")
             if source.dataset not in datasets or not start <= timestamp(source.slot) < end:
@@ -72,6 +84,9 @@ def discover(root, client, start, end, datasets=DATASETS, feeds=FEEDS):
             if previous and previous != source:
                 raise ValueError(f"Conflicting manifest entries: {source.key}")
             discovered[source.key] = source
+        if directory_entries:
+            LOGGER.warning("Ignored bare directory entries feed=%s count=%d manifest=%s",
+                           feed, directory_entries, url)
     result = []
     slot = start
     while slot < end:

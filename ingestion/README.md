@@ -30,6 +30,8 @@ The archive boundary is implemented by [storage/bronze](../storage/bronze); test
 
 Main entry points are `python3 -m ingestion historical`, `incremental`, `replay`, `reprocess`, `resume RUN_ID` and `summary RUN_ID`. Historical/replay require explicit `--start` and `--end`; use `python3 -m ingestion --help` for the command list and subcommand help for arguments.
 
+After a historical download, run `python3 -m ingestion reprocess` to generate local parsed output without Kafka. The source CSV stays inside its Bronze ZIP; parsed outputs are `valid.jsonl`, `rejected.jsonl` and `summary.json`, not extracted CSV files. See [the reprocess guide](OPERATIONS.md#parse-downloaded-archives-locally--reprocess) for filters and output locations.
+
 The four modules and their integrated fixture/Kafka test paths are implemented. Incremental scans are one-shot, publication is at-least-once with resume and possible duplicates, and Kafka configuration currently supports local plaintext operation. The component is sequential/local; it does not implement global deduplication, Silver/Gold, analytics or distributed processing. Small-fixture test coverage does not establish scalability or current upstream availability.
 
 Read [DESIGN.md](DESIGN.md) for component interactions and data semantics, and [OPERATIONS.md](OPERATIONS.md) for practical use. The accepted project architecture remains [ADR-001](../docs/architecture/adr/ADR-001-spark-hybrid-baseline.md).

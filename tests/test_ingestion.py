@@ -296,6 +296,29 @@ class PipelineTests(unittest.TestCase):
         report = self.ingest()
         self.assertIn("discovery_error",report)
 
+    def test_historical_discovery_ignores_reported_directory_entries(self):
+        for name in ("masterfilelist.txt", "masterfilelist-translation.txt"):
+            url = BASE + name
+            self.network.data[url] = (b"http://data.gdeltproject.org/gdeltv2/\n" +
+                                      self.network.data[url] + BASE.encode() + b"\r\n")
+        with self.assertLogs("ingestion.downloader.sources", level="WARNING") as logs:
+            report = coordinator_run(self.root, self.network.client(), start=START, end=END)
+        self.assertEqual(report["statuses"], {"archived": 6})
+        self.assertEqual(report["state"], "complete")
+        self.assertEqual(len(logs.output), 2)
+        self.assertTrue(all("count=2" in line for line in logs.output))
+        for feed in ("main", "translingual"):
+            snapshot = self.root / "manifests" / "runs" / report["run_id"] / f"{feed}-index.txt"
+            self.assertIn(b"http://data.gdeltproject.org/gdeltv2/\n", snapshot.read_bytes())
+
+    def test_other_malformed_manifest_entries_still_fail_with_context(self):
+        for bad in (b"malformed\n", b"http://data.gdeltproject.org/gdeltv2/unknown.zip\n"):
+            self.network.data[BASE + "masterfilelist.txt"] = b"\n" + bad
+            report = coordinator_run(self.root, self.network.client(), start=START, end=END)
+            self.assertEqual(report["state"], "discovery_failed")
+            self.assertIn("main manifest entry at line 2", report["discovery_error"])
+            self.assertFalse(list((self.root / "manifests" / "sources").rglob("source.json")))
+
     def test_empty_source_and_output_corruption(self):
         source = self.network.sources[0]
         self.network.data[source.url] = zip_bytes(b"")

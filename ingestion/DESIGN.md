@@ -28,6 +28,8 @@ flowchart LR
     P --> C[Progress + delivery receipts]
 ```
 
+Discovery tolerates bare GDELT directory URLs (`http://data.gdeltproject.org/gdeltv2/` or the HTTPS equivalent) found in real master lists: these identify no source file and are counted in a warning per feed. Snapshots remain unchanged. Other malformed entries still fail discovery with the feed and line number; no unknown file entry is silently discarded.
+
 `historical` stops at validated Bronze; it neither parses nor publishes. `reprocess` is the retained offline parsing command. `incremental` discovers a recent range or explicit recovery range, reuses registered archives, parses and publishes through a destination-specific ledger. `replay` has an independent run namespace and never invokes the downloader. A fresh replay intentionally republishes; `resume` continues the same frozen selection/rate/destination. A manifest-missing interval is not success and remains missing in that frozen run; a fresh incremental scan can discover delayed files. Only one-time scans are implemented; callers must schedule repeated commands for polling. A recent scan includes the current quarter-hour slot, which may not yet be available. Explicit ranges support older gap recovery.
 
 ## Kafka transport and progress
@@ -81,6 +83,8 @@ logs/ingestion/
   ingestion.log
   runs/<run-id>.log
 ```
+
+Source CSV members are read directly from ZIPs without persistent extraction. Historical download alone creates no intermediate parsing files; `reprocess`, replay and incremental parsing write JSONL, not CSV.
 
 Downloads use temporary files before validation, content-addressed archive moves and atomic JSON registration. Conflict metadata is retained alongside the source registration. Parsing publishes a complete temporary output directory atomically; a rerun with different output under the same parser/file version fails instead of replacing it. This is local process-crash recovery, not a distributed transaction or a power-loss durability guarantee. Legacy Bronze registrations and root `runs/` metadata remain readable; reuse/resume can copy metadata to the current layout without modifying ZIP bytes.
 

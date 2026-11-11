@@ -31,6 +31,41 @@ python3 -m ingestion incremental --start 2026-11-06 --end 2026-11-06T00:15:00Z -
 
 Ranges are end-exclusive UTC and quarter-hour aligned. Date-only inputs are midnight UTC. Historical selection must be explicit; incremental defaults to one hour and accepts lookbacks up to 168 hours. Manifests may be large even for a small selection. Existing archives with matching checksums are reused; source versions with conflicting content remain blocked with both versions retained. A 404/410 remains unavailable, and missing manifest entries remain missing; neither is marked completed. Retry transient HTTP failures with global `--timeout`/`--retries` before the command. Repeated one-time incremental scans provide polling; there is no background daemon.
 
+## Parse downloaded archives locally — reprocess
+
+After `historical` (or resuming a historical run), seeing only ZIP archives in Bronze and no intermediate output is expected. Each ZIP contains the original tab-separated CSV data. The parser reads it directly from the ZIP; it does not extract persistent `.csv` files. Intermediate output is **JSONL**, not CSV.
+
+To inspect parsed data without Kafka, run:
+
+```bash
+python3 -m ingestion reprocess
+# Or parse only Events from the main feed:
+python3 -m ingestion reprocess --datasets events --feeds main
+```
+
+`reprocess` validates and parses already registered Bronze archives. It does not download data, alter ZIPs or publish messages. It covers **all registered archives** matching the filters; it has no `--start`/`--end` options. Use the same global runtime paths as the download if you customized them.
+
+For each source file, inspect:
+
+```text
+.local-data/intermediate/local-v1/<dataset>/<feed>/<slot>/<file-version-id>/
+  valid.jsonl       One accepted parsed record per line, with provenance
+  rejected.jsonl    Rejected rows, reasons and original bytes encoded as base64
+  summary.json     Total, accepted/rejected counts and output checksums
+```
+
+The command prints a new run ID. Use `python3 -m ingestion --details summary RUN_ID` to find its counts and artifact paths. Rerunning verifies identical outputs; different output under the same version fails rather than overwriting it. No standalone CSV is needed by the pipeline. To list the original CSV inside an archive without extracting it, use `python3 -m zipfile -l ZIP_PATH` (replace `ZIP_PATH` with an actual archive path).
+
+Choose the command by the output you need:
+
+| Command | Result |
+| --- | --- |
+| `historical` | Original validated ZIPs and registrations; no intermediate parsing output |
+| `resume RUN_ID` | Continues the original operation; resuming historical still only archives ZIPs |
+| `reprocess` | Local valid/rejected JSONL and summaries; no Kafka required |
+| `replay` | Parses archived data and publishes accepted rows to Kafka; also creates intermediate JSONL |
+| `incremental` | Retrieves available sources, parses them and publishes pending records to Kafka |
+
 ## Replay and resume
 
 ```bash
@@ -43,7 +78,7 @@ python3 -m ingestion --details summary RUN_ID
 
 Replay reads only registered, revalidated Bronze archives. Missing selected archives make the run incomplete. `--rate 0` is unlimited; a positive rate spaces accepted messages using a monotonic clock across files. Slow validation or Kafka backpressure can lower throughput. Rate is independent of the original source timestamps. Default replay topics are `gdelt-replay.events/mentions/gkg`; use `--topic-prefix experiment1` to isolate another replay. `--batch-size` bounds application checkpoint batches and `--delivery-timeout-ms` bounds delivery waits. Start with small fixtures; this implementation does not claim tuned throughput.
 
-Resume uses the saved selection, destination and rate. Fully committed batches are skipped. A partially failed batch is retried, so acknowledged members may be duplicated. A fresh replay creates a new namespace and intentionally republishes. Incremental completion is shared across runs for the configured destination and file/parser version. Retain the ledger; resetting it or changing the bootstrap-server string/prefix can cause republication. Reprocessing offline (`python3 -m ingestion reprocess`) only regenerates deterministic intermediate files and never publishes.
+Resume uses the saved selection, destination and rate. Fully committed batches are skipped. A partially failed batch is retried, so acknowledged members may be duplicated. A fresh replay creates a new namespace and intentionally republishes. Incremental completion is shared across runs for the configured destination and file/parser version. Retain the ledger; resetting it or changing the bootstrap-server string/prefix can cause republication. See [local parsing with reprocess](#parse-downloaded-archives-locally--reprocess) when you only need inspectable output without Kafka.
 
 ## Inspect artifacts and consume records
 
@@ -59,14 +94,29 @@ Global options such as `--root /tmp/gdelt`, `--log-dir /tmp/gdelt-logs`, `--bron
 | Publication checkpoints / receipts | `.local-data/manifests/publication/.../progress.json`, `deliveries-N.jsonl`; receipts include source row, Kafka offset or error |
 | Logs | `logs/ingestion/ingestion.log`, `logs/ingestion/runs/RUN_ID.log`; progress, retries, failures and final counts |
 
-Example broker inspection (use `gdelt-replay.events` for replay topics):
+Choose the topic for the operation that actually published your data:
+
+| Operation | Default Events topic |
+| --- | --- |
+| `replay` | `gdelt-replay.events` |
+| `incremental` | `gdelt.events` |
+| `historical`, `reprocess` | No publication and no topic creation |
+
+List existing topics first, then consume from the matching topic:
 
 ```bash
 docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list
+# After historical replay:
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:19092 --topic gdelt-replay.events --from-beginning --max-messages 1 --timeout-ms 10000 --property print.key=true
+# After incremental publication:
 docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:19092 --topic gdelt.events --from-beginning --max-messages 1 --timeout-ms 10000 --property print.key=true
 ```
 
-Console consumer output is only a quick check; the real-broker test below verifies complete counts, payload provenance and partition/offset receipts. Topics are automatically created in the local development setup; other brokers may require an administrator to create the three dataset topics first.
+For Mentions/GKG, replace the final `events` with `mentions`/`gkg`. If you supplied `--topic-prefix`, use that prefix instead. The run report's `kafka.topic_prefix` and delivery receipts' `topic` field identify the actual destination.
+
+`UNKNOWN_TOPIC_OR_PARTITION` followed by zero messages and a timeout can mean the chosen topic does not exist. Check the topic list and publication receipts before changing broker configuration. An empty topic can also time out: starting Kafka or downloading/parsing archives does not publish records. Do not start a new ingestion run merely to inspect a replay topic that already contains data.
+
+Console consumer output is only a quick check; the real-broker test below verifies complete counts, payload provenance and partition/offset receipts. Topics are automatically created on publication in the local development setup; other brokers may require an administrator to create the three dataset topics first.
 
 ## Tests and fixture-only source retrieval
 
