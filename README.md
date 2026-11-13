@@ -2,6 +2,8 @@
 
 Candidate A is the accepted Spark hybrid architecture under [ADR-001](docs/architecture/adr/ADR-001-spark-hybrid-baseline.md). Phase 0 is complete. Phase 1 implements local ingestion, immutable Bronze, Kafka publication and historical replay. Spark, Silver/Gold, analytics and distributed deployment remain later work; storage compatibility and performance optimizations remain conditional.
 
+M04 now has [application workflows and manual setup](storage/docs/operations.md) for durable Bronze and canonical Silver. [Service acceptance is blocked](storage/docs/validation.md) until the user-operated object store/PostgreSQL and pinned Spark profile are validated. This is not a distributed-readiness claim; Gold/M05 and continuous M06 processing remain unimplemented.
+
 ## Phase 1 ingestion
 
 The canonical component documentation lives alongside its implementation:
@@ -29,6 +31,7 @@ Run from the repository root using `python3 -m ingestion`; prepare the environme
 | Current work sequence and first module | [Development roadmap](docs/planning/development_roadmap.md) |
 | Later workload investigation | [Profiling procedure](docs/planning/gdelt_workload_profiling.md) |
 | Storage integration validation | [Compatibility prototype](docs/planning/storage_compatibility_prototype.md) |
+| M04 code and Phase 2 design; service acceptance pending | [Storage module](storage/README.md) |
 | Quantitative experiments and recovery evaluation | [Experiment plan](docs/planning/experiment_plan.md) |
 
 [Candidates](docs/architecture/architecture_candidates.md) and [comparison](docs/architecture/architecture_comparison.md) preserve Phase 0 decision history and diagrams. The old [Phase 0 completion plan](docs/planning/phase0_completion_plan.md) is superseded and imposes no entry requirements. Significant architecture changes use ADRs; routine implementation choices and contract clarifications belong with the relevant module, tests and existing specifications.

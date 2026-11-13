@@ -1,0 +1,27 @@
+name: gdelt-m04
+services:
+  postgres:
+    image: postgres:16.10-bookworm
+    environment:
+      POSTGRES_PASSWORD: ${M04_POSTGRES_ADMIN_PASSWORD:?Set a local administrative password}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 12
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.53
+    command: ["server", "-dir=/data", "-s3", "-ip=seaweedfs", "-ip.bind=0.0.0.0", "-volume.max=2", "-master.volumeSizeLimitMB=64", "-s3.config=/etc/seaweedfs/s3.json", "-s3.port.iceberg=0", "-s3.port.lance=0"]
+    ports:
+      - "127.0.0.1:8333:8333"
+    volumes:
+      - seaweed-data:/data
+      - ../.local-data/m04-s3.json:/etc/seaweedfs/s3.json:ro
+    mem_limit: 512m
+volumes:
+  postgres-data:
+  seaweed-data:

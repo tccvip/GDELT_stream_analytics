@@ -1,0 +1,28 @@
+{
+  "status": "selected-for-validation-not-compatibility-certified",
+  "python": "3.11.14",
+  "java": "17.0.20.1+1",
+  "spark": "3.5.7",
+  "scala": "2.12.18",
+  "iceberg": "1.10.0",
+  "postgresql": "16.10",
+  "postgresql_jdbc": "42.7.8",
+  "seaweedfs": "4.53",
+  "seaweedfs_image": "chrislusf/seaweedfs:4.53",
+  "postgresql_image": "postgres:16.10-bookworm",
+  "image_digests": "NOT RUN: capture from user-pulled images before evidence collection",
+  "sources": {
+    "spark": "https://spark.apache.org/docs/3.5.7/",
+    "iceberg": "https://iceberg.apache.org/docs/1.10.0/",
+    "seaweedfs": "https://github.com/seaweedfs/seaweedfs/releases/tag/4.53",
+    "jdbc": "https://jdbc.postgresql.org/download/"
+  },
+  "licenses": {
+    "python": "PSF-2.0",
+    "java": "GPL-2.0-with-Classpath-exception",
+    "spark_iceberg_seaweedfs_boto3": "Apache-2.0",
+    "postgresql_jdbc": "BSD-2-Clause",
+    "postgresql": "PostgreSQL",
+    "psycopg": "LGPL-3.0"
+  }
+}

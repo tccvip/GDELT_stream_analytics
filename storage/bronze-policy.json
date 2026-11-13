@@ -1,0 +1,20 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyBronzeRoleDeletion",
+      "Effect": "Deny",
+      "Principal": {"AWS": "bronze"},
+      "Action": ["s3:DeleteObject", "s3:DeleteObjectVersion"],
+      "Resource": "arn:aws:s3:::gdelt-bronze/*"
+    },
+    {
+      "Sid": "RequireConditionalCreateForBronzeRole",
+      "Effect": "Deny",
+      "Principal": {"AWS": "bronze"},
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::gdelt-bronze/*",
+      "Condition": {"StringNotEquals": {"s3:if-none-match": "*"}}
+    }
+  ]
+}

@@ -4,7 +4,7 @@
 
 ## Phase 1 — small local ingestion and parser modules
 
-M01/M02/M03 now form the integrated Phase 1 module: `ingestion/downloader` discovers/retrieves all six streams, `validator` checks and preserves archive evidence, `publisher` parses and publishes acknowledged Kafka batches, and `replay` selects historical Bronze with configurable rate and resumable progress. Existing pure parser and immutable local storage helpers are retained. Historical download does not publish; incremental ingestion and replay use the same publisher. The only local service added is a minimal Kafka broker through Compose. See [module interfaces](../modules/ingestion.md), [operations](../operations/ingestion.md) and README for exact setup/test commands. No Spark, Silver/Gold or production deployment has been implemented.
+M01/M02/M03 now form the integrated Phase 1 module: `ingestion/downloader` discovers/retrieves all six streams, `validator` checks and preserves archive evidence, `publisher` parses and publishes acknowledged Kafka batches, and `replay` selects historical Bronze with configurable rate and resumable progress. Existing pure parser and immutable local storage helpers are retained. Historical download does not publish; incremental ingestion and replay use the same publisher. The only local service added is a minimal Kafka broker through Compose. See [module interfaces](../modules/ingestion.md), [operations](../operations/ingestion.md) and README for exact setup/test commands. Phase 1 adds no Spark/Silver/Gold deployment. M04 application code now exists with service acceptance blocked; see [storage validation](../../storage/docs/validation.md).
 
 ### First task — M02 offline Events-row parser
 
@@ -35,9 +35,11 @@ Parser/retrieval integration, publisher/replay unit tests, offline CLI tests and
 
 ## Later implementation sequence
 
+Phase 2's approved documentation baseline is the [storage module](../../storage/README.md), with detailed [module acceptance criteria](../../storage/docs/implementation-plan.md). M04 application implementation is authorized and present; service acceptance is blocked pending user-operated infrastructure. M05 implementation remains unauthorized. SeaweedFS ordinary S3 is a candidate pending M04a validation, not an adopted dependency. The accepted ADR remains unchanged.
+
 | Phase | Work |
 | --- | --- |
-| 2: canonical history/reference | M04 Silver storage and compatibility validation; M05 bounded analytics/baselines; refine actual field mappings and measure retained data size |
+| 2: storage foundation/history/reference | M04a compatibility/catalog → M04b durable Bronze/publication handoff → M04c canonical Silver/rebuild → M05 bounded Gold/baselines; refine field mappings and measure storage/resource behavior |
 | 3: streaming processing | M06 Spark micro-batches consuming Phase 1 Kafka, late repair and recovery; compare with the bounded reference |
 | 4: serving | M07 accepted-Gold export and query visibility; M08 required dashboard views |
 | 5: distributed integration | M10 multi-node deployment, persistent state, replication and placement evidence on confirmed resources |

@@ -21,6 +21,8 @@ def incremental_namespace(settings):
 
 
 def publish_archive(root, metadata, run_id, publisher, limiter, namespace, *, summary=None):
+    if os.environ.get('M04_REQUIRE_DURABLE') == '1':
+        raise RuntimeError('M04 durable mode requires python -m storage publish; local checkpoints cannot authorize publication')
     paths = resolve_paths(root)
     source = Source(**metadata["source"])
     # This validates the archive again, and atomically regenerates/verifies JSONL.

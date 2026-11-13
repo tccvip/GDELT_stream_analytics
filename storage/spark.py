@@ -1,0 +1,74 @@
+"""Pinned Spark/Iceberg session and real per-write snapshot metadata bridge."""
+import os
+import sys
+from pathlib import Path
+
+PACKAGES = ('org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.10.0',
+            'org.apache.iceberg:iceberg-aws-bundle:1.10.0',
+            'org.postgresql:postgresql:42.7.8')
+
+
+def session(settings):
+    if sys.version_info[:3] != (3, 11, 14):
+        raise ValueError('M04 Spark profile requires Python 3.11.14; keep Phase 1 environment separate')
+    from pyspark.sql import SparkSession
+    bridge = os.environ.get('M04_COMMIT_JAR')
+    if not bridge or not Path(bridge).is_file():
+        raise ValueError('Build/set M04_COMMIT_JAR as documented; SQL metadata bridge is mandatory')
+    builder = (SparkSession.builder.appName('gdelt-m04').master(settings.master)
+               .config('spark.jars.packages', ','.join(PACKAGES))
+               .config('spark.jars', str(Path(bridge).resolve()))
+               .config('spark.sql.extensions', 'org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions')
+               .config('spark.sql.session.timeZone', 'UTC')
+               .config('spark.sql.shuffle.partitions', '2')
+               .config('spark.local.dir', str(settings.scratch_path()))
+               .config('spark.sql.catalog.lake', 'org.apache.iceberg.spark.SparkCatalog')
+               .config('spark.sql.catalog.lake.type', 'jdbc')
+               .config('spark.sql.catalog.lake.uri', settings.catalog_uri)
+               .config('spark.sql.catalog.lake.jdbc.user', settings.catalog_user)
+               .config('spark.sql.catalog.lake.jdbc.password', settings.catalog_password)
+               .config('spark.sql.catalog.lake.warehouse', settings.warehouse)
+               .config('spark.sql.catalog.lake.io-impl', 'org.apache.iceberg.aws.s3.S3FileIO')
+               .config('spark.sql.catalog.lake.s3.endpoint', settings.endpoint)
+               .config('spark.sql.catalog.lake.s3.path-style-access', 'true')
+               .config('spark.sql.catalog.lake.client.region', settings.region))
+    spark = builder.getOrCreate()
+    if spark.version != '3.5.7':
+        spark.stop()
+        raise ValueError('Expected Spark 3.5.7')
+    java = spark._jvm.java.lang.System.getProperty('java.runtime.version')
+    scala = spark._jvm.scala.util.Properties.versionNumberString()
+    if not java.startswith('17.0.20.1+1') or scala != '2.12.18':
+        spark.stop()
+        raise ValueError('Pinned JDK 17.0.20.1+1 / Scala 2.12.18 required; review any alternative runtime')
+    return spark
+
+
+def execute(spark, sql, operation, step, input_digest):
+    props = spark._jvm.java.util.HashMap()
+    for key, value in {'m04.operation': operation, 'm04.step': step, 'm04.input': input_digest}.items():
+        props.put(key, value)
+    spark._jvm.gdelt.storage.Commit.execute(spark._jsparkSession, sql, props)
+
+
+def table_identity(spark, name):
+    table = spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(spark._jsparkSession, name)
+    table.refresh()
+    snapshot = table.currentSnapshot()
+    return {'table_uuid': str(table.uuid()), 'snapshot_id': snapshot.snapshotId() if snapshot else None,
+            'location': table.location(), 'schema_id': table.schema().schemaId(),
+            'schema_json': spark.table(name).schema.json()}
+
+
+def committed_step(spark, name, operation, step, input_digest):
+    # ancestors_of() metadata table history identifies the canonical lineage; all snapshots
+    # alone could include abandoned branch commits after an administrative rollback.
+    rows = spark.sql(f"SELECT snapshot_id, summary FROM {name}.snapshots WHERE "
+                     f"snapshot_id IN (SELECT snapshot_id FROM {name}.history WHERE is_current_ancestor=true)").collect()
+    for row in rows:
+        summary = row['summary']
+        if summary.get('m04.operation') == operation and summary.get('m04.step') == step:
+            if summary.get('m04.input') != input_digest:
+                raise ValueError('Commit identity/input mismatch')
+            return {**table_identity(spark, name), 'snapshot_id': row['snapshot_id']}
+    return None

@@ -1,5 +1,7 @@
 # Ingestion technical design
 
+M04 adds a separate [durable storage/publication entry point](../storage/docs/operations.md). This document describes standalone Phase 1 local behavior. Loading `M04_REQUIRE_DURABLE=1` makes the local archive publisher refuse publication; durable work must use registered remote Bronze through `python -m storage publish`. M04 service acceptance is tracked separately and is not implied by the Phase 1 evidence below.
+
 The accepted baseline remains [ADR-001](../docs/architecture/adr/ADR-001-spark-hybrid-baseline.md). This module implements source ingestion and Kafka transport/replay only. Start with the [module overview](README.md). The [data contract](../docs/data/preliminary_data_model.md) owns record identity, field positions and source timestamp semantics; [operations](OPERATIONS.md) owns commands and troubleshooting.
 
 | Module | Interface and responsibility |

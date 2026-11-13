@@ -2,6 +2,8 @@
 
 Status: working operational design for Candidate A under [accepted ADR-001](adr/ADR-001-spark-hybrid-baseline.md). Refine implementation details through module/integration tests. Candidate B notes are historical reference only. Phase 1 local archive/publication resume is tested as described in the [ingestion module](../modules/ingestion.md); Spark, table and serving recovery remain untested. This design is not a Phase 1 entry requirement.
 
+The approved Phase 2 [storage contracts](../../storage/docs/data-contracts.md) and [recovery specification](../../storage/docs/recovery-and-consistency.md) refine the storage portions below; M04 application code is present but service acceptance is pending. Their explicit acquisition states, completed-publication barrier conditions and multi-table generation reader contract govern Phase 2. Local Phase 1 registrations/progress are not yet remote Bronze or PostgreSQL application state. M04b establishes producer publication completion; M06 will separately validate consumer processing/checkpoints.
+
 ## Historical and incremental paths
 
 ```mermaid
@@ -52,6 +54,8 @@ Process counts distinguish valid rows, quarantine rows, duplicates/conflicts and
 **One canonical commit owner initially.** This is a logical role of one managed Spark driver/control loop, not a new orchestration product. It alone has canonical catalog/control write permissions and serializes Silver mutations, Gold commits and acceptance. Workers have read access plus write access to isolated staging namespaces. Historical and repair jobs cannot bypass this role with direct canonical MERGE, compaction or publication-marker writes. Physical tasks/executors still run distributed; serialization concerns authoritative commits and their dependencies.
 
 Initially stage immutable Parquet payloads/manifests outside canonical table prefixes. Worker database roles can read canonical catalog metadata but cannot update its tables or authoritative control heads; object credentials permit canonical reads and staging-prefix writes only. An Iceberg namespace name by itself is not an access-control/fencing boundary. A future staging catalog would need separate permissions, not shared canonical writer credentials. The storage prototype verifies these negative permission cases.
+
+Here “workers” means independent staging jobs. Owner-managed Spark write executors require scoped canonical data-file write access for the owner's Iceberg write; they have no independent canonical commit/acceptance authority. The [Phase 2 permission matrix](../../storage/docs/recovery-and-consistency.md#canonical-ownership-and-permissions) makes that distinction explicit.
 
 | Actor | Allowed work | Coordination rule |
 | --- | --- | --- |
