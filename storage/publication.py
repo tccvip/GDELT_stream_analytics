@@ -1,7 +1,7 @@
 """Durable producer-side handoff; deliberately no consumer checkpoint logic."""
 from dataclasses import asdict
+import hashlib
 import json
-from pathlib import Path
 import tempfile
 import zipfile
 
@@ -12,7 +12,7 @@ from ingestion.publisher.kafka import message
 from ingestion.replay import RateLimiter
 from storage.bronze.remote import validate
 from storage.control import now
-from storage.manifests import identity, serialize, sha256
+from storage.manifests import identity, serialize
 from storage.local import dumps
 
 
@@ -81,7 +81,7 @@ def publish(bronze, version, publisher, epoch, incarnation=None, rate=0, fault=l
             # Disk spool permits exact output hashing and row counts before any send.
             with tempfile.TemporaryFile(mode='w+', encoding='utf-8', dir=bronze.settings.scratch_path()) as output:
                 counts = {'total': 0, 'accepted': 0, 'rejected': 0}
-                digest = __import__('hashlib').sha256()
+                digest = hashlib.sha256()
                 with zipfile.ZipFile(path) as archive, archive.open(manifest['zip_member']) as rows:
                     for number, raw in enumerate(rows, 1):
                         result = PARSERS[source.dataset](raw, source_id=version, row_number=number)

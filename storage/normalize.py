@@ -1,9 +1,6 @@
 """Pure Silver projection. Preserve unprojected strings and version typed equality."""
 import base64
-from dataclasses import asdict
-from datetime import datetime
 from decimal import Decimal, InvalidOperation
-import json
 import math
 
 from ingestion.parsers import RejectedRow
@@ -102,20 +99,3 @@ def normalize(raw, manifest, row_number, ingested_at):
         row.update(business_key=None, rejection_reason='INVALID_TYPED_FIELD: ' + str(exc),
                    raw_b64=base64.b64encode(raw).decode(), source_fields=list(fields))
     return row
-
-
-def archive_rows(manifests, settings, ingested_at):
-    """Executor entry point: one bounded disk spool per archive; no driver collection."""
-    import zipfile
-    from storage.objects import Objects
-    from storage.bronze.remote import validate
-    from ingestion.downloader.sources import Source
-    objects = Objects(settings)
-    for manifest in manifests:
-        source = Source(manifest['dataset'], manifest['feed'], manifest['source_slot_utc'],
-                        manifest['source_filename'], manifest['source_url'])
-        with objects.download(manifest['object_uri'], manifest['sha256'], manifest['compressed_size_bytes']) as path:
-            validate(path, source)
-            with zipfile.ZipFile(path) as archive, archive.open(manifest['zip_member']) as rows:
-                for number, raw in enumerate(rows, 1):
-                    yield normalize(raw, manifest, number, ingested_at)

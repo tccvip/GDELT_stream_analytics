@@ -2,15 +2,16 @@
 import os
 import sys
 from pathlib import Path
-
-PACKAGES = ('org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.10.0',
-            'org.apache.iceberg:iceberg-aws-bundle:1.10.0',
-            'org.postgresql:postgresql:42.7.8')
+from storage.config import PACKAGES, check_python, check_java_home, check_jvm
 
 
 def session(settings):
-    if sys.version_info[:3] != (3, 11, 14):
-        raise ValueError('M04 Spark profile requires Python 3.11.14; keep Phase 1 environment separate')
+    check_python()
+    check_java_home()
+    access = os.environ.get('M04_OWNER_ACCESS_KEY')
+    secret = os.environ.get('M04_OWNER_SECRET_KEY')
+    if not access or not secret:
+        raise ValueError('M04_OWNER_ACCESS_KEY and M04_OWNER_SECRET_KEY are required for canonical Iceberg FileIO')
     from pyspark.sql import SparkSession
     bridge = os.environ.get('M04_COMMIT_JAR')
     if not bridge or not Path(bridge).is_file():
@@ -18,6 +19,10 @@ def session(settings):
     builder = (SparkSession.builder.appName('gdelt-m04').master(settings.master)
                .config('spark.jars.packages', ','.join(PACKAGES))
                .config('spark.jars', str(Path(bridge).resolve()))
+               .config('spark.pyspark.driver.python', sys.executable)
+               .config('spark.pyspark.python', os.environ.get('PYSPARK_PYTHON', sys.executable))
+               .config('spark.redaction.regex', '(?i)secret|password|token|access[._-]?key|credential')
+               .config('spark.sql.redaction.options.regex', '(?i)secret|password|token|access[._-]?key|credential')
                .config('spark.sql.extensions', 'org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions')
                .config('spark.sql.session.timeZone', 'UTC')
                .config('spark.sql.shuffle.partitions', '2')
@@ -29,18 +34,19 @@ def session(settings):
                .config('spark.sql.catalog.lake.jdbc.password', settings.catalog_password)
                .config('spark.sql.catalog.lake.warehouse', settings.warehouse)
                .config('spark.sql.catalog.lake.io-impl', 'org.apache.iceberg.aws.s3.S3FileIO')
+               .config('spark.sql.catalog.lake.s3.access-key-id', access)
+               .config('spark.sql.catalog.lake.s3.secret-access-key', secret)
                .config('spark.sql.catalog.lake.s3.endpoint', settings.endpoint)
                .config('spark.sql.catalog.lake.s3.path-style-access', 'true')
                .config('spark.sql.catalog.lake.client.region', settings.region))
     spark = builder.getOrCreate()
-    if spark.version != '3.5.7':
-        spark.stop()
-        raise ValueError('Expected Spark 3.5.7')
     java = spark._jvm.java.lang.System.getProperty('java.runtime.version')
     scala = spark._jvm.scala.util.Properties.versionNumberString()
-    if not java.startswith('17.0.20.1+1') or scala != '2.12.18':
+    try:
+        check_jvm(spark.version, scala, java)
+    except ValueError:
         spark.stop()
-        raise ValueError('Pinned JDK 17.0.20.1+1 / Scala 2.12.18 required; review any alternative runtime')
+        raise
     return spark
 
 

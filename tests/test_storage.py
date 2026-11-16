@@ -20,6 +20,8 @@ from storage.normalize import normalize, typed_fields
 from storage.objects import Objects
 from storage.publication import publish
 from storage.silver import Silver
+from storage.silver import activate_rebuild, archive_rows
+from storage.local import atomic_json, dumps
 from test_events import fields
 from kafka_helpers import FakeProducer
 
@@ -288,6 +290,50 @@ class StorageTests(unittest.TestCase):
         with patch('storage.silver.table_identity', return_value={'table_uuid': 'replacement'}):
             with self.assertRaisesRegex(RuntimeError, 'UUID'):
                 silver._step('op', 'observations', 'MERGE fixture', lambda: True)
+
+    def test_atomic_json_preserves_encoding_and_failed_replace(self):
+        path = Path(self.temp.name) / 'metadata.json'
+        value = {'text': 'Việt Nam', 'raw': b'abc'}
+        atomic_json(path, value)
+        original = (dumps(value) + '\n').encode()
+        self.assertEqual(path.read_bytes(), original)
+        with patch('storage.local.os.replace', side_effect=OSError('interrupted')):
+            with self.assertRaises(OSError):
+                atomic_json(path, {'different': True})
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(list(path.parent.glob('.pending-*')), [])
+
+    def test_archive_execution_keeps_provenance_and_normalization(self):
+        manifest = self.promoted()['manifest']
+        with patch('storage.objects.Objects', return_value=self.objects):
+            rows = list(archive_rows([manifest], self.settings, None))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['source_uri'], manifest['object_uri'])
+        self.assertEqual(rows[0]['member'], manifest['zip_member'])
+        self.assertEqual(rows[0]['row_number'], 1)
+        self.assertIsNone(rows[0]['rejection_reason'])
+
+    def test_rebuild_activation_selects_completed_vector(self):
+        version = self.promoted()['id']
+        self.bronze.freeze('candidate_batch', [version], 'fixture-revision', 'fixture-artifact')
+        self.control.put('operations', 'op', {'id': 'op', 'state': 'COMPLETE', 'batch_id': 'candidate_batch'})
+        vector = {'events': {'table_uuid': 'fixture', 'snapshot_id': 19}}
+        self.control.put('heads', 'silver_candidate', {'operation_id': 'op', 'snapshot_vector': vector})
+        self.control.put('dirty', 'correction', {'id': 'correction', 'requires_rebuild': True})
+        selected = activate_rebuild(self.control, self.bronze, 'silver_candidate', 'NONE')
+        self.assertEqual(selected['snapshot_vector'], vector)
+        self.assertEqual(self.control.get('heads', 'active-silver')['namespace'], 'silver_candidate')
+        self.assertFalse(self.control.get('dirty', 'correction')['requires_rebuild'])
+        with self.assertRaisesRegex(ValueError, 'Active head changed'):
+            activate_rebuild(self.control, self.bronze, 'silver_candidate', 'NONE')
+        self.assertEqual(self.control.get('heads', 'active-silver'), selected)
+
+    def test_rebuild_activation_blocks_unresolved_operation(self):
+        self.control.put('operations', 'op', {'id': 'op', 'state': 'UNRESOLVED', 'batch_id': 'batch'})
+        self.control.put('heads', 'silver_candidate', {'operation_id': 'op', 'snapshot_vector': {}})
+        with self.assertRaisesRegex(RuntimeError, 'not complete'):
+            activate_rebuild(self.control, self.bronze, 'silver_candidate', 'NONE')
+        self.assertIsNone(self.control.get('heads', 'active-silver'))
 
 
 if __name__ == '__main__':

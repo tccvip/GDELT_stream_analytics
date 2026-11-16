@@ -1,8 +1,6 @@
 """Opt-in application acceptance against user-managed services. Never operates services."""
 import argparse
-from dataclasses import replace
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -117,8 +115,8 @@ def spark_case(case, settings, phase, probe):
             execute(spark, f'DELETE FROM {name} WHERE id=1', case, 'delete', 'fixture-v1')
             check([(r.id, r.value) for r in spark.table(name).orderBy('id').collect()] == [(2, 'B2'), (3, 'C')], 'C03 logical rows')
             if case == 'C04':
-                from pyspark.sql import functions as F
-                check(spark.read.option('snapshot-id', old['snapshot_id']).table(name).count() == 2, 'Old snapshot')
+                check([(r.id, r.value) for r in spark.read.option('snapshot-id', old['snapshot_id']).table(name).orderBy('id').collect()]
+                      == [(1, 'A'), (2, 'B')], 'Old snapshot rows')
                 spark.sql(f'ALTER TABLE {name} ADD COLUMN optional_value STRING')
                 check(spark.table(name).filter('optional_value IS NOT NULL').count() == 0, 'Nullable field')
                 typed = namespace + '.types'
@@ -261,7 +259,7 @@ def run(case, settings, args):
                 aws_access_key_id=os.environ['M04_BRONZE_ACCESS_KEY'],
                 aws_secret_access_key=os.environ['M04_BRONZE_SECRET_KEY'])
             bronze = Bronze(settings, Objects(settings, bronze_client), ctl)
-            from storage.cli import artifact
+            from storage.manifests import artifact
             from storage.manifests import file_version
             versions, invalid = [], []
             for content, member, expected in ((b'', 'source.CSV', 'empty'),

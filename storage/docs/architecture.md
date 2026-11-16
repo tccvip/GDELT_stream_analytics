@@ -4,29 +4,97 @@
 
 ## Components and data flow
 
-```mermaid
-flowchart TD
-    G[GDELT manifests and archives] --> I[Phase 1 discovery, download and validation]
-    I --> L[Local spool]
-    L --> B[Ordinary S3: immutable Bronze ZIPs and manifests]
-    B --> H[Bounded historical Spark parsing and staging]
-    B --> P[Registered-source parser and publisher]
-    P --> K[Kafka transport, buffer and replay]
-    K -. future M06 .-> S[Checkpointed Spark micro-batches]
-    H --> O[Canonical owner Spark driver]
-    S -. normalized batches .-> O
-    O --> V[Parquet-backed Iceberg Silver]
-    V --> A[Bounded Spark analytics]
-    A --> O
-    O --> W[Parquet-backed Iceberg Gold candidates]
-    W --> R[Accepted-generation reader]
-    C[PostgreSQL JDBC catalog] --- O
-    C --- V
-    C --- W
-    D[Separate PostgreSQL application control] --- I
-    D --- P
-    D --- O
-    D --- R
+These blocks show the target architecture. M04 paths are draft implementation under validation; M05/M06 blocks are future work. Arrows show data movement; the separate PostgreSQL links show metadata/control coordination, not a shared transaction.
+
+```text
+                      +--------------------------------------+
+                      | GDELT manifests and ZIP archives     |
+                      | Historical and incremental sources   |
+                      +--------------------------------------+
+                                          |
+                                          v
+                      +--------------------------------------+
+                      | Phase 1 discovery / download         |
+                      | ZIP and checksum validation          |
+                      +--------------------------------------+
+                                          |
+                                          v
+                      +--------------------------------------+
+                      | Local landing / spool                |
+                      +--------------------------------------+
+                                          |
+                                          v
+                      +--------------------------------------+
+                      | M04: verified, registered Bronze     |
+                      | Original ZIPs + immutable manifests  |
+                      | SeaweedFS candidate / ordinary S3    |
+                      +--------------------------------------+
+                                          |
+                    +---------------------+---------------------+
+                    |                                           |
+                    v                                           v
++--------------------------------------+    +--------------------------------------+
+| Spark batch: direct Bronze reads     |    | Registered-source parser/publisher   |
+| Historical / backfill / rebuild      |    | Historical OR incremental sources    |
++--------------------------------------+    +--------------------------------------+
+                    |                                           |
+                    v                                           v
+                    |                       +--------------------------------------+
+                    |                       | Kafka topics                         |
+                    |                       | Transport, buffering, replay         |
+                    |                       +--------------------------------------+
+                    |                                           |
+                    v                                           v
+                    |                       +--------------------------------------+
+                    |                       | M06: Spark Structured Streaming      |
+                    |                       | Micro-batches / recovery [future]    |
+                    |                       +--------------------------------------+
+                    |                                           |
+                    +---------------------+---------------------+
+                                          |
+                                          v
+                      +--------------------------------------+
+                      | Shared canonical owner Spark driver  |
+                      | Silver normalization / commit path   |
+                      +--------------------------------------+
+                                          |
+                                          v
+                      +--------------------------------------+
+                      | Canonical Silver                     |
+                      | Parquet-backed Iceberg tables        |
+                      +--------------------------------------+
+                                          |
+                                          v
+                      +--------------------------------------+
+                      | M05: bounded Spark analytics         |
+                      | Owner-controlled Gold writes         |
+                      | [future]                             |
+                      +--------------------------------------+
+                                          |
+                                          v
+                      +--------------------------------------+
+                      | Gold candidates [future]             |
+                      | Parquet-backed Iceberg tables        |
+                      +--------------------------------------+
+                                          |
+                                          v
+                      +--------------------------------------+
+                      | M05: validate + accept generation    |
+                      | Readers pin recorded snapshots       |
+                      | [future]                             |
+                      +--------------------------------------+
+
+Metadata/control links (not source-row transport):
+
++--------------------------------------+     +--------------------------------------+
+| PostgreSQL JDBC catalog              | <-> | Iceberg table commits and reads      |
+| Iceberg registration / references    |     | Silver / future Gold                 |
++--------------------------------------+     +--------------------------------------+
+
++--------------------------------------+     +--------------------------------------+
+| PostgreSQL application control       | <-> | Acquisition / publisher / owner      |
+| Progress / receipts / pointers       |     | Generation readers [M05 future]      |
++--------------------------------------+     +--------------------------------------+
 ```
 
 Bronze, staging and Iceberg objects use the S3 endpoint. PostgreSQL data files/backups have their own persistence requirements. Catalog metadata files reside with Iceberg objects; catalog registration/current metadata references reside in PostgreSQL. An object prefix called `catalog/` is not a catalog implementation.
@@ -45,23 +113,45 @@ Atomicity boundaries are defined in [recovery and consistency](recovery-and-cons
 
 ## Historical and incremental paths
 
-```mermaid
-flowchart LR
-    subgraph Historical
-        HB[Registered Bronze versions] --> HM[Frozen parsing-batch manifest]
-        HM --> HS[Bounded Spark staging]
-        HS --> HO[Shared canonical commit path]
-        HO --> HV[Silver snapshot vector]
-        HV --> HG[Bounded Gold and baseline generation]
-    end
-    subgraph Incremental
-        IL[Validated local archive] --> IB[Remote verified and registered Bronze]
-        IB --> IP[Pinned parsing and publication]
-        IP --> IK[Kafka acknowledged publication]
-        IK -. M06, future .-> IS[Micro-batch normalization]
-        IS -. same contract .-> HO
-    end
+```text
++--------------------------------------+    +--------------------------------------+
+| Historical bulk / rebuild            |    | Incremental transport path           |
+| Registered Bronze source versions    |    | Validated local source archive       |
++--------------------------------------+    +--------------------------------------+
+                    |                                           |
+                    v                                           v
++--------------------------------------+    +--------------------------------------+
+| Freeze parsing-batch manifest        |    | Upload / verify / register Bronze    |
+| Pin source and transformation IDs    |    | Required before publication          |
++--------------------------------------+    +--------------------------------------+
+                    |                                           |
+                    v                                           v
++--------------------------------------+    +--------------------------------------+
+| Spark batch reads Bronze directly    |    | Parse registered source / publish    |
+| Parse / normalize / stage            |    | Kafka acknowledged transport         |
++--------------------------------------+    +--------------------------------------+
+                    |                                           |
+                    v                                           v
+                    |                       +--------------------------------------+
+                    |                       | M06: streaming normalization         |
+                    |                       | [future]                             |
+                    |                       +--------------------------------------+
+                    |                                           |
+                    +---------------------+---------------------+
+                                          |
+                                          v
+                      +--------------------------------------+
+                      | Same canonical Silver contract       |
+                      | Owner commits / snapshot vector      |
+                      +--------------------------------------+
+                                          |
+                                          v
+                      +--------------------------------------+
+                      | M05: Gold + baselines [future]       |
+                      +--------------------------------------+
 ```
+
+The left path suits bulk loading and rebuilds; the right path suits incremental delivery. Registered historical sources can also take the Kafka publication/replay path shown above.
 
 Historical bulk work reads Bronze directly; historical Kafka replay is an explicit transport/recovery experiment, not a required bulk-processing path. Every historical job pins source versions and transformation versions. Archive-level parallel reads must preserve ZIP member and 1-based row provenance; ordinary Spark CSV loading must not be assumed to supply this contract automatically.
 
@@ -71,20 +161,45 @@ Historical rebuild uses isolated candidate tables, compares them with a defined 
 
 ## Module boundaries
 
-```mermaid
-flowchart LR
-    P1[Existing Phase 1 local ingestion] --> B[M04b: durable Bronze and handoff]
-    A[M04a: compatibility and catalog foundation] --> B
-    B --> C[M04c: canonical Silver and rebuild]
-    C --> D[M05: bounded Gold and baselines]
-    D -. later authorization .-> E[M06: continuous processing and recovery]
+Arrows in this diagram indicate module dependencies and implementation order.
+
+```text
++--------------------------------------+    +--------------------------------------+
+| Phase 1: local ingestion             |    | M04a: compatibility / catalog        |
+| Existing landing interfaces          |    | Required foundation for M04b         |
++--------------------------------------+    +--------------------------------------+
+                    |                                           |
+                    +---------------------+---------------------+
+                                          |
+                                          v
+                      +--------------------------------------+
+                      | M04b: durable Bronze + handoff       |
+                      +--------------------------------------+
+                                          |
+                                          v
+                      +--------------------------------------+
+                      | M04c: canonical Silver + rebuild     |
+                      +--------------------------------------+
+                                          |
+                                          v
+                      +--------------------------------------+
+                      | M05: bounded Gold + baselines        |
+                      | [future]                             |
+                      +--------------------------------------+
+                                          |
+                                          v
+                      +--------------------------------------+
+                      | M06: continuous processing           |
+                      | Consumer checkpoint / recovery       |
+                      | [future, separate authorization]     |
+                      +--------------------------------------+
 ```
 
 M04a uses disposable fixtures to prove a storage/runtime combination, permissions and commit-metadata support. It does not implement ingestion state machines or canonical business processing. M04b owns remote Bronze and producer publication completion. M04c owns canonical facts, operation reconciliation and rebuild. M05 owns the bounded analytical reference, correction dependencies and coherent Gold publication. Infrastructure roles need not become separate services.
 
 ## Object-store candidate and portability
 
-**Candidate pending validation:** SeaweedFS ordinary S3 is preferred for M04a. Its Apache-2.0 source, published binaries/containers and combined local deployment are practical reasons to evaluate it. They are not compatibility or resource measurements. Record the exact release, source revision, image digest or binary checksum, license/notice files and retrieval/build provenance before use. Candidate versions are selected in [runtime-versions.json](../runtime-versions.json); no combination has passed service acceptance. [Official SeaweedFS distribution and license](https://github.com/seaweedfs/seaweedfs).
+**Candidate pending validation:** SeaweedFS ordinary S3 is preferred for M04a. Its Apache-2.0 source, published binaries/containers and combined local deployment are practical reasons to evaluate it. They are not compatibility or resource measurements. Record the exact release, source revision, image digest or binary checksum, license/notice files and retrieval/build provenance before use. Candidate versions are loaded by [config.py](../config.py) from [runtime-versions.json](../runtime-versions.json) and [Python requirements](../requirements.txt); no combination has passed service acceptance. [Official SeaweedFS distribution and license](https://github.com/seaweedfs/seaweedfs).
 
 Exclude SeaweedFS-specific Iceberg catalogs, table buckets and automatic table management. Use ordinary buckets and the preferred PostgreSQL JDBC catalog. Select only the required S3 operations and test them against the pinned artifact. A failed prototype may motivate another S3 backend; report the failure and review the replacement without redesigning the Spark baseline.
 

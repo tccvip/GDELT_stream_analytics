@@ -2,11 +2,10 @@
 from datetime import datetime
 from dataclasses import replace
 import json
-import re
 
 from storage.control import now
-from storage.manifests import identity
-from storage.normalize import archive_rows, POLICY
+from storage.manifests import artifact, identity
+from storage.normalize import normalize, POLICY
 from storage.spark import execute, table_identity, committed_step
 
 SCHEMA = '''row_id STRING, dataset STRING, feed STRING, file_id STRING, file_version_id STRING,
@@ -18,6 +17,51 @@ event_base_code STRING, event_root_code STRING, action_country STRING, action_la
 action_longitude DOUBLE, themes ARRAY<STRING>, persons ARRAY<STRING>, organizations ARRAY<STRING>,
 source_fields ARRAY<STRING>, quality_flags ARRAY<STRING>, rejection_reason STRING, raw_b64 STRING'''
 DATASETS = ('events', 'mentions', 'gkg')
+
+
+def archive_rows(manifests, settings, ingested_at):
+    """Executor entry point: one bounded disk spool per archive; no driver collection."""
+    import zipfile
+    from storage.objects import Objects
+    from storage.bronze.remote import validate
+    from ingestion.downloader.sources import Source
+    objects = Objects(settings)
+    for manifest in manifests:
+        source = Source(manifest['dataset'], manifest['feed'], manifest['source_slot_utc'],
+                        manifest['source_filename'], manifest['source_url'])
+        with objects.download(manifest['object_uri'], manifest['sha256'], manifest['compressed_size_bytes']) as path:
+            validate(path, source)
+            with zipfile.ZipFile(path) as archive, archive.open(manifest['zip_member']) as rows:
+                for number, raw in enumerate(rows, 1):
+                    yield normalize(raw, manifest, number, ingested_at)
+
+
+def activate_rebuild(control, bronze, candidate_namespace, expected_operation):
+    """Select a completed candidate vector under canonical ownership."""
+    with control.owner('canonical'), control.transaction():
+        current = control.get('heads', 'active-silver')
+        previous = current['operation_id'] if current else 'NONE'
+        if previous != expected_operation:
+            raise ValueError('Active head changed')
+        candidate = control.get('heads', candidate_namespace)
+        if not candidate:
+            raise ValueError('No completed candidate head')
+        candidate_operation = control.get('operations', candidate['operation_id'])
+        if not candidate_operation or candidate_operation['state'] != 'COMPLETE':
+            raise RuntimeError('Candidate operation is not complete')
+        candidate_batch = bronze.load_batch(candidate_operation['batch_id'])
+        for source in candidate_batch['sources']:
+            bronze.registered(source['file_version_id'])
+        if any(r['state'] != 'COMPLETE' for r in control.rows('operations')):
+            raise RuntimeError('Unresolved canonical operation')
+        result = {**candidate, 'namespace': candidate_namespace,
+                  'previous': current, 'id': 'active-silver'}
+        control.put('heads', 'active-silver', result)
+        for dirty in control.rows('dirty'):
+            if dirty.get('requires_rebuild'):
+                dirty.update(requires_rebuild=False, resolved_by=candidate['operation_id'])
+                control.put('dirty', dirty['id'], dirty)
+    return result
 
 
 class Silver:
@@ -106,7 +150,6 @@ class Silver:
 
     def ingest(self, batch_id, operation_id=None, fault=lambda point: None):
         manifest = self.bronze.load_batch(batch_id)
-        from storage.cli import artifact
         if manifest['artifact_digest'] != artifact()[1]:
             raise ValueError('Current code differs from frozen batch artifact; use the pinned code or freeze a new batch')
         if manifest['identity_policy_version'] != POLICY:

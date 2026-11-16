@@ -1,16 +1,12 @@
 """PostgreSQL application state only; never access Iceberg catalog internals."""
 from contextlib import contextmanager
-from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
 import uuid
+from storage.local import now
 
-TABLES = {'sources', 'publications', 'batches', 'operations', 'heads', 'owners', 'dirty'}
-
-
-def now():
-    return datetime.now(timezone.utc).isoformat()
+TABLES = ('sources', 'batches', 'publications', 'operations', 'heads', 'owners', 'dirty')
 
 
 class Control:
@@ -27,6 +23,7 @@ class Control:
     def initialize(self):
         with self.connection.transaction():
             self.connection.execute(Path(__file__).with_name('sql').joinpath('control.sql').read_text())
+            self.connection.execute(Path(__file__).with_name('sql').joinpath('owner-access.sql').read_text())
 
     def get(self, table, key):
         self._table(table)

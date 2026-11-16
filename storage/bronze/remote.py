@@ -1,7 +1,6 @@
 """Verified immutable remote Bronze, manifests and deterministic source selection."""
 from dataclasses import asdict
 from datetime import timedelta
-import json
 from pathlib import Path
 import zipfile
 

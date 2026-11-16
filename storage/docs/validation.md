@@ -1,6 +1,42 @@
 # M04 validation and evidence
 
-**Retested 2026-11-12 at 10:55 UTC — M04 remains an unvalidated implementation draft.** Source code, offline tests and draft manual setup/acceptance procedures are present. The user confirmed PostgreSQL and S3 services are **not running** and requested manual instructions. The coding agent did not operate infrastructure, install system packages or change permissions. SeaweedFS remains a candidate, not an adopted production dependency. M05/M06 were not implemented.
+**Latest authorization verification: 2026-11-16 — canonical PostgreSQL ownership tested; full M04 acceptance remains incomplete.** PostgreSQL and S3 are user-operated. Earlier missing-service/runtime observations below are historical, not current availability checks. The agent did not operate infrastructure or change system packages/permissions. SeaweedFS remains a candidate; M05/M06 are outside this fix.
+
+## User-reported SeaweedFS allocation incident (2026-11-15)
+
+**FAIL (before correction):** promotion raised S3 `InternalError` during conditional PutObject. User topology showed `hdd(volume:2/2 active:2 free:0)` with volume IDs 1 and 2, default collection, `ReadOnly:false`, combined size 5,632 bytes. User `/data` filesystem output showed 28.9 GB available; container state was `running`, `OOMKilled=false`, `RestartCount=0`. A broader retained-log scan reported `puttofiler:4`, `assign volume:8`, `failed to find writable volumes:12`, `no writable volumes:12`, `no free volumes left:12`, `chunked upload failed:8`. These are marker occurrence counts, not independent request counts or a complete timeline.
+
+This supports backend volume allocation/slot exhaustion as the cause of this upload failure. It is not evidence that S3 permissions failed or that all permission checks passed. Existing writable default-collection volumes alone did not guarantee eligibility for this request. The exact allocator placement decision was not captured.
+
+**Correction prepared, NOT RUN against services:** `storage/compose.yaml` raises the volume-slot maximum from 2 to 32, preserving the size threshold, image, memory limit, authentication and persistent mounts. The value is fixture headroom rather than a validated production sizing choice. [Operations](operations.md#diagnosing-promotion-putobject-internalerror) gives the manual service recreation and topology/retry procedure. The agent did not run Docker, change services or retry uploads. Acceptance remains pending until the user observes maximum 32, successful conditional upload/hash verification and `REGISTERED` for the failed source. C02/B01/C06 are not promoted to PASS by this diagnosis.
+
+## Canonical owner authorization correction (2026-11-16)
+
+**Root cause:** CLI configuration selected only `M04_CONTROL_DSN`, ignoring the already configured canonical workflow DSN. Live sessions verified `current_user=session_user=m04_ingestion` for the supplied generic/ingestion DSNs, and `m04_canonical` for `M04_CANONICAL_DSN`. Silver uses the same `Control` instance constructed in CLI, and requests owner key `canonical`. Ingestion has INSERT/UPDATE privileges, but its `FOR ALL` RLS policy accepts only `publication:%`. Both the INSERT `WITH CHECK` and conflict-UPDATE `USING`/`WITH CHECK` are relevant to `Control.put`'s UPSERT. The canonical policy already accepts `canonical` in both expressions. No faulty current/session-user predicate or role-membership bypass was found: `m04_ingestion` is not a usable member of `m04_canonical`; all six named application roles are non-superuser/non-BYPASSRLS. The owner table belongs to `m04_control`, with RLS enabled and FORCE false (schema owner administration remains separate).
+
+**Fix:** `Settings.environment(control_role=...)` selects the nonempty canonical/ingestion role DSN before the generic fallback; CLI chooses the intended scope before constructing Control or Spark. No administrative DSN fallback was added. Credential selection for S3 and Spark/catalog behavior are unchanged. Three known owner policies and owner-only grants are reconciled by new `sql/owner-access.sql`, invoked transactionally by `init-control`. No policy scope was broadened. Reapplying general grants no longer raises duplicate-policy errors. Fresh installations get the policies during initialization; existing installations use the same explicit schema-owner initialization command. Bootstrap role/database creation remains fresh-install-only.
+
+**Database upgrade executed:** `Control(M04_CONTROL_ADMIN_DSN).initialize()` ran twice on the existing database as `m04_control`. It reconciled the three known owner policies with RLS continuously enabled; it did not change roles, release/delete owners, edit source/batch manifests, or mutate Iceberg catalog internals. Post-upgrade policy introspection confirmed `canonical_owners ALL TO m04_canonical`, `ingestion_owners ALL TO m04_ingestion`, and SELECT-only `owner_inspection TO m04_worker,m04_readonly` with their original predicates.
+
+| Exact check | Observed result |
+| --- | --- |
+| `.venv/bin/python -m unittest discover -s tests -p test_storage_control_authorization.py -v` without opt-in | PASS: 3 offline routing tests, 6 live cases skipped |
+| Same module with `M04_TEST_POSTGRES_RLS=1` and existing role/test-admin DSNs | PASS: all 9 tests executed, including 6 real PostgreSQL cases |
+| Canonical role through `Settings.environment('CANONICAL')` | PASS: actual login current_user is `m04_canonical`; owner INSERT, UPSERT update and STOP executed, then rolled back |
+| Ingestion role | PASS: publication owner INSERT/UPSERT update succeeds; canonical owner creation rejected |
+| Unauthorized conflict update | PASS: test-only canonical row seeded in a rollback transaction; ingestion UPSERT rejected and row unchanged |
+| Worker / readonly / catalog roles | PASS: owner writes and attempts to disable RLS rejected; readonly/catalog use test-admin `SET LOCAL ROLE` solely inside rollback tests |
+| Fresh isolated policy table and second application | PASS: three expected policies installed/reconciled twice; transaction rolled back the temporary test schema |
+| Existing full suite with production profile loaded | FAIL: 86 total, 12 failures, 6 skipped; legacy Phase 1 local publication fixtures were correctly refused by inherited `M04_REQUIRE_DURABLE=1` |
+| Full suite with PostgreSQL tests enabled and that flag cleared only inside the test process | PASS: 86 total, 80 executed, 6 skipped, 2.566 seconds |
+| `.venv/bin/python -m compileall -q storage tests` | PASS |
+| `.venv/bin/python -m storage ingest --help`; `init-control --help`; `git diff --check` | PASS; no ingestion/initialization performed by the help checks |
+
+No Phase 1 code or production environment flag was changed to make the suite pass. Raw full-suite outputs are `.local-data/m04-rls-tests-20261116T074334800544Z.log` (failed environment-contaminated run) and `.local-data/m04-rls-tests-final-20261116T074454214478Z.log` (passing final run). Test credentials were loaded into that process only, never written to reports or printed. Normal canonical testing used its real login credentials; superuser test credentials were used only for restricted role-impersonation/rollback fixtures, not application ingestion.
+
+**State/retry result:** before and after tests `m04.owners` was empty, and no `m04.operations` rows referenced `history_001`. No release/delete is needed. `history_001` is READY with one pinned source (`fe57b6ed866aca9614ce4b550affeb72fc3f12b05aa8d41523eb470881f7ed6e`), but its artifact digest does not match the corrected source tree. No original manifest was changed. Running unchanged `storage ingest history_001` against this code would fail the existing artifact guard before ownership; a real Spark ingestion was therefore NOT RUN. Preserve the old batch and freeze a new batch with the same inspected source set, as shown in [operations](operations.md#canonical-owner-rls-correction-2026-11-16), or use the preserved original artifact with canonical credentials. This is an immutable-input constraint, not remaining owner-state corruption.
+
+The PostgreSQL owner-registration defect is fixed and live-tested. Full C06 (including S3 and executor permissions), end-to-end Silver processing and full fresh-database/service deployment remain unverified. The fresh-policy schema test is not a claim that a whole database/container was reset or redeployed.
 
 ## Status meanings
 
@@ -11,11 +47,124 @@
 
 ## Read this first
 
-**There is no working-stack acceptance evidence yet.** The coding agent has not run a real S3 upload, PostgreSQL transaction, Spark job, Iceberg commit, durable publication or remote historical rebuild. Earlier wording such as “implemented” describes source code that was written; it must not be read as evidence those workflows work.
+**There is no complete working-stack acceptance evidence yet.** Live PostgreSQL owner authorization/initialization and the scoped S3/Iceberg checks below have executed; prior user-reported Bronze promotion is separate evidence. Bronze overwrite/delete are now contained by denying BRONZE uploads entirely; conditional-create acceptance remains blocked. Durable publication and remote historical rebuild have not been validated here. Earlier wording such as “implemented” describes source code that was written; it must not be read as evidence those workflows work.
 
-What is verified: offline tests, Python syntax, CLI argument discovery, deterministic manifest bytes/hash and local parsing of a retained real archive. What is unverified: the Java bridge, SQL grants, candidate container profile, backend policy, dependency combination and every service-dependent acceptance criterion below. Runtime pins are selections for testing, not a proven compatible stack.
+What is verified: the scoped live tests below, offline tests, Python syntax, CLI argument discovery, deterministic manifest bytes/hash and local parsing of a retained real archive. The compatibility/acceptance matrix remains incomplete; in particular, Bronze's required positive create-only workflow remains blocked. Historical audit sections describe the environment at their recorded dates, not current missing dependencies.
 
-## Fresh retest results
+## Bronze policy enforcement investigation (2026-11-16)
+
+**Current status: overwrite/delete containment PASS for tested APIs; new conditional uploads BLOCKED; full Bronze immutability/create-only acceptance and C06 remain FAIL/incomplete.** The earlier FileIO investigation below records the original policy failures; this section supersedes its current enforcement status.
+
+The installed policy matched the repository before changes. All five role pairs matched the existing static identity file; authenticated clients used explicit role credentials, SigV4 and path-style access at `http://127.0.0.1:8333`. No secrets were printed. Two independent defects were proven:
+
+| Live procedure | Actual result |
+| --- | --- |
+| Append a temporary DeleteObject deny restricted to a unique fixture key; vary only principal; restore original policy afterward | `bronze`, `arn:aws:iam::bronze:user/bronze` and `arn:aws:iam::admin:user/bronze` did not deny deletion. `arn:aws:iam::000000000000:user/bronze` returned AccessDenied. |
+| Correct principal, fixture-prefix-only original `StringNotEquals` condition on `s3:if-none-match`; restore original afterward | Conditional and unconditional PUT both returned AccessDenied. Header extraction in the pinned source does not provide that condition key. Principal correction alone would block all uploads rather than enable create-only writes. |
+| Install tracked fail-closed policy via ADMIN PutBucketPolicy, then GetBucketPolicy | Exact readback match. No reload/restart or identity-file change required. Policy contains only denies, scoped to the proven BRONZE ARN and Bronze object resources. Original retained at `.local-data/m04-bronze-policy-before.json`; restoring it would reopen the bypass. |
+| `M04_TEST_S3_AUTH=1 python -m unittest discover -s tests -p test_storage_iceberg_authorization.py -v` (live run selected `SeaweedAuthorizationTests` only) | 2 methods executed: curated method PASS; Bronze method reports 1 positive-create subtest ERROR (`AccessDenied`). All negative subtests PASS: conditional/unconditional overwrite, single/bulk deletion, OWNER/WORKER/READER Bronze writes. ADMIN seeded/cleaned only the unique unregistered fixture after BRONZE creation was denied. Final bytes matched; BRONZE credentials performed every Bronze probe. |
+| OWNER curated metadata/multipart fixture in same live run | HEAD, PUT, GET, LIST, multipart complete/abort and cleanup PASS; BRONZE/WORKER/READER curated writes and WORKER/READER curated deletes denied. |
+| Before/after read-only PostgreSQL and S3 evidence around final live tests | All 24 registered source records unchanged; GET-SHA256 equality for 48 archive/manifest objects; `history_002` and canonical owner payloads unchanged. No original data/manifests, owner markers, batches, Iceberg tables or snapshots were changed. |
+| `.venv/bin/python -m unittest discover -s tests -v` | PASS offline: 91 tests, 76 executed, 15 skipped. Skipped live tests are not claimed PASS. |
+
+Raw evidence: `.local-data/m04-bronze-containment-final.log`, `.local-data/m04-bronze-containment-validation.log`, `.local-data/m04-bronze-containment-offline.log`. The temporary probes added only fixture-specific denies and restored the original policy before permanent containment was installed. Only uniquely created, unregistered fixtures were cleaned up. No Docker/service commands, downloads of runtime artifacts, installations, ingestion retries or replacement batch creation occurred.
+
+Required next decision: validate a minimal server fix/version exposing `If-None-Match` to policy evaluation **and** enforcing atomic conditional creation, or evaluate another ordinary S3-compatible backend. Neither is adopted here. Include concurrent duplicate conditional writes and alternate write/delete APIs in that validation. Do not replace backend enforcement with client HEAD checks, registration checks or ADMIN ingestion. See [operations](operations.md#bronze-immutability-containment-2026-11-16) and linked pinned upstream sources for rationale.
+
+## Canonical FileIO authorization fix (2026-11-16)
+
+Scope: `storage/spark.py` now binds the canonical Iceberg S3FileIO to the existing OWNER pair rather than the Java default credential chain, requires the complete pair and redacts its configuration keys. No permissions, generated identity JSON, bucket policies or service configuration were changed. PostgreSQL role selection is independent. See [operational procedure and exact repeat commands](operations.md#canonical-iceberg-s3-credentials-2026-11-16).
+
+| Check / procedure | Observed result |
+| --- | --- |
+| Controlled pre-fix Spark session, ambient BRONZE, unique table CREATE | **PASS reproduction:** JVM default identity mapped to BRONZE; actual Java exception stack identified `putObject`, HTTP 403, at `s3://gdelt-curated/warehouse/m04_auth_before_98ae373c8b73/table/metadata/`. Original user's terminated JVM identity and randomized metadata filename remain unknown. |
+| `.venv/bin/python -m unittest discover -s tests -p test_storage_iceberg_authorization.py -v` without opt-ins | **PASS:** 5 discovered, 2 executed, 3 skipped. Tests assert explicit OWNER properties, required credentials, endpoint/warehouse and redaction without printing secrets. |
+| Same test module's `IcebergInitializationTests`, `M04_TEST_ICEBERG_AUTH=1`, existing profile/JDK17/bridge and `M04_TEST_CACHED_JARS` | **PASS:** actual `Silver.initialize()` created all five tables in isolated namespace `m04_auth_a807004b9c9e`; fixture INSERT/read matched `(1, 'fixture')` despite ambient BRONZE keys. Table UUID `03d142ee-349f-44c1-a36f-a58bab949a88`, snapshot `807050154516109508`. Spark/Scala/Java guards passed; no JAR resolution/download was used. |
+| Module's `SeaweedAuthorizationTests`, `M04_TEST_S3_AUTH=1` | **Mixed:** OWNER HEAD/PUT/GET/LIST, multipart complete/abort and fixture cleanup passed; BRONZE/WORKER/READER curated writes denied, WORKER/READER curated deletes denied. OWNER/WORKER/READER Bronze writes denied. BRONZE conditional upload succeeded. **FAIL:** BRONZE unconditional overwrite and DELETE both succeeded against a disposable unregistered fixture despite the installed policy. 2 test methods, 2 failing subtests in the Bronze method, no errors. |
+| `.venv/bin/python -m unittest discover -s tests -v` | **PASS offline:** 91 tests, 15 skipped, 76 executed. Opt-in integration tests are not counted as passing. |
+| `.venv/bin/python -m compileall -q storage tests/test_storage_iceberg_authorization.py`; `git diff --check` | **PASS:** compilation/whitespace only. |
+| Read-only control/catalog/object inspection | `history_002` READY, frozen artifact differs from current code; no matching operation; canonical owner RUNNING since `2026-11-16T07:53:27.162190+00:00`. Before test fixtures, catalog had no tables and curated `warehouse/` had no objects. No surviving local Spark JVM observed. Existing owner/manifests/operations were not altered. |
+| Full `storage ingest history_002` / replacement batch | **NOT RUN:** immutable artifact mismatch, retained owner marker and unresolved Bronze protection. No canonical head/records were created by this task. |
+
+Raw local evidence: `.local-data/m04-iceberg-beforefix-probe.log`, `.local-data/m04-s3-fix-iceberg-tests.log`, `.local-data/m04-s3-fix-live-policy-tests.log`, `.local-data/m04-s3-fix-offline-tests.log`. Live tests loaded the private existing profile inside the application process; only role matches and nonsecret resources/results were reported. Unique Iceberg fixture namespaces were retained. Test cleanup touched only its newly created unregistered objects; ADMIN was used only to remove the synthetic Bronze fixture.
+
+**C06 remains FAIL/incomplete.** The writer credential defect is corrected and actual Silver initialization now passes, but this does not establish immutable Bronze enforcement, independent executor isolation, restarts/restores or full M04 acceptance. Do not bypass or remove the failing Bronze test. Resolving that separate server-policy enforcement defect is required before resuming normal ingestion. No Docker/service commands, downloads, dependency installations or destructive resets were run.
+
+## Storage refactor verification (2026-11-13)
+
+The [audit](refactor-audit.md) was written before implementation changes. It covers every module/configuration/document, local caches, existing `.venv`, runtime assets and workflow dependencies. No environment, dataset, runtime binary, user configuration or existing log was deleted or recreated during this task. No dependencies were installed or downloaded. Phase 1 source and the accepted logical contracts/ADR were not modified.
+
+Changes: runtime configuration merged into `config.py`; `runtime.py` removed; shared artifact hashing moved from CLI to manifests; archive iteration and rebuild activation moved to Silver; repeated atomic-write code and unused imports removed. Python dependency versions are unchanged, with the root Kafka pin reused by `-r`. Spark/Py4J values are derived from that requirements file rather than duplicated in JSON. The bridge builder is now compile-only with local JAR/checksum inputs; `--help` works without PySpark. Its default automatic-download behavior was intentionally removed and is documented in [operations](operations.md#jvm-bridge-and-spark).
+
+| Check / exact command | Result and limit |
+| --- | --- |
+| `.venv/bin/python -m unittest discover -s tests -v` before edits | PASS: 65 total, 6 skipped, 59 executed |
+| `.venv/bin/python -m unittest discover -s tests -p test_storage.py -v` | PASS: 20 offline tests; includes atomic replacement failure, archive provenance and activation guards |
+| `.venv/bin/python -m unittest discover -s tests -p test_storage_runtime.py -v` | PASS: 8 total, 1 skipped, 7 executed; Spark worker remains skipped |
+| `.venv/bin/python -m unittest discover -s tests -v` after edits | PASS: 73 total, 6 skipped, 67 executed |
+| `.venv/bin/python -m compileall -q ingestion storage tests` | PASS: Python compilation only |
+| `.venv/bin/python -m pip check` | PASS for the installed environment (pip/Kafka client only); does not establish that missing M04 dependencies are installed |
+| `.venv/bin/python -m storage --help`, `-m storage.acceptance --help`, `-m storage.build --help` | PASS; no connections or preparation work |
+| `.venv/bin/python -m storage COMMAND --help` for all ten commands | PASS; `init-control`, `inspect`, `promote`, `freeze`, `publish`, `ingest`, `rebuild`, `activate-rebuild`, `release-owner`, `resolve-source` |
+| Fresh subprocess `import MODULE` for all 17 importable storage modules, excluding executable `__main__` | PASS in the existing environment; optional clients are imported lazily |
+| AST import-graph traversal, including deferred imports | PASS: no internal storage cycles; Silver/acceptance no longer import CLI |
+| `check_python()`, `Settings.environment()`, pin/image checks | PASS for Python 3.14.4 and the unchanged selected dependency matrix |
+| Local-link/anchor checker over `storage/README.md` and all storage documents; `git diff --check` | PASS: 68 local references, no missing files/anchors; no whitespace errors |
+| `check_java_home()` against actual host configuration | BLOCKED as intended: `JAVA_HOME` selects Java `1.8.0_504`; PATH separately selects installed `17.0.20.1+1` |
+
+The original runtime preflight implementation inspected a JDK `release` file; inspection showed this host's Java 8 installation has no such file. The check now reads the selected binary's `-version` output, and the negative test covers that case without a release file. The final host probe correctly rejects Java 8. The guard does not mutate `JAVA_HOME` or start Spark.
+
+Baseline raw output is retained in `.local-data/storage-refactor-before-20261113T040802593757Z.log`. The first post-refactor suite is in `.local-data/storage-refactor-after-20261113T041340763106Z.log`; the final suite (including the provenance/dependency regression) is `.local-data/storage-refactor-final-20261113T041711662967Z.log`, 73 tests in 2.180 seconds, 6 skipped. No pre-existing logs were overwritten. Fixture logs may describe simulated downloads; no real GDELT retrieval was enabled.
+
+### Integration not executed and exact manual follow-up
+
+Activate `.venv`, select the existing JDK 17 as described in [operations](operations.md), prepare missing pinned dependencies and the local bridge manually, and load scoped credentials. PySpark, boto3/botocore and psycopg are absent; Iceberg/JDBC/bridge artifacts are absent. No service availability or mutation probe was required to establish these blockers. These are source/fixture checks, not a compatibility certificate.
+
+The commands below are **NOT RUN / BLOCKED**, with fresh disposable namespaces/buckets required. Replace placeholder IDs/counts with independent fixture evidence. Full criteria and restart/permission procedures remain in the mandatory matrix below and the runbook.
+
+| Coverage | Manual command after prerequisites |
+| --- | --- |
+| Python worker, no services | `SPARK_LOCAL_IP=127.0.0.1 RUN_M04_SPARK_SMOKE=1 python -m unittest discover -s tests -p test_storage_runtime.py -v` |
+| Bridge compilation | `python -m storage.build --iceberg-jar /path/to/iceberg-spark-runtime-4.1_2.13-1.12.0.jar --sha256 PUBLISHER_SHA256` |
+| C01 lifecycle | `M04_NAMESPACE=m04_c01 python -m storage.acceptance --case C01 --output .local-data/c01.json` |
+| C02 S3 | `python -m storage.acceptance --case C02 --output .local-data/c02.json` (admin test-bucket credentials; needs separate restart evidence) |
+| C03 mutations | `M04_NAMESPACE=m04_c03 python -m storage.acceptance --case C03 --output .local-data/c03.json` |
+| C04 snapshots/schema | `M04_NAMESPACE=m04_c04 python -m storage.acceptance --case C04 --output .local-data/c04.json` |
+| C07 commit metadata | `M04_NAMESPACE=m04_c07 python -m storage.acceptance --case C07 --output .local-data/c07.json` |
+| C08 unknown outcome | `M04_NAMESPACE=m04_c08 python -m storage.acceptance --case C08 --output .local-data/c08.json` |
+| C05 restart/restore | `M04_NAMESPACE=m04_c01 python -m storage.acceptance --case C05 --phase before --output .local-data/c05-before.json`; after user-operated restart/restore repeat with `--phase after --output .local-data/c05-after.json` |
+| C06 permissions | `python -m storage.acceptance --case C06 --version SYNTHETIC_DISPOSABLE_VERSION --output .local-data/c06.json` |
+| B01 / C09 real Bronze | `python -m storage.acceptance --case B01 --version REAL_VERSION --output .local-data/b01.json`; repeat with `C09` and `.local-data/c09.json` |
+| B02 registration gate / R01 interruption | `python -m storage.acceptance --case B02 --output .local-data/b02.json`; repeat with `R01` and `.local-data/r01.json` (requires separate canonical/owner evidence) |
+| S01 ingestion | `M04_NAMESPACE=m04_s01 python -m storage.acceptance --case S01 --batch BATCH --expected-accepted N --expected-rejected R --output .local-data/s01.json` |
+| S02 rebuild | `M04_NAMESPACE=m04_s02 python -m storage.acceptance --case S02 --batch BATCH --reference-namespace m04_s01 --expected-accepted N --expected-rejected R --output .local-data/s02.json` |
+| S03 invalid/empty | `M04_NAMESPACE=m04_s03 python -m storage.acceptance --case S03 --output .local-data/s03.json` |
+| R02 progress | `python -m storage.acceptance --case R02 --output .local-data/r02.json` after populated Bronze/Silver progress |
+
+Contract gaps identified by the audit (range/coverage manifests, publication parsing-batch binding, availability tracking) remain explicit follow-up work. This refactor does not silently change identity or contract semantics to make them appear complete. Missing permissions, real commit metadata and restart/restore evidence remain blockers to M04 completion.
+
+## Python 3.14 migration verification
+
+Historical results from the preceding migration review; the current refactor results and environment recommendation are above.
+
+The **candidate pending validation** profile selected by the earlier migration targets Python 3.14.4, Spark 4.1.3, Scala 2.13.17, Iceberg 1.12.0 and Py4J 0.10.9.9. Java 17.0.20.1+1, JDBC 42.7.8 and PostgreSQL/SeaweedFS/Kafka service pins are unchanged. [Operations](operations.md#python-314-runtime-migration-2026-11-13) records upstream sources, the dependency matrix and manual follow-up.
+
+Source-level changes centralize runtime checks/Maven coordinates, isolate bridge builds by profile and select a consistent Python worker executable. No architecture or logical data contract changed. The Compose review required explanatory comments only: its services do not embed Python/Spark.
+
+| Executed command | Result | Boundary |
+| --- | --- | --- |
+| `python3 -m unittest discover -s tests -v` before edits | PASS: 61 total, 5 skipped, 56 executed | Existing baseline on Python 3.14.4 |
+| `python3 -m unittest discover -s tests -p test_storage_runtime.py -v` | PASS: 4 total, 1 skipped, 3 executed | Offline version/artifact/image consistency and mismatch rejection; actual Spark worker skipped |
+| `python3 -m unittest discover -s tests -v` after edits | PASS: 65 total, 6 skipped, 59 executed | Existing offline suite plus new runtime checks; final run 2.391 seconds |
+| `python3 -m unittest discover -s tests -p 'test*smoke*.py' -v` | NOT RUN: only discovered live-source test skipped | Requires explicitly enabled real-source access; skipped per the owner's offline-only instruction |
+| `python3 -m compileall -q ingestion storage tests` | PASS: exit 0 | Python syntax compilation only |
+| `python3 -m storage --help` and `python3 -m storage.acceptance --help` | PASS: exit 0 | CLI discovery, no services |
+
+The owner stopped download/installation work and requested code review, refactoring and offline tests only. Previously fetched PySpark/Iceberg artifacts and `python314-*.log` files were removed. Dependency installation did not complete; no storage application dependencies were installed by this review. **Dependency installation/import checks, Java bridge compilation, actual Spark workers and all C01–C09 service acceptance remain NOT RUN/BLOCKED.** No Docker, Compose, Kubernetes, sudo or user-service operations ran. Fixture logs from offline ingestion tests simulate downloads; they do not establish live GDELT access.
+
+The opt-in Spark worker test is supplied for later manual validation; it is not counted as passed. It exercises canonical normalization/explicit schema serialization without PostgreSQL/S3 and still cannot substitute for remote Bronze or Iceberg acceptance. New snapshots/offsets/remote hashes are unavailable and are not fabricated.
+
+## Historical retest results (2026-11-12)
 
 The retained machine-readable evidence is `.local-data/m04-retest/results.json`; it records exact argument vectors, exit codes, durations, Python version and installed dependencies. Per-command stdout/stderr is retained in `final-01.log` through `final-06.log` in the same directory. These generated files are ignored by Git; this document records their results for reviewers.
 
@@ -42,11 +191,11 @@ Failing evidence is retained in `.local-data/m04-retest/before-recovery-fix.log`
 
 The retained real HTTP archive is `20261106000000.export.CSV.zip`, member `20261106000000.export.CSV`, SHA-256 `4965bd64019cbc1198564a6444dfd2533b8592c1c2fcab5635b704036b164495`. The local probe verified the archive hash and applied M04 normalization row by row, yielding 2,591 accepted and zero rejected. It did not upload bytes, access a catalog or write Silver.
 
-### Prerequisites actually inspected
+### Prerequisites inspected on 2026-11-12 (historical profile)
 
 | Component | Current tested interpreter/environment |
 | --- | --- |
-| Python | 3.14.4; candidate Spark profile instead requires 3.11.14 |
+| Python | 3.14.4; then-selected Spark profile required 3.11.14 (superseded by the candidate above) |
 | `confluent-kafka` | Installed: 2.16.1; no real broker used in this retest |
 | `pyspark` | NOT INSTALLED |
 | `boto3` / `botocore` | NOT INSTALLED |
@@ -67,7 +216,7 @@ All service-dependent cases currently lack actual snapshot IDs/logs/remote hashe
 | C03 mutations | BLOCKED | `--case C03`: `{1:A,2:B}` → repeated `{2:B2,3:C}` MERGE → delete 1 | Final `{2:B2,3:C}`, snapshots and repeat count evidence |
 | C04 evolution | BLOCKED | `--case C04`: old/current snapshot, nullable field, UTC/string/array fixture | Executed round trips and old snapshot reads |
 | C05 restart/restore | BLOCKED | `--case C05 --phase before/after`; manual quiesced backup, service restart, disposable metadata/object restore | Separate restart, metadata restore, object restore and mismatch evidence; harness alone cannot attest operator actions |
-| C06 permissions | BLOCKED | `--case C06 --version SYNTHETIC_DISPOSABLE_VERSION`; separate role DSNs/keys, plus managed-job positive tests | Actual denies and positive grants; conditional-create/bucket principal mapping; driver/executor distinction |
+| C06 permissions | FAIL / incomplete | Original BRONZE overwrite/delete bypass is contained by denying PUT/deletion; required conditional creation is now blocked; full C06 remains pending | Validate a supported create-only enforcement path; retain scoped evidence and separately validate driver/executor distinction |
 | C07 write metadata | BLOCKED | `--case C07`: actual append/MERGE/delete wrapped by Java CommitMetadata | Per-operation/table-step/input snapshot summaries on chosen runtime |
 | C08 unknown commit | BLOCKED | `--case C08` plus canonical operation lost-receipt test; no Kafka involved | Actual snapshot-based reconstruction or explicit unresolved state, without blindly repeating append |
 | C09 ZIP objects | BLOCKED | `--case C09 --version REAL_VERSION` and S01 source-row checks | Remote checksum/member plus parsed row provenance in Silver |
@@ -81,9 +230,9 @@ All service-dependent cases currently lack actual snapshot IDs/logs/remote hashe
 
 ## Runtime and resource evidence
 
-Selected exact pins and upstream/license references are in [runtime-versions.json](../runtime-versions.json) and [requirements.txt](../requirements.txt). Image digests and downloaded JAR hashes are **NOT RUN**, not fabricated. The builder records JAR hashes after successful download/verification; the user records image digests before validation.
+Selected exact pins and upstream/license references are in [runtime-versions.json](../runtime-versions.json) and [requirements.txt](../requirements.txt). Image digests and downloaded JAR hashes are **NOT RUN**, not fabricated. The current compile-only builder records hashes of supplied local JARs after verification; the user records image digests before validation.
 
-Observed host inspection: Python 3.14.4, OpenJDK `17.0.20.1+1-1-26.04-Ubuntu`, no `spark-submit`, existing venv has only confluent-kafka/pip. `free -h` reported 6.6 GiB total and approximately 3.3 GiB available RAM, 7.6 GiB swap; `df -h .` reported approximately 35 GiB free. These are transient observations, not the M04 processing budget. Python 3.11.14/Spark profile installation, JVM/service RSS, spill, object allocation, restoration cost and runtime limits remain unmeasured.
+Observed host inspection: Python 3.14.4, OpenJDK `17.0.20.1+1-1-26.04-Ubuntu`, no `spark-submit`, existing venv has only confluent-kafka/pip. `free -h` reported 6.6 GiB total and approximately 3.3 GiB available RAM, 7.6 GiB swap; `df -h .` reported approximately 35 GiB free. These are transient observations, not the M04 processing budget. The historical Python 3.11.14/Spark profile was not installed. Current candidate JVM/service RSS, spill, object allocation, restoration cost and runtime limits remain unmeasured.
 
 ## Known limitations and follow-up
 

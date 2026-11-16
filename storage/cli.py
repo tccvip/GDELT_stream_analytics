@@ -1,29 +1,13 @@
 """Application commands only: no service start/stop or Docker invocation."""
 import argparse
 from dataclasses import replace
-import hashlib
-import json
-from pathlib import Path
 import re
-import subprocess
 
 from storage.config import Settings
-from storage.control import Control
+from storage.control import Control, TABLES
 from storage.objects import Objects
 from storage.bronze.remote import Bronze
-from storage.manifests import serialize
-
-
-def artifact():
-    root = Path(__file__).resolve().parent.parent
-    checksum = hashlib.sha256()
-    for directory in ('ingestion', 'storage'):
-        for path in sorted(p for p in (root / directory).rglob('*') if p.is_file() and
-                           (p.suffix in ('.py', '.java', '.sql') or
-                            p.name in ('requirements.txt', 'runtime-versions.json'))):
-            checksum.update(str(path.relative_to(root)).encode() + b'\0' + path.read_bytes())
-    revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
-    return revision, checksum.hexdigest()
+from storage.manifests import artifact, serialize
 
 
 def main(argv=None):
@@ -31,7 +15,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('init-control')
     inspect = sub.add_parser('inspect')
-    inspect.add_argument('table', choices=('sources', 'batches', 'publications', 'operations', 'heads', 'owners', 'dirty'))
+    inspect.add_argument('table', choices=TABLES)
     promote = sub.add_parser('promote')
     promote.add_argument('--root', default='.local-data')
     promote.add_argument('--version')
@@ -61,7 +45,14 @@ def main(argv=None):
     resolve.add_argument('version')
     resolve.add_argument('--reason', required=True)
     args = parser.parse_args(argv)
-    settings = Settings.environment()
+    control_role = None
+    if args.command in ('ingest', 'rebuild', 'activate-rebuild', 'resolve-source'):
+        control_role = 'CANONICAL'
+    elif args.command in ('promote', 'freeze', 'publish'):
+        control_role = 'INGESTION'
+    elif args.command == 'release-owner':
+        control_role = 'CANONICAL' if args.key == 'canonical' else 'INGESTION'
+    settings = Settings.environment(control_role=control_role)
     ctl = Control(settings.control_dsn)
     try:
         if args.command == 'init-control':
@@ -105,29 +96,8 @@ def main(argv=None):
                 finally:
                     publisher.close()
             elif args.command == 'activate-rebuild':
-                with ctl.owner('canonical'), ctl.transaction():
-                    current = ctl.get('heads', 'active-silver')
-                    previous = current['operation_id'] if current else 'NONE'
-                    if previous != args.expected_operation:
-                        raise ValueError('Active head changed')
-                    candidate = ctl.get('heads', args.candidate_namespace)
-                    if not candidate:
-                        raise ValueError('No completed candidate head')
-                    candidate_operation = ctl.get('operations', candidate['operation_id'])
-                    if not candidate_operation or candidate_operation['state'] != 'COMPLETE':
-                        raise RuntimeError('Candidate operation is not complete')
-                    candidate_batch = bronze.load_batch(candidate_operation['batch_id'])
-                    for source in candidate_batch['sources']:
-                        bronze.registered(source['file_version_id'])
-                    if any(r['state'] != 'COMPLETE' for r in ctl.rows('operations')):
-                        raise RuntimeError('Unresolved canonical operation')
-                    result = {**candidate, 'namespace': args.candidate_namespace,
-                              'previous': current, 'id': 'active-silver'}
-                    ctl.put('heads', 'active-silver', result)
-                    for dirty in ctl.rows('dirty'):
-                        if dirty.get('requires_rebuild'):
-                            dirty.update(requires_rebuild=False, resolved_by=candidate['operation_id'])
-                            ctl.put('dirty', dirty['id'], dirty)
+                from storage.silver import activate_rebuild
+                result = activate_rebuild(ctl, bronze, args.candidate_namespace, args.expected_operation)
             else:
                 from storage.spark import session
                 from storage.silver import Silver

@@ -1,6 +1,8 @@
 """Versioned deterministic JSON bytes. Hashes are external to the payload."""
 import hashlib
 import json
+from pathlib import Path
+import subprocess
 from ingestion.downloader.sources import Source
 
 
@@ -30,3 +32,17 @@ def verify_manifest(raw, digest, schema):
     if value.get('manifest_schema_version') != schema or serialize(value) != raw:
         raise ValueError('Unsupported or noncanonical manifest encoding')
     return value
+
+
+def artifact():
+    root = Path(__file__).resolve().parent.parent
+    checksum = hashlib.sha256()
+    for directory in ('ingestion', 'storage'):
+        for path in sorted(p for p in (root / directory).rglob('*') if p.is_file() and
+                           (p.suffix in ('.py', '.java', '.sql') or
+                            p.name in ('requirements.txt', 'runtime-versions.json'))):
+            checksum.update(str(path.relative_to(root)).encode() + b'\0' + path.read_bytes())
+    path = root / 'requirements.txt'
+    checksum.update(b'requirements.txt\0' + path.read_bytes())
+    revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+    return revision, checksum.hexdigest()

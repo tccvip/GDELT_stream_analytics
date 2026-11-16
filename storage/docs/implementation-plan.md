@@ -10,7 +10,7 @@
 4. Implement Spark/Iceberg canonical source observations, globally resolved fact tables, provenance/quarantine, operation snapshot metadata, fail-closed ownership, historical ingestion and isolated rebuild from remote Bronze.
 5. Add service-dependent acceptance tests, operational inspection/reconciliation commands and evidence reporting. Run all feasible local application tests and compilation. Leave infrastructure-operated cases explicitly NOT RUN/BLOCKED until the user supplies running services.
 
-Compatibility risks: Python 3.14 is the existing ingestion runtime, so the Spark profile pins Python 3.11 separately; Java/Scala/Iceberg artifacts must match; SQL commit metadata needs actual JVM-path testing; S3 conditional-create and credential boundaries must pass against SeaweedFS before adoption. No architecture replacement is authorized or assumed if those tests fail.
+Compatibility risks: reuse the existing project `.venv`; Python package pins are defined in `storage/requirements.txt`, other runtime pins in `runtime-versions.json`, and `config.py` loads both without downloads. The storage profile targets Python 3.14.4 with Spark 4.1.3/Scala 2.13.17 and Iceberg 1.12.0; Java/Scala/Iceberg artifacts must match; SQL commit metadata needs actual JVM-path testing; S3 conditional-create and credential boundaries must pass against SeaweedFS before adoption. No architecture replacement is authorized or assumed if those tests fail.
 
 ## Sequence and evidence rules
 

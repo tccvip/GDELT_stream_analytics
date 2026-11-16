@@ -21,17 +21,7 @@ def dumps(value) -> str:
     return json.dumps(value, default=encode, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 def atomic_json(path: Path, value: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".pending-")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as out:
-            out.write(dumps(value) + "\n")
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(name, path)
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
+    atomic_text(path, dumps(value) + "\n")
 
 @contextmanager
 def locked(root):
