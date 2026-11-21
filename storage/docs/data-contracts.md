@@ -1,6 +1,8 @@
 # Storage data contracts
 
-**Status: approved design baseline; M04 implementation under validation, M05 deferred.** [Architecture](architecture.md) defines components and [recovery](recovery-and-consistency.md) defines state changes. [Validation](validation.md) distinguishes code from service evidence. Existing [record identities and timestamps](../../docs/data/preliminary_data_model.md) and [metric definitions](../../docs/project/business_problem.md) remain authoritative for source/analytical meanings.
+**Prototype guarantee, 2026-11-21:** [ADR-002](../../docs/architecture/adr/ADR-002-prototype-bronze-append-only.md) defines Bronze as application-level append-only. Content/version identities and frozen manifest bytes below remain binding; storage-enforced immutability, anti-deletion policies, versioning and retention are not required. Matching retries reuse objects; different bytes at an existing key are an error. Checksum validation remains required.
+
+**Status: approved design baseline; bounded M04/M05 implemented with partial contract coverage. See the [final verification](phase2-final-verification.md) for actual evidence and missing fields/behaviors; Required below remains a requirement, not a claim of implementation.** [Architecture](architecture.md) defines components and [recovery](recovery-and-consistency.md) defines state changes. [Validation](validation.md) distinguishes code from service evidence. Existing [record identities and timestamps](../../docs/data/preliminary_data_model.md) and [metric definitions](../../docs/project/business_problem.md) remain authoritative for source/analytical meanings.
 
 ## Contract notation and serialization
 

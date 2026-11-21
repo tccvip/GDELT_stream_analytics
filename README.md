@@ -2,7 +2,9 @@
 
 Candidate A is the accepted Spark hybrid architecture under [ADR-001](docs/architecture/adr/ADR-001-spark-hybrid-baseline.md). Phase 0 is complete. Phase 1 implements local ingestion, immutable Bronze, Kafka publication and historical replay. Spark, Silver/Gold, analytics and distributed deployment remain later work; storage compatibility and performance optimizations remain conditional.
 
-M04 now has [application workflows and manual setup](storage/docs/operations.md) for durable Bronze and canonical Silver. [Service acceptance is blocked](storage/docs/validation.md) until the user-operated object store/PostgreSQL and pinned Spark profile are validated. This is not a distributed-readiness claim; Gold/M05 and continuous M06 processing remain unimplemented.
+For the coursework prototype, [ADR-002](docs/architecture/adr/ADR-002-prototype-bronze-append-only.md) explicitly retains SeaweedFS with an application append-only Bronze convention. "Immutable Bronze" is not a storage-enforced guarantee. Historical C06 failures are preserved and do not block prototype M04b/M04c/M05 progress.
+
+M04 has [application workflows and manual setup](storage/docs/operations.md) for Bronze and canonical Silver. Practical Bronze handoff and native Silver ingest/retry/rebuild tests have [passed on existing services](storage/docs/validation.md); full recovery/restore acceptance remains incomplete. The [final Phase 2 verification](storage/docs/phase2-final-verification.md) confirms the practical path but leaves original correction/recovery/restore criteria open. This is not a distributed-readiness claim; bounded [Gold/M05](storage/docs/m05-operations.md) is now implemented; continuous M06 processing remains unimplemented.
 
 ## Phase 1 ingestion
 

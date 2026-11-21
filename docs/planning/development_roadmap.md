@@ -35,7 +35,7 @@ Parser/retrieval integration, publisher/replay unit tests, offline CLI tests and
 
 ## Later implementation sequence
 
-Phase 2's approved documentation baseline is the [storage module](../../storage/README.md), with detailed [module acceptance criteria](../../storage/docs/implementation-plan.md). M04 application implementation is authorized and present; service acceptance is blocked pending user-operated infrastructure. M05 implementation remains unauthorized. SeaweedFS ordinary S3 is a candidate pending M04a validation, not an adopted dependency. The accepted ADR remains unchanged.
+Phase 2's approved documentation baseline is the [storage module](../../storage/README.md), with detailed [module acceptance criteria](../../storage/docs/implementation-plan.md). The owner-approved [prototype amendment](../architecture/adr/ADR-002-prototype-bronze-append-only.md) retains SeaweedFS with application append-only Bronze. Practical M04b handoff and M04c native smoke/rebuild tests pass; full recovery/restore acceptance remains incomplete. Minimum bounded M05 is implemented. The [final verification](../../storage/docs/phase2-final-verification.md) leaves original Phase 2 correction/recovery/restore criteria open; M06 remains excluded. No further storage-backend evaluation is required for prototype progress.
 
 | Phase | Work |
 | --- | --- |

@@ -1,10 +1,12 @@
 # Phase 2 architecture
 
-**Status: approved design baseline; M04 application implementation under validation.** See [approval and status vocabulary](../README.md) and [observed evidence](validation.md). The accepted [ADR-001](../../docs/architecture/adr/ADR-001-spark-hybrid-baseline.md) governs architectural direction. The [implementation plan](implementation-plan.md) owns Phase 2 sequencing; [contracts](data-contracts.md) and [recovery](recovery-and-consistency.md) own storage interfaces and failure behavior. M05/M06 remain deferred.
+**Approved prototype amendment, 2026-11-21:** [ADR-002](../../docs/architecture/adr/ADR-002-prototype-bronze-append-only.md) retains SeaweedFS and replaces storage-enforced Bronze immutability with an application append-only convention. Original archives, deterministic identities, verification and frozen manifests remain. Subsequent Bronze references to "immutable" describe logical application behavior, not backend retention or protection against direct credential use. Strict C06 is not a prototype gate. M04 bounded Silver and minimum bounded M05 now have executed service evidence; full Phase 2 acceptance remains incomplete. M06 remains excluded.
+
+**Status: approved design baseline; bounded M04/M05 implemented, full acceptance incomplete.** See [approval and status vocabulary](../README.md) and [observed evidence](validation.md). The accepted [ADR-001](../../docs/architecture/adr/ADR-001-spark-hybrid-baseline.md) governs architectural direction. The [implementation plan](implementation-plan.md) owns Phase 2 sequencing; [contracts](data-contracts.md) and [recovery](recovery-and-consistency.md) own storage interfaces and failure behavior. Minimum M05 is implemented; M06 remains deferred. The [final verification](phase2-final-verification.md) separates passing paths from missing acceptance evidence.
 
 ## Components and data flow
 
-These blocks show the target architecture. M04 paths are draft implementation under validation; M05/M06 blocks are future work. Arrows show data movement; the separate PostgreSQL links show metadata/control coordination, not a shared transaction.
+These blocks show the target architecture. M04 and minimum bounded M05 paths are implemented and tested locally; broader correction/restore requirements and M06 remain uncompleted target work. Arrows show data movement; the separate PostgreSQL links show metadata/control coordination, not a shared transaction.
 
 ```text
                       +--------------------------------------+
@@ -27,7 +29,7 @@ These blocks show the target architecture. M04 paths are draft implementation un
                       +--------------------------------------+
                       | M04: verified, registered Bronze     |
                       | Original ZIPs + immutable manifests  |
-                      | SeaweedFS candidate / ordinary S3    |
+                      | SeaweedFS prototype / ordinary S3    |
                       +--------------------------------------+
                                           |
                     +---------------------+---------------------+
@@ -147,7 +149,7 @@ Atomicity boundaries are defined in [recovery and consistency](recovery-and-cons
                                           |
                                           v
                       +--------------------------------------+
-                      | M05: Gold + baselines [future]       |
+                      | M05: Gold + baselines [bounded]       |
                       +--------------------------------------+
 ```
 
@@ -184,7 +186,7 @@ Arrows in this diagram indicate module dependencies and implementation order.
                                           v
                       +--------------------------------------+
                       | M05: bounded Gold + baselines        |
-                      | [future]                             |
+                      | [minimum bounded path implemented]   |
                       +--------------------------------------+
                                           |
                                           v
@@ -199,11 +201,11 @@ M04a uses disposable fixtures to prove a storage/runtime combination, permission
 
 ## Object-store candidate and portability
 
-**Candidate pending validation:** SeaweedFS ordinary S3 is preferred for M04a. Its Apache-2.0 source, published binaries/containers and combined local deployment are practical reasons to evaluate it. They are not compatibility or resource measurements. Record the exact release, source revision, image digest or binary checksum, license/notice files and retrieval/build provenance before use. Candidate versions are loaded by [config.py](../config.py) from [runtime-versions.json](../runtime-versions.json) and [Python requirements](../requirements.txt); no combination has passed service acceptance. [Official SeaweedFS distribution and license](https://github.com/seaweedfs/seaweedfs).
+**Selected prototype backend:** SeaweedFS ordinary S3 is retained under ADR-002. Current tested paths and remaining image-provenance/restore qualification are recorded in the [final verification](phase2-final-verification.md). Its Apache-2.0 source, published binaries/containers and combined local deployment are practical reasons to evaluate it. They are not compatibility or resource measurements. Record the exact release, source revision, image digest or binary checksum, license/notice files and retrieval/build provenance before use. Candidate versions are loaded by [config.py](../config.py) from [runtime-versions.json](../runtime-versions.json) and [Python requirements](../requirements.txt); selected local paths have passed service checks, while the full acceptance matrix remains incomplete. [Official SeaweedFS distribution and license](https://github.com/seaweedfs/seaweedfs).
 
 Exclude SeaweedFS-specific Iceberg catalogs, table buckets and automatic table management. Use ordinary buckets and the preferred PostgreSQL JDBC catalog. Select only the required S3 operations and test them against the pinned artifact. A failed prototype may motivate another S3 backend; report the failure and review the replacement without redesigning the Spark baseline.
 
-Endpoints, region, credentials, bucket names, path-style settings, warehouse location and scratch paths are external configuration. Avoid provider-specific object version IDs as source identities. Iceberg S3FileIO, raw-archive I/O and future checkpoint I/O may use different connectors; one passing path does not validate the others. [Iceberg object FileIO](https://iceberg.apache.org/docs/latest/aws/).
+Endpoint, region, credentials, bucket names, warehouse location and scratch paths are external configuration. The current Python client and native FileIO both set path-style access to true; this baseline does not expose a path-style configuration switch. Avoid provider-specific object version IDs as source identities. Iceberg S3FileIO, raw-archive I/O and future checkpoint I/O may use different connectors; one passing path does not validate the others. [Iceberg object FileIO](https://iceberg.apache.org/docs/latest/aws/).
 
 Cloud migration must verify object checksums and catalog references. Iceberg metadata can contain absolute file URIs: replacing the endpoint alone is not a proven relocation procedure. Preserve compatible locations or test supported relocation/rebuild before switching. Keep the previous objects and metadata protected until the migrated input vector is validated.
 

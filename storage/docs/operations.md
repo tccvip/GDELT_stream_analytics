@@ -1,6 +1,346 @@
 # Operating M04
 
-**Status: draft runbook; scoped live PostgreSQL/S3/Iceberg tests have executed, but full service acceptance is incomplete and Bronze protection has a failing regression.** See [validation](validation.md). M05/M06 are not implemented. All infrastructure commands below are for the user to execute manually; the coding agent must not run Docker, Compose, Kubernetes, sudo or change daemon permissions.
+Run commands from the repository root. This runbook covers M04 Bronze import, bounded canonical Silver ingestion, durable Kafka publication, and rebuild/recovery. For bounded Gold (M05), continue with the [M05 runbook](m05-operations.md) after Silver verification. Continuous processing (M06) remains excluded. Read [architecture](architecture.md), [data contracts](data-contracts.md), and [recovery contracts](recovery-and-consistency.md) for the underlying rules; [validation](validation.md) records actual execution evidence.
+
+## Workflow and success conditions
+
+```mermaid
+flowchart TD
+    A[Phase 1 download: local ZIPs and registrations] --> B[storage promote: verify and register remote Bronze]
+    B --> C[storage inspect sources: select REGISTERED version IDs]
+    C --> D[storage freeze: pin sources and application artifact]
+    D --> E[storage inspect batches: confirm READY]
+    E --> F[storage ingest: Bronze to canonical Silver]
+    F --> G[Inspect operations and heads; read pinned Silver snapshots]
+    C --> H[Optional storage publish: registered Bronze to Kafka]
+    H --> I[storage inspect publications: inspect durable acknowledgements]
+    E --> J[Optional storage rebuild: isolated candidate]
+    J --> K[Compare candidate; optional activate-rebuild]
+```
+
+These are distinct operations:
+
+- **Storage ingestion:** Phase 1 lands files locally; `promote` copies/verifies them in remote Bronze and registers them in PostgreSQL. `freeze` binds a batch; `ingest` reads Bronze and writes Silver through Spark/Iceberg. Kafka is not required for this bounded path.
+- **Durable Kafka publication:** `publish` independently reads one registered Bronze source and records producer progress in PostgreSQL. It does not run Silver ingestion, and is not a Kafka consumer or proof of downstream processing.
+- **Rebuild/recovery:** rebuild creates separate candidate tables; activation selects a reviewed application head. Recovery reconciles interrupted work, never fabricates success or deletes progress.
+
+**Current Bronze guarantee:** [ADR-002](../../docs/architecture/adr/ADR-002-prototype-bronze-append-only.md) adopts application-level append-only behavior on the existing SeaweedFS. Normal writers verify/reuse matching objects and reject conflicts. Direct credential holders can still overwrite/delete outside that convention. There is no storage-enforced WORM, retention or anti-deletion guarantee. Historical C06 remains FAIL / INCOMPLETE; this does not block the approved prototype workflow.
+
+See the [fresh Phase 2 verification](phase2-final-verification.md) for current executed checks and unresolved closure criteria. A command exiting without a traceback is only one signal. Success requires the matching SQL record, verified objects, completed operation receipts and a readable pinned Silver head. The checklist below separates those claims from unverified production/recovery guarantees.
+
+## Before the first run
+
+Reuse the existing project environment and services. If they have not been prepared, complete the [runtime](#runtime-and-preparation), [PostgreSQL](#postgresql-credentials-and-schema), [bucket](#buckets-and-immutable-credential-gate), and [bridge](#jvm-bridge-and-spark) setup sections first. Those sections contain **administrator/user-only setup mutations**, not daily workflow commands. Never rerun bootstrap, regenerate credentials, remove policies or restart services merely because an ingestion command fails.
+
+Load your private configuration in each new terminal (these commands change the current shell only):
+
+```bash
+source .venv/bin/activate
+set -a
+. .local-data/m04.env
+set +a
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+export PATH="$JAVA_HOME/bin:$PATH"
+export TZ=UTC
+export M04_COMMIT_JAR="$PWD/.local-data/m04-build/spark-4.1.3-scala-2.13-iceberg-1.12.0-jdbc-42.7.8/m04-commit.jar"
+python --version
+java -version
+javac -version
+python -m storage --help
+```
+
+Use your existing JDK path if different; the exact build must match [runtime-versions.json](../runtime-versions.json). The bridge must already exist at the selected path. Version/help commands inspect local runtime/CLI only. Missing environment/bridge or mismatching runtime: stop and follow preparation; do not change frozen batch bindings. The CLI does not load `.env` automatically. Do not print environment files, credentials or Spark configuration.
+
+Before writing to an existing environment, inspect `batches`, `operations`, `heads` and `owners` using the commands below. Do not use an existing unfinished operation/owner as a first-run fixture. In this baseline there is **no `storage preflight` command**; Spark starts before some batch/ownership checks. These manual checks reduce avoidable startup failures but do not certify authorization.
+
+## What the inspection commands mean
+
+All `inspect` commands query PostgreSQL and print an indented JSON array of concise summaries. Add `--verbose` for complete indented records or `--json` for the original full compact JSON (including schemas and histories); they do not contact Kafka, start Spark, upload manifests, repair objects or advance state. An empty array means no rows visible to that SQL identity, not verified absence of all storage objects. They use `M04_CONTROL_DSN`; use the canonical override for its RLS-protected owner row.
+
+| Command | Inspect for / expected evidence | If missing or unexpected |
+| --- | --- | --- |
+| `python -m storage inspect sources` | Per-version acquisition records, `REGISTERED` state and `manifest_uri` (`manifest_ref` with `--json`); copy a source row's `id` for `--versions` or `publish` | Check Phase 1 input and promotion; do not substitute a ZIP checksum or logical `file_id` |
+| `python -m storage inspect batches` | Artifact digest, source `versions`, manifest URI and `PLANNED`/`READY` state; `--json` retains nested `bound`/manifest details | PLANNED is not successful freeze; investigate upload/artifact failure |
+| `python -m storage inspect operations` | Canonical ingestion/rebuild state, batch/namespace, receipts, input counts and canonical counts | Incomplete/unknown outcomes require reconciliation, not a new operation ID to bypass them |
+| `python -m storage inspect heads` | Completed Silver snapshot vector for each namespace; optional `active-silver` pointer | No head means no completed accepted view for that namespace; physical files alone do not prove completion |
+| `python -m storage inspect publications` | Durable Kafka publication records: cursor, attempts, counts, barriers, destination and state | **This only inspects; it does not publish anything.** Use `publish` for sends |
+| `M04_CONTROL_DSN="$M04_CANONICAL_DSN" python -m storage inspect owners` | Canonical owner state/token; fresh or normally completed work has no marker or `STOPPED` | `RUNNING` requires stopped-task evidence and explicit recovery approval; absence under another role is not proof |
+| `python -m storage inspect dirty` | Changes invalidating dependent analytics, including reviewed source resolutions needing rebuild | Inspect scope and complete the reviewed rebuild; do not clear rows manually |
+
+Connection/permission errors: verify the configured DSN and setup grants without using the schema administrator as a runtime fallback.
+
+## Minimal first-run walkthrough
+
+### 1. Import completed Phase 1 registrations
+
+Prerequisite: Phase 1 has completed a validated download, with both its original ZIP and `source.json`. Follow [Phase 1 operations](../../ingestion/OPERATIONS.md) if no download exists yet. With the default layout, the root is `.local-data`, containing `bronze/` and `manifests/sources/`. It is **not** the `bronze/` directory itself or an empty new directory. If Phase 1 used another root or independent directory overrides, inspect those paths first; `promote --root` alone does not accept the independent overrides.
+
+```bash
+python -m storage promote --root .local-data
+python -m storage inspect sources
+```
+
+`promote` **writes remote archive/source-manifest objects and acquisition records**. It validates ZIP/member layout and checksums, verifies the remote bytes, then registers the source. Expect output records with `state=REGISTERED` and a manifest reference. Repeating matching input verifies/reuses it; conflicts fail rather than overwrite. `DOWNLOADING` in this import's transition history describes existing Phase 1 evidence, not a new HTTP transfer.
+
+`No matching Phase 1 registrations`: check the actual download root and completed registration files; this command does not discover/download sources. `AccessDenied`: check endpoint, BRONZE credentials and effective policy; Java is not involved. If the historical deny-only containment remains installed, stop for the [approved setup procedure](#remove-historical-containment-once). For a checksum/ZIP conflict, retain evidence and investigate; never delete records/objects to force retry.
+
+### 2. Choose registered versions and freeze an unused batch ID
+
+Copy the `id` of a `REGISTERED` source from step 1. The placeholder below must be replaced with that actual inspected source-version ID. One source is enough for a small smoke run; select more by adding IDs after `--versions`.
+
+```bash
+VERSION_ID='PASTE_REGISTERED_SOURCE_ID_HERE'
+python -m storage inspect batches
+python -m storage freeze m04_walkthrough_001 --versions "$VERSION_ID"
+python -m storage inspect batches
+```
+
+Use `m04_walkthrough_001` only if it is unused; otherwise choose a new name for genuinely new work. Batch names permit letters, digits, underscores and hyphens (maximum 100 characters). Keep that same name in subsequent commands. Do not recreate a failed batch simply to evade its binding.
+
+`freeze` **writes a PLANNED SQL record, creates/verifies the exact batch manifest, then writes READY**. Inspect that batch's `state=READY`, selected `versions`, `artifact_digest` and `manifest_uri` (nested `bound.artifact_digest`/`manifest_ref` with `--json`) (`s3://<Bronze bucket>/manifests/batches/<batch>.json`). It pins source versions, parser/policy/schema versions, code revision and application artifact. Explicit selection proves selection only, **not interval/feed completeness**. Audit missing slots against Phase 1 discovery evidence separately.
+
+Failure after planning leaves PLANNED and preserves manifest bytes/timestamp for retry. Resolve the cause, then repeat the same freeze command with the matching artifact and versions. A changed artifact/selection is not a valid retry: use its preserved matching code for recovery or review a new batch for new work; never edit the old binding. Documentation edits do not change the artifact; implementation/dependency changes can.
+
+### 3. Ingest the READY batch into Silver
+
+Prerequisites: matching code/artifact, READY verified manifest, readable registered archives, prepared Spark/JDK/bridge/catalog, canonical SQL permissions and OWNER object credentials. Use the configured `M04_NAMESPACE` consistently; it determines the Silver table set and head. Record its value with your run evidence. There must be no active canonical writer or unreconciled prior operation.
+
+```bash
+M04_CONTROL_DSN="$M04_CANONICAL_DSN" python -m storage inspect owners
+python -m storage inspect operations
+python -m storage ingest m04_walkthrough_001
+python -m storage inspect operations
+python -m storage inspect heads
+```
+
+`ingest` **starts Spark, reads Bronze, creates/updates the five Iceberg tables, records operation receipts and publishes the namespace head**. Normal return is an operation with `state=COMPLETE`, counts and receipts. Match the operation's batch/namespace and ID to the namespace head's `operation_id` and `snapshot_vector`. The canonical owner normally ends STOPPED. The same frozen batch/namespace reuses its operation; a custom `--operation-id` is not a way to escape unresolved work.
+
+**Baseline caveat:** `Bronze.load_batch` can attempt to finalize PLANNED manifests during ingestion, before artifact/owner checks. Ingestion is therefore not a read-only readiness check. Complete and inspect freeze explicitly first; do not use ingestion to diagnose upload authorization.
+
+On failure, preserve logs, batch ID, operation/receipt and owner records. A partial table commit is not a completed multi-table head. Do not delete tables, release a marker automatically, or change bindings; see [recovery](#rebuild-and-fail-closed-recovery).
+
+### 4. Verify readable Silver snapshots and counts
+
+Inspection of SQL alone does not prove that files are readable. The following Python API check starts Spark and reads the **recorded head snapshots**, not each table's latest snapshot. It performs no ingestion, head update or owner release; Spark may create local scratch/cache and connect to the already initialized catalog. Keep the same `M04_NAMESPACE` as step 3.
+
+```bash
+python - <<'PY'
+from storage.config import Settings
+from storage.control import Control
+from storage.objects import Objects
+from storage.bronze.remote import Bronze
+from storage.spark import session
+from storage.silver import Silver
+
+settings = Settings.environment('CANONICAL')
+control = Control(settings.control_dsn)
+spark = None
+try:
+    spark = session(settings)
+    bronze = Bronze(settings, Objects(settings, role='BRONZE'), control)
+    head, frames = Silver(settings, bronze, spark).read_head()
+    print('Completed operation:', head['operation_id'])
+    print('Pinned row counts:', {name: frame.count() for name, frame in frames.items()})
+    for name in ('events', 'mentions', 'gkg'):
+        print(name)
+        frames[name].groupBy('status').count().show()
+finally:
+    if spark is not None:
+        spark.stop()
+    control.close()
+PY
+```
+
+Compare accepted/rejected input counts in the operation with an independently parsed reference for the selected archives. `observations` retains accepted source-row provenance; `quarantine` retains rejected rows/reasons. Those tables accumulate across operations in the namespace, so their total counts need not equal this batch's counts. Canonical `events`/`mentions`/`gkg` can contain fewer rows because of deduplication; inspect `canonical_counts`, statuses and duplicate occurrences rather than asserting equality to raw input rows. Empty tables can be correct when the selected source covers another dataset or has no accepted rows. Strict consumers select `status='VALID'`; DISPUTED rows require review.
+
+Success for this run means matching COMPLETE operation/head, readable pinned tables, and counts/provenance consistent with the independent reference. A Spark exit or nonzero row count alone is insufficient. Missing head, changed table UUID or unreadable snapshot: stop and inspect receipts/referenced files; do not fall back to latest-table reads.
+
+## Durable publication
+
+This optional branch publishes **one registered source version** from Bronze; it does not require a Silver batch. Prerequisites:
+
+- The same loaded M04 environment, BRONZE credentials and ingestion SQL role; source already REGISTERED with verified remote archive/source manifest.
+- `M04_REQUIRE_DURABLE=1` in that shell/profile. This flag makes Phase 1's local `publish_archive` refuse publication; it is not a separate storage backend/profile selector.
+- A reachable broker with all three pre-created topics: `gdelt.events`, `gdelt.mentions`, `gdelt.gkg` (or the three equivalent suffixes for an approved alternate prefix). Metadata lookup requires all three, even for one dataset. Follow [Phase 1 Kafka setup](../../ingestion/OPERATIONS.md); publication does not create topics.
+- A reviewed destination epoch, stable for retries and changed after topic recreation/restoration. Do not change it casually to avoid an error.
+
+With `VERSION_ID` set from the inspected source in the walkthrough:
+
+```bash
+export M04_REQUIRE_DURABLE=1
+python -m storage publish "$VERSION_ID" --epoch local_cluster_001 --bootstrap-servers localhost:9092 --topic-prefix gdelt --rate 100
+python -m storage inspect publications
+```
+
+Use the existing broker address/prefix if different. `--rate 100` limits records per second; zero is unbounded. **`publish` sends Kafka records and writes SQL progress/owner state. `inspect publications` only reads SQL; it never sends.** Expect `state=COMPLETE`, cursor equal to accepted parsed records, `bound.counts`, output digest and per-partition exclusive offset barriers. A valid empty file completes with zero cursor/no barriers and `valid_empty=true`. A nonempty all-rejected file can also reach COMPLETE with zero accepted records/no barriers, but has nonzero rejected counts and `valid_empty=false`; do not report it as valid-empty or as successful data-quality acceptance. There is no separate DEGRADED publication state in this implementation. These are producer acknowledgements, not downstream-processing evidence or end-to-end exactly-once.
+
+Inspect cursor, failure flags, offsets/barriers, destination and the last-attempt summary first. Use `python -m storage inspect publications --json` for full `attempts`, `last_receipts` and historical details on partial/failing attempts. Only acknowledged batches advance the contiguous cursor. A definite failure with no uncertain sends can resume using the same identity once its owner is safely stopped; unknown delivery or a crash between acknowledgement and SQL persistence must not be treated as completion. Establish old publisher shutdown, review/release its exact owner token, then choose a reviewed recovery epoch for unresolved sends. A new epoch may duplicate stable record identities. Retain the old attempt as evidence.
+
+Repeated COMPLETE publication checks retained offset bounds before skipping sends. Changed destination metadata, topic recreation or truncated/expired progress requires review and a new epoch; topic IDs are unavailable in some client metadata, so the managed epoch is essential. Never repair by changing cursor/barriers manually. See [publication recovery contract](recovery-and-consistency.md).
+
+Phase 1 local `publish_archive` uses local ledger/checkpoints and does not establish remote registration or SQL-authoritative progress. Historical download alone does not publish. M04 durable work must use the command above, not switch off the durable flag to make a local publisher run.
+
+## Rebuild and fail-closed recovery
+
+These are optional maintenance/recovery actions, not part of an ordinary successful first run. Every command here can change state; inspect before executing and retain the original evidence.
+
+### Rebuild and activate a reviewed candidate
+
+Use `rebuild` for repeatable reconstruction/comparison from an existing frozen batch, or after a reviewed source resolution. Prerequisites: same matching artifact/inputs as ingestion, stopped canonical owner, no unrelated unfinished operation, and a candidate namespace different from `M04_NAMESPACE`. Choose an unused candidate name; do not overwrite accepted tables as a test.
+
+```bash
+python -m storage rebuild m04_walkthrough_001 --candidate-namespace silver_rebuild_001
+python -m storage inspect operations
+python -m storage inspect heads
+```
+
+This **writes separate Iceberg tables and operation/head records**; it does not activate them. Expect a COMPLETE candidate operation and candidate snapshot vector. Compare pinned candidate/reference schemas, counts, source provenance and logical rows against identical inputs before cutover. The live synthetic regression in [tests/test_prototype_silver.py](../../tests/test_prototype_silver.py) performs bidirectional full-row `exceptAll` comparison; its small fixture does not prove all historical rebuilds. To reproduce an accumulated namespace, replay its intended input history into the candidate; one batch alone need not reproduce all previous namespace contents.
+
+After comparison, read `heads` and copy the current `active-silver.operation_id` into the placeholder below. Use literal `NONE` only when that pointer is absent:
+
+```bash
+python -m storage activate-rebuild silver_rebuild_001 --expected-operation CURRENT_ACTIVE_OPERATION_ID_OR_NONE
+python -m storage inspect heads
+```
+
+Activation **conditionally updates the application pointer** under canonical ownership; it checks candidate completion and source readability and rejects unresolved operations. It does **not** perform row-parity comparison or a multi-table Iceberg transaction. It also clears recorded `requires_rebuild` flags, so review all outstanding dirty work before invoking it. Expect `active-silver` to name the candidate with its operation/vector and previous head. A changed expected operation fails: inspect again, do not overwrite it. Set `M04_NAMESPACE` explicitly to the selected namespace for subsequent writes. Readers can resolve `read_head('active-silver')` once and use its pinned vector; activation does not rename tables or change environment variables. Reverting a pointer requires a separate reviewed activation, not table deletion.
+
+### Release a stopped owner, then reconcile
+
+Use `release-owner` only after externally proving the old driver/publisher **and all tasks have stopped** and obtaining approval. Missing local processes, a disconnected SQL session or an expired advisory lock alone is not sufficient. Inspect operations/receipts and owners before and after.
+
+```bash
+M04_CONTROL_DSN="$M04_CANONICAL_DSN" python -m storage inspect owners
+python -m storage inspect operations
+# Only after stopped-task confirmation and explicit approval; copy the exact current token:
+python -m storage release-owner canonical OWNER_TOKEN --previous-owner-stopped
+```
+
+The command changes the matching marker to STOPPED; it does not stop tasks, erase unknown commits, repair receipts, upload manifests or make a batch READY. Wrong/stale tokens fail. For Kafka use the inspected `publication:<id>` key/token and ingestion SQL identity. After release, retry the same batch/namespace only when artifact and commit evidence permit; unresolved Kafka sends follow the epoch procedure above. Never invent a new operation ID to hide uncertainty. There is no safe generic rollback that restores RUNNING after new work starts.
+
+### Resolve a reviewed source-version conflict
+
+Use `resolve-source` only after reviewing which content version should be canonical. Obtain the selected registered version from `inspect sources`, retain both variants and explain the evidence:
+
+```bash
+python -m storage resolve-source SELECTED_VERSION_ID --reason 'Reviewed source evidence and reason for selecting this version'
+python -m storage inspect sources
+python -m storage inspect dirty
+```
+
+This **records the selected version and invalidates dependent canonical work**; expect `requires_isolated_rebuild=true` in CLI output and dirty rebuild evidence. It does not delete observations, rewrite old frozen batches or complete the rebuild. If further canonical writes are blocked, perform/validate an isolated rebuild and reviewed activation. There is no automatic conflict-resolution policy.
+
+## Acceptance checklist
+
+Check against the selected run's evidence, not filenames or command availability. Existing results and limitations live in [validation](validation.md); do not mark unchecked items PASS by reading this runbook.
+
+| Area | Evidence required to check it off | Scope / remaining limitation |
+| --- | --- | --- |
+| Bronze import | Original Phase 1 ZIP/registration; REGISTERED SQL source; verified archive and source-manifest SHA-256/length; matching retry reuses bytes; conflict fails | Offline tests plus opt-in real SQL/S3 handoff exist; append-only application convention, not backend immutability |
+| Frozen batch | READY record with expected versions, artifact and verified batch manifest; interrupted freeze retry preserves identity/bytes | Selection-only coverage; does not prove all slots/feeds acquired |
+| Bronze → Silver | Matching COMPLETE operation and five step receipts; namespace head points to its snapshot vector; canonical owner STOPPED | Small actual ingestion/retry/rebuild fixture recorded; not all fault/restore/distributed acceptance |
+| Silver correctness/readability | Pinned reads succeed; compare schemas, counts, provenance, statuses and deduplication to an independent input reference | Spark execution/nonzero counts alone are insufficient; fixture parity is bounded evidence |
+| Durable Kafka | Real broker run: COMPLETE source publication, accepted cursor/counts, destination/epoch, receipts/barriers; valid-empty and retention behavior checked | Offline regression coverage exists; current broker/recovery evidence must be supplied separately; no consumer-processing proof |
+| Rebuild | Candidate COMPLETE with same input/code and logical parity evidence; reviewed activation, if needed, points at it | Activation does not calculate parity; synthetic regression is not a full historical rebuild |
+| Recovery/restore | Required injected failure reconciled without false completion; stopped-owner evidence; restored objects/catalog/control references and hashes compared | Full restore, distributed faults and maintenance qualification remain incomplete; never use existing data as a destructive fixture |
+
+Historical C06 stays FAIL / INCOMPLETE. Prototype success does not certify cloud durability, production security, full Phase 2 completion or continuous M06 functionality. M05 has its own [runbook and evidence](m05-operations.md).
+
+## Configuration and credential reference
+
+| Setting / identity | Actual consumer and boundary |
+| --- | --- |
+| `M04_S3_ENDPOINT`, `M04_S3_REGION`, `M04_BRONZE_BUCKET` | Python S3 endpoint/region and Bronze references; native FileIO receives the configured endpoint/region. Python and FileIO use path-style access in this baseline |
+| `M04_WAREHOUSE`, `M04_NAMESPACE` | `s3://` curated warehouse and lowercase SQL namespace; namespace controls tables/head, not storage authorization |
+| `M04_CONTROL_DSN` | Generic SQL identity for inspect/init-control; initialize only with explicit schema-owner override |
+| `M04_INGESTION_DSN` | Overrides generic DSN for promote/freeze/publish and publication owner release |
+| `M04_CANONICAL_DSN` | Overrides generic DSN for ingest/rebuild/activate-rebuild/resolve-source and canonical owner release |
+| `M04_CONTROL_ADMIN_DSN` | Explicit setup only; never selected automatically by a runtime workflow |
+| `M04_CATALOG_URI`, `M04_CATALOG_USER`, `M04_CATALOG_PASSWORD` | Separate Iceberg JDBC catalog database/credential; application control code does not edit Iceberg internals |
+| `M04_BRONZE_ACCESS_KEY`, `M04_BRONZE_SECRET_KEY` | Explicit normal CLI Bronze client, including manifest operations; never ADMIN fallback |
+| `M04_OWNER_ACCESS_KEY`, `M04_OWNER_SECRET_KEY` | Spark archive readers and native Iceberg FileIO; propagated to managed executors |
+| `M04_<ROLE>_SESSION_TOKEN` | Optional token for the selected role; explicit role clients do not fall back to ambient AWS identity |
+| `M04_ADMIN_*`, `M04_WORKER_*`, `M04_READER_*` | Separate setup/restricted identities, not normal canonical-write credentials |
+| `M04_SCRATCH`, `M04_SPARK_MASTER`, `M04_COMMIT_JAR`, `JAVA_HOME`, `PYSPARK_PYTHON` | Scratch, Spark execution, bridge and interpreter/JVM settings; see runtime/bridge preparation |
+| `M04_REQUIRE_DURABLE` | Phase 1 local-publication guard; it does not provision storage or select S3 permissions |
+
+The current baseline does not expose a generic cloud profile, configurable path-style switch or automatic workload-identity integration. `AWS_ACCESS_KEY`/`AWS_SECRET_KEY` are not the standard SDK variable names. Only low-level diagnostics/setup examples without explicit `role=` use the ambient SDK chain (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optional session token). Normal CLI/Spark operations use the M04 role settings above. See [config.py](../config.py), [objects.py](../objects.py), [spark.py](../spark.py) and [env.example](../env.example). Never use ADMIN as an ingestion workaround.
+
+## Silver table reference
+
+Silver is Parquet-backed Iceberg with `observations`, `quarantine`, `events`, `mentions`, `gkg`, partitioned by observation day. Observations preserve accepted source-row variants; quarantine retains base64 raw rejects and reasons. Canonical facts expose typed event/document fields plus `VALID`/`DISPUTED`, with original source fields retained. Action-country codes keep the upstream code system; no ISO crosswalk is fabricated. Global source-observation resolution crosses dates/feeds; full scans prioritize a correctness reference over performance.
+
+Bounded ingestion and future normalized Kafka inputs share `storage.normalize.normalize` and the canonical schema. No Kafka consumer/streaming checkpoint exists here. Schema changes use reviewed supported Iceberg ALTER operations; meaning/policy changes require new code/batch and a reviewed rebuild. Do not expire snapshots referenced by heads, receipts or unresolved work.
+
+## Setup and advanced reference
+
+The remaining sections are prerequisites, administrator procedures, diagnostics and test evidence. They are not commands to execute sequentially after each ingestion. Infrastructure commands are shown for the user to run manually; the coding agent must not execute Docker, Compose, Kubernetes or sudo.
+
+| Procedure | Effect, prerequisite and success / failure boundary |
+| --- | --- |
+| Runtime/version/help and `pip check` | Inspect local installation; failures require matching prepared artifacts, not a batch rewrite |
+| Dependency install, example copy, `prepare` | Setup writes local environment/dependencies/identity JSON; use only missing destinations with reviewed credentials; prepare refuses overwrite |
+| Compose/image/mount/log/disk inspections | User-only infrastructure reads; image/argument/hash match is evidence of configuration, not effective authorization |
+| Compose start/recreate | User-only service mutation; quiesce writers, preserve volumes/credentials and verify retained state afterward; never use volume deletion as recovery |
+| PostgreSQL bootstrap/password/init/grants | Administrator-only setup mutations, in the order below; verify runtime access afterward; existing state is not a fresh bootstrap target |
+| Bucket creation / historical policy removal | Administrator-only, narrowly reviewed setup mutations; inspect existing state first, preserve backup, stop on unexpected policy; never an implicit upload fallback |
+| Default S3 diagnostic / `--probe` / `--create-test` | Local inspection / live reads / disposable test-bucket creation respectively; no diagnosis-only PUT to Bronze |
+| Bridge build | Local compilation/artifact writes, no download; exact JAR/checksum/JDK prerequisites; inspect build evidence or stop on mismatch |
+| Offline tests / opt-in tests / acceptance harness | Offline fixtures by default; explicit flags/cases may write remote objects, SQL, Kafka or Iceberg. Review each boundary before opting in; skipped tests are not PASS |
+| Restart/restore | Separate operator exercise with quiescence/backups and disposable restore targets; never claim object-data recovery from a metadata-only restore |
+
+## Prototype Bronze append-only
+
+The owner approved [ADR-002](../../docs/architecture/adr/ADR-002-prototype-bronze-append-only.md) on 2026-11-21. Keep existing SeaweedFS, databases, buckets and identities. Bronze preserves original ZIPs and frozen manifest identities through an **application append-only convention**. It does not enforce WORM, retention, versioning or protection against direct credential-holder deletion/overwrite. Older dated instructions below requiring strict C06/server-policy qualification are historical and superseded for this prototype; historical test failures remain unchanged.
+
+Normal source/batch writers retain existing PostgreSQL locks. `Objects.create` GET-verifies an existing key: matching bytes return without PUT, conflicts fail, and authorization/timeouts are not absence. An absent key uses supported `If-None-Match: *` and full GET/SHA-256/length verification. This header does not make credentials immutable. No ADMIN upload fallback occurs. New content has a new content-addressed key; retries reuse keys. Preserve old batch/artifact bindings.
+
+### Remove historical containment once
+
+The previous deny-only `storage/bronze-policy.json` blocks all Bronze uploads. Keep it as historical reference; **do not install it for the prototype**. Under the approved decision, remove only an exact match using the existing ADMIN. Stop if another policy is present. This changes policy, not identities or objects; no replacement retention/anti-deletion policy is installed.
+
+```bash
+python - <<'PY'
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from botocore.exceptions import ClientError
+from storage.config import Settings
+from storage.objects import Objects
+settings = Settings.environment()
+client = Objects(settings, role='ADMIN').client
+try:
+    current = client.get_bucket_policy(Bucket=settings.bronze_bucket)['Policy']
+except ClientError as error:
+    if error.response['Error']['Code'] != 'NoSuchBucketPolicy':
+        raise
+    print('No bucket policy: no change required')
+else:
+    if json.loads(current) != json.loads(Path('storage/bronze-policy.json').read_text()):
+        raise SystemExit('Unexpected policy: stop for review')
+    directory = Path('.local-data/m04b-prototype')
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    backup = directory / ('historical-policy-' + stamp + '.json')
+    with backup.open('x') as output:
+        output.write(current)
+    client.delete_bucket_policy(Bucket=settings.bronze_bucket)
+    print('Historical containment removed; backup:', backup)
+PY
+```
+
+Existing identity grants remain in effect. Direct clients can mutate Bronze outside the convention. Reinstalling the backup would suspend uploads again, not roll back any objects/registrations.
+
+### Practical acceptance
+
+```bash
+# Offline: no services, credentials or Spark.
+python -B -m unittest discover -s tests -p test_bronze_append_only.py -v
+# Explicit live fixture: existing SQL/S3, new synthetic source/batch only.
+M04_TEST_BRONZE_HANDOFF=1 python -B -m unittest discover -s tests -p test_bronze_append_only.py -v
+```
+
+The live fixture uses BRONZE for three new PUTs (archive/source manifest/batch manifest). Matching retries and conflicts perform no additional PUT. OWNER reads/normalizes one row through the downstream archive reader. Evidence is retained at `.local-data/m04b-prototype/handoff-*.json`; synthetic objects/records are retained. No existing data or owner marker is a fault fixture. This does not start Spark or qualify Iceberg/catalog execution. Historical C06 refuses destructive denial probes and is not relabelled PASS.
 
 ## Runtime and preparation
 
@@ -15,12 +355,12 @@
 | Scala | 2.13.17, binary suffix `2.13` | Bundled with Spark; do not install Scala separately or load `_2.12` artifacts |
 | Iceberg | 1.12.0 | `iceberg-spark-runtime-4.1_2.13` and `iceberg-aws-bundle` must share this version |
 | Py4J | 0.10.9.9 | Within Spark 4.1.3's declared `>=0.10.9.7,<0.10.9.10` range |
-| JDK | 17.0.20.1+1 | Existing local JDK; vendor packaging suffix allowed, other runtime versions fail the profile check |
+| JDK | 17.0.21.0.3+1-1-26.04.1-Ubuntu | Existing installed build, verified by native regression; other builds still fail the exact JVM guard |
 | PostgreSQL / JDBC | 16.10 / 42.7.8 | Server protocol and Java driver, independent of Python ABI; actual catalog acceptance still required |
 | Psycopg binary | 3.2.13 | Python 3.14 support was added in 3.2.10; retain the existing pin and validate its installed wheel |
 | S3 client | boto3/botocore 1.40.61 | Existing pins retained; dependency installation/imports and actual S3 authorization are distinct tests |
 | Kafka client / broker | confluent-kafka 2.16.1 / Apache Kafka 3.9.1 | Phase 1 pins retained; no Spark Kafka connector is added in M04 (M06 is future work) |
-| SeaweedFS | 4.53 | Candidate ordinary S3 endpoint; no Python ABI dependency or adoption claim |
+| SeaweedFS | 4.53 | Selected local S3-compatible backend; no Python ABI dependency |
 
 Sources: [Spark 4.1 Python 3.14 support](https://spark.apache.org/releases/spark-release-4.1.0.html), [Spark runtime requirements](https://spark.apache.org/docs/4.1.0/index.html), [Spark 4.1.3 Scala pin](https://github.com/apache/spark/blob/v4.1.3/pom.xml), [PySpark packaging constraints](https://github.com/apache/spark/blob/v4.1.3/python/packaging/classic/setup.py), [Iceberg engine compatibility](https://iceberg.apache.org/multi-engine-support/), and [Psycopg release notes](https://www.psycopg.org/psycopg3/docs/news.html).
 
@@ -56,7 +396,7 @@ This does not change system configuration. `check_java_home` rejects an incompat
 ```bash
 # User-only future preparation, not executed by this audit:
 python -m pip install -r storage/requirements.txt
-cp storage/env.example .local-data/m04.env
+cp -n storage/env.example .local-data/m04.env
 chmod 600 .local-data/m04.env
 ```
 
@@ -105,40 +445,16 @@ Catalog and control are separate databases and credentials. Iceberg creates/mana
 
 ### Canonical owner RLS correction (2026-11-16)
 
-The earlier CLI always used `Settings.environment().control_dsn`, sourced only from `M04_CONTROL_DSN`. The supplied local profile selects `m04_ingestion` there. Live read-only sessions confirmed `current_user=session_user=m04_ingestion` for that connection and `m04_canonical` for `M04_CANONICAL_DSN`. The ingestion role has INSERT/UPDATE table privileges but its owner policy checks `id LIKE 'publication:%'`; Silver requests `id='canonical'`. PostgreSQL therefore correctly rejected the proposed row. The canonical role's `FOR ALL` policy already permits `canonical` with both `USING` and `WITH CHECK`, covering reads, INSERT and the conflict-UPDATE side of UPSERT. No `current_user`/`session_user` expression was faulty; the wrong role was selected. [PostgreSQL policy semantics](https://www.postgresql.org/docs/16/sql-createpolicy.html).
+Historical failures used the ingestion SQL role for canonical ownership. The current CLI selects `M04_CANONICAL_DSN` for canonical workflows; it does not select the schema administrator automatically. `owner-access.sql` reconciles the named owner RLS policies and grants inside `init-control`'s transaction. It does not release owners or clear their payloads. See the [preserved investigation and results](validation.md#canonical-owner-authorization-correction-2026-11-16); historical owner observations are not current-state evidence.
 
-The fix is workflow credential routing, not broader grants or disabled RLS. `m04_control` remains schema/initialization owner, `m04_catalog` remains Iceberg catalog owner, `m04_ingestion` owns acquisition/publication state, `m04_canonical` owns canonical operation state, and `m04_worker`/`m04_readonly` retain read-only control access. Normal workflows do not use schema-owner credentials.
+For an existing installation, reapply `init-control` only as a reviewed schema-owner operation, not as routine ingestion recovery. It executes `control.sql` and `owner-access.sql`; general grants remain a separate administrator action. Do not rerun `bootstrap.sql` against existing roles/databases. An older frozen batch still requires its matching artifact; the credential fix does not change that binding.
 
-For fresh installations, `init-control` creates tables and installs `owner-access.sql` before general grants. For existing installations the same explicit command reconciles only the known owner policies/grants, inside a transaction:
+The opt-in authorization regression is described in the [test reference](#validation-commands-and-limitations). It uses rollback-only writes and skips a populated canonical owner fixture rather than changing it.
 
-```bash
-M04_CONTROL_DSN="$M04_CONTROL_ADMIN_DSN" python -m storage init-control
-```
-
-This is initialization/upgrade only. It does not grant RLS bypass, change role membership, clear owner rows or release a running owner. The coding agent already applied this reconciliation twice to the existing database during the 2026-11-16 investigation. No manual diagnostic SQL or policy recreation is needed for that inspected database.
-
-Owner/operation inspection before and after regression tests found no owner markers and no operations for `history_001`. The failed INSERT had not created a RUNNING marker or begun canonical table initialization, so no owner release/deletion is indicated. Concurrent or subsequent executions must still obey normal stopped-owner recovery rules.
-
-**Frozen artifact caveat:** `history_001` is READY but its immutable artifact digest predates this code fix. It must not be patched to match the new code. For this inspected batch, freeze a new batch from its same registered source, then ingest with OWNER S3 credentials:
-
-```bash
-# Existing project environment and local M04_* settings must be loaded.
-export AWS_ACCESS_KEY_ID="$M04_BRONZE_ACCESS_KEY"
-export AWS_SECRET_ACCESS_KEY="$M04_BRONZE_SECRET_KEY"
-unset AWS_SESSION_TOKEN AWS_SECURITY_TOKEN
-python -m storage freeze history_001_rls_fix --versions fe57b6ed866aca9614ce4b550affeb72fc3f12b05aa8d41523eb470881f7ed6e
-export AWS_ACCESS_KEY_ID="$M04_OWNER_ACCESS_KEY"
-export AWS_SECRET_ACCESS_KEY="$M04_OWNER_SECRET_KEY"
-python -m storage ingest history_001_rls_fix
-```
-
-Use a new batch identity if that suggested ID has already been frozen against different code. This preserves the original batch/manifests. The original batch can only be run with its matching preserved artifact and correct canonical credentials. The agent verified the actual canonical owner INSERT/UPSERT/STOP path with rolled-back live PostgreSQL tests, but did not run a Spark ingestion or create the replacement batch; stale artifact evidence prevented an unchanged `history_001` retry.
-
-Authorization regression command (opt-in, existing PostgreSQL): `M04_TEST_POSTGRES_RLS=1 python -m unittest discover -s tests -p test_storage_control_authorization.py -v`. It requires the configured canonical/ingestion/worker/schema-owner DSNs plus `M04_TEST_POSTGRES_ADMIN_DSN` for test-only `SET LOCAL ROLE` checks of readonly/catalog roles. The latter is never an application credential. Tests use rollback-only writes, skip a populated canonical owner fixture instead of changing it, and transactionally roll back their isolated fresh-policy schema. See [validation](validation.md#canonical-owner-authorization-correction-2026-11-16) for results and limitations.
 
 ## Buckets and immutable credential gate
 
-`M04_ADMIN_*` defines the generated server identity; it does **not** select boto3 credentials. `Objects` uses [boto3's standard credential provider chain](https://docs.aws.amazon.com/boto3/latest/guide/credentials.html). `Settings.environment()` supplies endpoint/region only. A shell left on BRONZE/WORKER credentials or another AWS profile may therefore receive `AccessDenied` before any bucket policy is applied.
+`M04_ADMIN_*` defines the generated server identity. Normal CLI clients explicitly select their M04 role credentials (see [configuration](#configuration-and-credential-reference)). Low-level `Objects(settings)` without `role=`, including the setup/diagnostic examples here, uses the standard SDK credential chain. Only for those examples, select standard AWS credentials in a setup subshell; an ambient BRONZE/WORKER pair can otherwise cause setup `AccessDenied`.
 
 Load the existing local environment file without printing it, then run the diagnostics below before retrying bucket setup. Use a fresh Python process after selecting credentials (existing boto3 clients/sessions can retain earlier credentials). Never run `env`, `set`, `cat` on secret files, or SDK debug logging for shared diagnostics.
 
@@ -161,7 +477,7 @@ python -m storage.diagnose_s3
 
 The default diagnostic is local-only; `--probe` lists buckets and HEADs one visible bucket. `--create-test` additionally attempts only `gdelt-test`, once per invocation, and refuses unless the actual client signer matches the file's static ADMIN credentials with no session token. Existing `gdelt-test` is checked rather than recreated. It never creates/deletes Bronze or applies policies. A match proves client selection, not server loading or authorization. Expected results are `resolved_credentials_match_admin=true`, `list_buckets.ok=true`, and `create_bucket.ok=true` (or an explicit existing-bucket skip). The endpoint must be `http://127.0.0.1:8333`; signature should be `s3v4` and addressing style `path`.
 
-Once this succeeds, create `gdelt-bronze`, `gdelt-curated`, and `gdelt-staging` and apply the candidate policy using ADMIN in a separate setup-only subshell. Do not blindly retry an all-bucket loop after partial success: inspect existing buckets first. The bootstrap example below creates the remaining three buckets and assumes they do not already exist; omit any already created. `gdelt-test` was handled by the successful disposable probe:
+For a fresh installation only, create `gdelt-bronze`, `gdelt-curated`, and `gdelt-staging` using ADMIN in a separate setup-only subshell. Do not apply the historical containment policy. Inspect existing buckets first: the example below assumes these three do not already exist; omit existing buckets. `gdelt-test` was handled by the disposable probe. Existing installations use the prototype procedure above without creating resources:
 
 ```bash
 (
@@ -175,80 +491,21 @@ import json
 client = Objects(Settings.environment()).client
 for bucket in ('gdelt-bronze', 'gdelt-curated', 'gdelt-staging'):
     client.create_bucket(Bucket=bucket)
-client.put_bucket_policy(Bucket='gdelt-bronze', Policy=json.dumps(json.load(open('storage/bronze-policy.json'))))
 PY
 )
 ```
 
-[bronze-policy.json](../bronze-policy.json) is now a **fail-closed containment policy**, not a working create-only policy. It denies BRONZE `PutObject` and object deletion; **new Bronze uploads are suspended**, including conditional creation. Do not promote data or use ADMIN as an upload workaround. See the investigation below. Do not delete or corrupt registered Bronze in permission probes.
+[bronze-policy.json](../bronze-policy.json) is retained as the historical fail-closed policy. If still installed it blocks all BRONZE PUTs; follow the approved prototype removal procedure above. Normal application uploads use BRONZE, never an ADMIN fallback. Do not delete/corrupt existing objects as permission probes.
 
 ### Bronze immutability containment (2026-11-16)
 
-**Full create-only acceptance remains BLOCKED; C06 remains FAIL/incomplete.** Two defects were established against the running endpoint:
-
-1. Both original deny statements selected `Principal.AWS="bronze"`. A temporary `DeleteObject` deny restricted to one new fixture key matched only `arn:aws:iam::000000000000:user/bronze`. The bare name and the tested `admin`/`bronze` account ARN variants did not match. The installed bucket policy was present and identical to the original repository JSON, and all five credential pairs matched the static identity file. The unmatched deny fell through to BRONZE's legacy bucket `Write` action, which authorizes deletion as well as writing.
-2. With the proven principal, a fixture-prefix-only `StringNotEquals` deny on `s3:if-none-match` rejected PUT both with and without `If-None-Match: *`. SeaweedFS 4.53's [condition extraction](https://github.com/seaweedfs/seaweedfs/blob/4.53/weed/s3api/policy_engine/engine.go) exposes selected context and `x-amz-*` headers, but not `If-None-Match`. An absent value satisfies `StringNotEquals`. The [authorization path](https://github.com/seaweedfs/seaweedfs/blob/4.53/weed/s3api/auth_credentials.go) and [principal/condition evaluation](https://github.com/seaweedfs/seaweedfs/blob/4.53/weed/s3api/policy_engine/engine.go) explain the two independent failures. Accepting a policy document does not establish enforcement.
-
-The narrow safe containment corrects the principal and replaces the ineffective conditional rule with an explicit unconditional PUT deny. It adds no allows and leaves OWNER/WORKER/READER/ADMIN unchanged. Ordinary reads remain available. This policy was installed via ADMIN `PutBucketPolicy` and read back successfully; requests from fresh role clients confirmed enforcement without restart. The original policy is retained at `.local-data/m04-bronze-policy-before.json`. **Do not restore it**: it permits the demonstrated overwrite/delete bypass.
-
-No regeneration/reload/restart of `.local-data/m04-s3.json` is required. Its bytes, credentials and permissions were preserved. No Docker commands were run. For another environment, the existing ADMIN policy-installation procedure above applies the tracked containment policy; it is a setup/security action, not normal ingestion.
-
-The required conditional-create workflow cannot be restored using this unsupported condition key alone on the tested 4.53 service. The smallest proposed alternative is a reviewed server fix/version that exposes the signed `If-None-Match` value to policy evaluation and enforces atomic create-if-absent at the object write boundary. It must pass conditional creation, unconditional denial, repeated/concurrent conditional writes, copy/multipart bypass and delete tests before adoption. Alternatively evaluate an S3-compatible backend with demonstrated equivalent enforcement. Neither alternative is adopted or deployed here. Application-side HEAD checks, content-addressed names, PostgreSQL registration and client-supplied metadata do not prevent a credential holder from overwriting objects; they are not substitutes.
-
-Repeat the existing-endpoint role tests after loading the private profile:
-
-```bash
-M04_TEST_S3_AUTH=1 python -m unittest discover -s tests -p test_storage_iceberg_authorization.py -v
-```
-
-Expect the positive BRONZE conditional-create subtest to report `AccessDenied` under containment. The remaining subtests must deny overwrite/delete, including on an ADMIN-seeded, unique unregistered fixture, and verify its bytes remain unchanged. ADMIN only seeds/cleans that disposable fixture and installs policy; BRONZE performs every Bronze authorization probe. The test verifies credential-to-static-identity/signing-key matches without printing keys. OWNER curated metadata/multipart and other roles' restrictions remain covered. See [evidence](validation.md#bronze-policy-enforcement-investigation-2026-11-16). Preserve `history_002` and its owner marker; do not create a replacement batch or retry ingestion during this blocker.
-
-For promotion/publication use:
-
-```bash
-export AWS_ACCESS_KEY_ID="$M04_BRONZE_ACCESS_KEY"
-export AWS_SECRET_ACCESS_KEY="$M04_BRONZE_SECRET_KEY"
-```
-
-For canonical ingestion, select OWNER S3 keys. The CLI automatically selects `M04_CANONICAL_DSN` for `ingest`, `rebuild`, `activate-rebuild` and `resolve-source`; it selects `M04_INGESTION_DSN` for `promote`, `freeze` and `publish`. `release-owner` selects canonical credentials for the `canonical` key and ingestion credentials for publication keys. A nonempty workflow-specific DSN takes precedence over `M04_CONTROL_DSN`; when absent, the generic DSN remains the legacy fallback. There is no runtime fallback to `M04_CONTROL_ADMIN_DSN`. `inspect` and `init-control` retain the explicitly selected generic DSN; for canonical owner inspection use `M04_CONTROL_DSN="$M04_CANONICAL_DSN" python -m storage inspect owners`. Independent worker jobs use WORKER keys plus restricted SQL roles, never owner/catalog credentials. The owner driver's catalog commit credentials and its managed executors' object-write credentials have different purposes; owner executors are trusted members of that write job. No claim is made that Spark's configuration is an enterprise secret-isolation boundary within one trusted job.
+Historical evidence, not a current installation procedure: the original policy selected an unmatched principal; the proven principal was `arn:aws:iam::000000000000:user/bronze`. SeaweedFS 4.53 did not expose `If-None-Match` to the tested policy condition. The subsequent deny-only containment blocked all BRONZE PUTs. Strict C06 remains **FAIL / INCOMPLETE**, not a prototype acceptance gate. Keep [the investigation](validation.md#bronze-policy-enforcement-investigation-2026-11-16) and [policy file](../bronze-policy.json) as historical evidence; do not install that policy for current prototype operation. See [the narrowly scoped approved removal procedure](#remove-historical-containment-once) if it remains installed. Do not use real Bronze data for denial probes.
 
 ### Canonical Iceberg S3 credentials (2026-11-16)
 
-The canonical Spark session now requires `M04_OWNER_ACCESS_KEY` and `M04_OWNER_SECRET_KEY` and passes them explicitly to Iceberg's `s3.access-key-id` and `s3.secret-access-key` catalog properties. Missing keys fail before Spark starts. These are [Iceberg S3FileIO properties](https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/aws/src/main/java/org/apache/iceberg/aws/s3/S3FileIOProperties.java), not Hadoop S3A settings. Spark redaction patterns cover the hyphenated property names. Do not print session configuration or use ADMIN keys for this job.
+Current FileIO requires `M04_OWNER_ACCESS_KEY`/`M04_OWNER_SECRET_KEY` and passes them to Iceberg `s3.access-key-id`/`s3.secret-access-key`; the optional OWNER session token follows the same identity. Managed Python archive executors also receive OWNER. Missing OWNER keys fail before Spark starts. Never print Spark configuration or use ADMIN for canonical ingestion. Redaction helps diagnostics; it is not a secret-isolation boundary inside one trusted Spark job.
 
-Previously, FileIO used the Java default credential chain, independently of the selected PostgreSQL role. A controlled reproduction with ambient BRONZE credentials failed at `PutObject` under `gdelt-curated/warehouse/<test-table>/metadata/`. With explicit OWNER credentials, the same cached runtime can initialize Silver tables and write/read a fixture despite ambient BRONZE credentials. The original terminated user's JVM credentials cannot be reconstructed from the supplied traceback alone.
-
-The Python `Objects` client still uses boto3's credential chain. Select OWNER in `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` for a canonical job's Bronze reads; ordinary promotion/publication uses its existing BRONZE selection. Both clients share the configured endpoint and region, but their credential selection is intentionally explicit here. Default FileIO settings are JDBC catalog `lake`, `S3FileIO`, `s3://gdelt-curated/warehouse`, endpoint `http://127.0.0.1:8333`, `us-east-1`, path-style access. Owner-managed executors belong to this trusted write job; independent WORKER identities remain unable to write curated objects or commit canonical catalog changes.
-
-No identity JSON, bucket policy or SeaweedFS startup option was changed for this fix; no service reload is required. Live tests verified OWNER metadata and multipart access and denied curated writes for BRONZE/WORKER/READER. **C06 remains FAIL/incomplete:** the installed Bronze policy did not deny BRONZE unconditional overwrite or delete of an unregistered disposable fixture. Existing registered source objects were not touched. This separate enforcement defect must be resolved before treating Bronze as protected or resuming normal canonical ingestion; do not remove the failing tests or broaden permissions.
-
-Reproduce the scoped tests with the already prepared environment and services (no service commands or downloads):
-
-```bash
-source .venv/bin/activate
-set -a
-. .local-data/m04.env
-set +a
-export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
-export SPARK_LOCAL_IP=127.0.0.1
-export M04_COMMIT_JAR="$PWD/.local-data/m04-build/spark-4.1.3-scala-2.13-iceberg-1.12.0-jdbc-42.7.8/m04-commit.jar"
-# Existing local Ivy cache; change only if your previously prepared cache differs.
-export M04_TEST_CACHED_JARS="$HOME/.ivy2.5.2/jars"
-M04_TEST_S3_AUTH=1 M04_TEST_ICEBERG_AUTH=1 \
-  python -m unittest discover -s tests -p test_storage_iceberg_authorization.py -v
-```
-
-These tests create unique disposable objects; ADMIN only cleans up their unregistered Bronze fixture. Iceberg tables remain in unique `m04_auth_*` namespaces as evidence. No canonical batch/head is changed. Missing cached JARs fail instead of downloading. Expect the Bronze immutability test to fail until its separate enforcement issue is corrected.
-
-`history_002` remains READY, with no operation recorded, but its frozen artifact digest predates this fix. Its RUNNING canonical owner marker was preserved; no tables or metadata from that failed attempt were found in the initial catalog/warehouse inspection. No surviving local Spark JVM was observed. Follow the existing confirmed-stop/token release procedure before another canonical run; a missing advisory lock alone does not authorize takeover. Preserve the original batch manifest. After recovery and security validation, freeze a new, unused batch ID from the same source versions rather than changing `history_002`:
-
-```bash
-python -m storage freeze history_002_s3_fix --versions fe57b6ed866aca9614ce4b550affeb72fc3f12b05aa8d41523eb470881f7ed6e
-# Only after the owner is safely released and Bronze protection is validated:
-python -m storage ingest history_002_s3_fix
-```
-
-Neither command above was executed during this fix. Use another new ID if that example has already been frozen.
+Previously FileIO used the independent Java default credential chain; ambient BRONZE credentials could fail at curated metadata PUT. The corrected routing and historical scoped tests are recorded in [validation](validation.md). Normal CLI Bronze operations now explicitly select BRONZE, so old examples exporting AWS credentials around `freeze`/`ingest` are unnecessary. A historical RUNNING marker or batch name is not permission to release/reuse it; follow [recovery](#rebuild-and-fail-closed-recovery).
 
 ### Diagnosing CreateBucket AccessDenied
 
@@ -276,11 +533,11 @@ Check the expected image/argument, resolved host file, target path, `RW=false`, 
 | ADMIN environment differs from file | Stale generated file or changed environment; choose the intended credential set before regeneration |
 | `InvalidAccessKeyId`, `SignatureDoesNotMatch`, invalid/expired token or clock-skew code | Authentication/signing issue; inspect loaded key set, secret match, session-token presence, clock and endpoint/proxy |
 | `AccessDenied` alone | Ambiguous: authorization, unknown credentials or server-side policy/configuration; it does not prove the request authenticated as ADMIN |
-| Verified ADMIN pair and endpoint, but denied after correct mount/startup evidence | Inspect effective server identity/policy state and actual image version; preserve C06 blocker, do not broaden permissions |
+| Verified ADMIN pair and endpoint, but denied after correct mount/startup evidence | Inspect effective server identity/policy state and actual image version; preserve the recorded failure; do not broaden permissions as a diagnostic |
 | Endpoint/port or mounted bytes differ | Wrong endpoint/container or mount; fix that runtime configuration before changing identities |
 | `NotImplemented` or startup flag/config parsing errors | Candidate compatibility issue; retain evidence and review the specific unsupported operation |
 
-`bronze-policy.json` cannot explain the reported first `CreateBucket` failure because policy application was never reached. Keep it and the role separation unchanged. Successful ADMIN bucket creation is not C06: Bronze overwrite/delete denials, worker denials, scoped positive access and owner-managed executor evidence still need validation.
+`bronze-policy.json` cannot explain the reported first `CreateBucket` failure because policy application was never reached. Keep the historical file and role separation; do not install containment for the prototype. Successful ADMIN bucket creation is not C06: Bronze overwrite/delete denials, worker denials, scoped positive access and owner-managed executor evidence still need validation.
 
 If a credential change is intentional and a mismatch is demonstrated, `prepare` will not update the generated file automatically. After stopping application writers, use this **manual** backup/regeneration procedure; never do it merely to try random credentials:
 
@@ -379,70 +636,32 @@ Without arguments the builder searches its versioned build directory and install
 
 Only the Iceberg runtime is needed to compile the bridge against installed Spark. The AWS bundle and PostgreSQL JDBC driver are execution dependencies, not bridge compilation dependencies. Build output and local source-JAR/bridge SHA-256 evidence go into `.local-data/m04-build/<profile>/artifacts.json`. The Java helper only wraps actual SQL execution with Iceberg's metadata API. Rebuild it when runtime pins change.
 
-Spark's `spark.jars.packages` still resolves all three execution coordinates, potentially using Maven when its cache is empty; running a Spark workflow is not an offline dependency preparation step. Prepopulate approved caches manually for offline runs and record the resolved classpath/checksums. This audit does not invoke the resolver, compile the bridge or start Spark. No passing C07/C08 claim follows from source review.
+Execution may resolve Maven packages if the existing cache is incomplete; see [runtime preparation](#runtime-and-preparation). Bridge compilation alone does not verify Iceberg/catalog operations.
 
-Initially use `local[1]`, two shuffle partitions and configured disk-backed scratch. Ensure the scratch filesystem is not tmpfs. Do not use swap as the memory budget. Archive parsing is an executor `mapPartitions` function with one bounded compressed archive spool at a time; it does not collect all source rows on the driver. Configure the same interpreter and package distribution (`--py-files`/installed package) on future executors. No local absolute data path is stored as the authoritative remote source reference.
 
-## Promote, select and process
+## Prototype Silver continuation
 
-Phase 1 remains the landing/downloader. M04 imports its completed registrations and reproduces acquisition states with `acquisition_origin=verified Phase 1 landing import`; M04 does not replace its downloader. `DOWNLOADING` in that import records the existing local acquisition evidence, not a new HTTP transfer. Source transition history/errors remain in SQL.
-
-```bash
-python -m storage promote --root .local-data
-python -m storage inspect sources
-python -m storage freeze history_001 --versions VERSION_ID_1 VERSION_ID_2
-python -m storage inspect batches
-python -m storage ingest history_001
-python -m storage inspect operations
-python -m storage inspect heads
-```
-
-Replace example IDs with inspected identities. Freeze pins exact selected versions, parser/policy versions and source-code digest. The explicit-source selection does not imply that all quarter-hour slots/feeds are complete; baseline/window coverage is not inferred from it. Use Phase 1 discovery reports to audit missing slots. Reusing a batch with changed sources/code fails. The same frozen batch/namespace reuses its operation; new input needs another batch. Raw bytes and manifest timestamps are never rewritten during retries. Refactoring changes the pinned source artifact digest: use the old revision for existing frozen batches or freeze a new batch; never rewrite an old manifest to bypass the check. The shared root dependency file is included in the artifact digest.
-
-Silver tables are `observations`, `quarantine`, `events`, `mentions`, `gkg`. Observations provide source-row provenance and retained variants; fact rows have `VALID`/`DISPUTED` status. Strict consumers must filter `status='VALID'`. Quarantine retains base64 raw rejects and reasons. Common columns expose typed event/document/observation fields; original source fields retain unprojected data. Action-country codes retain the upstream code system; an ISO crosswalk is not fabricated. The global source-observation relation drives canonical resolution across all dates/feeds. Full relation scans prioritize a correctness reference over performance.
-
-Bounded ingestion and future normalized Kafka inputs share `storage.normalize.normalize` and the canonical schema. M04 implements no Kafka consumer or streaming checkpoint. Schema evolution uses explicit Iceberg ALTER statements under the owner; changes to policy/meaning require new batch/code and a reviewed rebuild.
-
-## Durable publication
-
-Pre-create the three dataset topics using existing Phase 1 instructions. Select the Bronze role and use the M04 entry point:
+M04b practical acceptance now leads directly to the existing M04c path. The native MERGE/snapshot regression and an actual SQL/S3/Spark ingestion/retry/rebuild fixture passed; see [current evidence](validation.md#prototype-m04c-native-smoke-and-rebuild--2026-11-21). The installed JDK was not upgraded: its tested build is now the exact pin. Use the existing bridge:
 
 ```bash
-python -m storage publish VERSION_ID --epoch local_cluster_001 --bootstrap-servers localhost:9092 --topic-prefix gdelt --rate 100
-python -m storage inspect publications
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+export PATH="$JAVA_HOME/bin:$PATH"
+export M04_COMMIT_JAR="$PWD/.local-data/m04-build/spark-4.1.3-scala-2.13-iceberg-1.12.0-jdbc-42.7.8/m04-commit.jar"
 ```
 
-`M04_REQUIRE_DURABLE=1` in the storage profile makes the old local `publish_archive` boundary refuse publication. Standalone Phase 1 commands without this flag retain their documented local-only behavior for backwards compatibility and tests. Production/durable work must load this profile and use `storage publish`; local checkpoints never prove remote registration.
-
-Each completed record stores the source, parser output digest/counts, destination epoch/incarnation, contiguous cursor, first offsets and exclusive barriers. Queue acceptance never advances progress. Partial failures retain the cursor; unresolved/timeout attempts require operator inspection, stopped-owner release and a new recovery epoch. Crash after acknowledgement but before SQL is intentionally blocked from completing that same uncertain publication. New epochs may duplicate records; canonical identity absorbs them. A metadata/log retention check refuses skipping expired/truncated completed progress. Managed epoch changes are required after topic recreation/restoration, especially when the client lacks topic IDs. There is no downstream processing proof in M04.
-
-## Rebuild and fail-closed recovery
-
-Rebuild directly from the same durable frozen batch into an isolated namespace:
+The session disables `spark.sql.optimizer.runtime.rowLevelOperationGroupFilter.enabled`, an optimization that caused the reproduced Spark 4.1 MERGE planning failure. It does not change canonical identity or conflict logic. Both snapshot read paths use `versionAsOf`. The isolated regression uses only temporary local files and existing JARs:
 
 ```bash
-python -m storage rebuild history_001 --candidate-namespace silver_rebuild_001
-python -m storage inspect heads
+SPARK_LOCAL_IP=127.0.0.1 RUN_PHASE2_NATIVE_MERGE=1 python -B -m unittest discover -s tests -p test_storage_native_merge.py -v
 ```
 
-Validate counts, schema, provenance and logical row equality against the same pinned input reference before cutover. The rebuild keeps old canonical tables. To select the reviewed head:
+For a new independently named smoke/rebuild fixture, this command creates a new batch, two namespaces and corresponding receipts in existing services. It requires a STOPPED canonical owner and the explicitly selected synthetic source, retains its evidence, and performs no cutover/cleanup:
 
 ```bash
-python -m storage activate-rebuild silver_rebuild_001 --expected-operation NONE
+M04_TEST_PROTOTYPE_SILVER=1 M04_TEST_SOURCE_VERSION=4cd3dfd916ff611005f2fcd323d7d8d02a66ef4e419b69117340c4347eff660d python -B -m unittest discover -s tests -p test_prototype_silver.py -v
 ```
 
-Use the current `active-silver` operation instead of `NONE` after the first activation. The command performs a conditional application-pointer update; no multi-table Iceberg transaction is assumed. Set `M04_NAMESPACE` to the selected namespace for subsequent writes and use its recorded snapshot vector for readers. Selection/cutover is not a substitute for numerical rebuild comparison.
-
-After an interrupted driver/publisher, inspect `owners` and `operations`. First establish externally that the old process and write tasks have stopped. Then:
-
-```bash
-python -m storage release-owner canonical OWNER_TOKEN --previous-owner-stopped
-python -m storage ingest history_001
-```
-
-For publication use the inspected `publication:...` owner key/token. Release does not erase an unresolved send or commit. Unknown Iceberg outcomes are reconciled against snapshot metadata; receipt/table UUID/ancestry mismatches fail closed. Unresolved producer attempts need a new epoch after stopping the old publisher. A database lease/disconnection is never taken as proof that an old driver stopped.
-
-Source-version conflicts block selection. `resolve-source VERSION --reason 'reviewed evidence'` records a resolution and requires an isolated rebuild before further changes to existing canonical heads. It does not silently delete old observations. No automated source-resolution policy or automatic failover is implemented.
+Never release a RUNNING owner automatically. Inspect it and use the existing stopped-owner procedure only with explicit approval. Practical smoke success is not full restore/retention qualification. M05 bounded analytics now has a separate [operations guide](m05-operations.md); M06 stays out of scope.
 
 ## Validation commands and limitations
 
@@ -462,6 +681,13 @@ python -m unittest discover -s tests -v
 SPARK_LOCAL_IP=127.0.0.1 RUN_M04_SPARK_SMOKE=1 python -m unittest discover -s tests -p test_storage_runtime.py -v
 ```
 
+Test invocation boundaries: `unittest` prints passed/failed/skipped cases; a skip is not execution evidence. `compileall` writes local bytecode only and checks syntax, not services. Opt-in fixtures below create and retain disposable objects/SQL/Iceberg evidence; use only authorized targets, record the new IDs, and inspect failures without manual state repair.
+
+Additional opt-in authorization tests (not required in the normal first-run sequence):
+
+- `M04_TEST_POSTGRES_RLS=1 python -m unittest discover -s tests -p test_storage_control_authorization.py -v` requires the canonical/ingestion/worker/schema-owner DSNs and `M04_TEST_POSTGRES_ADMIN_DSN` for test-only role checks. It uses rollback-only writes and skips an occupied canonical owner. That test admin DSN is never a runtime workflow credential.
+- `M04_TEST_S3_AUTH=1 M04_TEST_ICEBERG_AUTH=1 python -m unittest discover -s tests -p test_storage_iceberg_authorization.py -v` requires all role keys, existing services, the prepared bridge/JDK, and `M04_TEST_CACHED_JARS` pointing to the already populated JAR directory (for example `$HOME/.ivy2.5.2/jars`). It creates disposable objects and `m04_auth_*` Iceberg namespaces; ADMIN cleanup is limited to its unregistered fixture. The legacy strict Bronze test is skipped intentionally, not passed. Missing cached JARs fail instead of downloading. Review [historical/current results](validation.md) before interpreting failures.
+
 The opt-in smoke test runs Spark `local[1]` with 512 MiB driver/executor heap settings, two shuffle partitions and project disk-backed scratch. It exercises Python worker serialization, canonical normalization, explicit Silver schema, UTC timestamp, null and array handling. It does not access remote ZIPs or prove JDBC/Iceberg commits. Java bridge compilation is a separate check above. `spark.sql.session.timeZone=UTC` is enforced; run application processes in UTC (`TZ=UTC`) for consistent Python datetime conversion. Record actual JVM/process memory separately from configured heap sizes.
 
 For C01/C03/C04/C07/C08 select OWNER S3/catalog credentials and a fresh disposable `M04_NAMESPACE` for each case. The harness intentionally refuses to overwrite existing fixture tables. Examples:
@@ -474,7 +700,7 @@ M04_NAMESPACE=m04_c07 python -m storage.acceptance --case C07 --output .local-da
 M04_NAMESPACE=m04_c08 python -m storage.acceptance --case C08 --output .local-data/c08.json
 ```
 
-C02 uses ADMIN credentials and `M04_TEST_BUCKET`; it tests object operations/multipart but remains BLOCKED for full acceptance until restart evidence is attached. C06 needs all role-specific environment keys, worker DSNs and a **synthetic disposable registered source** passed as `--version`. It attempts forbidden writes; misconfigured permissions can mutate that disposable fixture. Never use a real registered archive for fault probes. It tests actual denial, not namespace names; full driver/executor/read-only positive evidence is also required. B02 exercises a real SQL/S3 registration fault and refuses premature publisher access. S03 uploads invalid/empty fixtures with the explicit Bronze role, then uses `M04_CANONICAL_DSN` and standard OWNER AWS keys for actual quarantine/empty Silver checks in a fresh namespace. R01 exercises acquisition faults but remains BLOCKED until actual C08 and stopped-owner-transfer evidence is attached. Offline doubles alone cannot promote any service criterion to PASS.
+C02 uses ADMIN credentials and `M04_TEST_BUCKET`; it tests object operations/multipart but remains BLOCKED for full acceptance until restart evidence is attached. The legacy C06 strict Bronze probe is disabled under the approved prototype trade-off; do not run it expecting a PASS or treat prototype tests as its replacement. Its historical FAIL / INCOMPLETE result remains recorded. Independent role-scoped positive access tests still matter; never use existing registered archives for destructive authorization probes. B02 exercises a real SQL/S3 registration fault and refuses premature publisher access. S03 uploads invalid/empty fixtures with the explicit Bronze role, then uses `M04_CANONICAL_DSN` and M04 OWNER keys for actual quarantine/empty Silver checks in a fresh namespace. R01 exercises acquisition faults but remains BLOCKED until actual C08 and stopped-owner-transfer evidence is attached. Offline doubles alone cannot promote any service criterion to PASS.
 
 B01/C09 require `--version` of a real HTTP-retrieved promoted source. S01 requires a frozen real-source `--batch` and independent `--expected-accepted` / `--expected-rejected` counts; S02 also requires an isolated namespace plus `--reference-namespace` built from the identical batch. R02 exports inspectable durable progress. Hashes/snapshots/counts and command/timing are recorded as JSON; Python RSS alone is not total resource measurement.
 
@@ -487,8 +713,8 @@ B01/C09 require `--version` of a real HTTP-retrieved promoted source. S01 requir
 5. Separately restore/copy the complete disposable object-store state and verify hashes; deliberately mismatch a control receipt/catalog snapshot and confirm the application blocks acceptance.
 6. Attach all procedures/results to evidence before marking full C05 PASS. The harness deliberately cannot attest that a human actually restarted/restored services.
 
-Retain all snapshots for now. No expiry or generic object lifecycle deletion is enabled. Compaction/expiry automation, precise dirty-window enumeration and distributed fault tolerance remain unverified; dirty records conservatively invalidate all dependent analytics. Maintenance must use supported Iceberg procedures under the owner and protect referenced snapshots/unknown evidence. M05 analytics and M06 continuous recovery remain outside this implementation.
+Retain all snapshots for now. No expiry or generic object lifecycle deletion is enabled. Compaction/expiry automation, precise dirty-window enumeration and distributed fault tolerance remain unverified; dirty records conservatively invalidate all dependent analytics. Maintenance must use supported Iceberg procedures under the owner and protect referenced snapshots/unknown evidence. M05 analytics is documented [separately](m05-operations.md); M06 continuous recovery remains outside this implementation.
 
-### Evidence for this diagnostic change
+### Historical diagnostic evidence (2026-11-15)
 
-Local inspection and the default diagnostic ran without connecting to S3. The agent did not run `--probe`, create buckets, apply policies, operate infrastructure or modify generated configuration/credentials. `.venv/bin/python -m unittest discover -s tests -p test_storage_s3_diagnostics.py -v` passed 3 offline tests for credential mismatch detection, mutation gating and secret-safe error/log output. `.venv/bin/python -m unittest discover -s tests -v` passed 76 total tests (70 executed, 6 skipped); raw output is retained in `.local-data/m04-s3-diagnostic-tests-20261115T104213187114Z.log`. Targeted Python compilation, diagnostic `--help`, local documentation link targets and `git diff --check` passed. These are not S3 authorization results; the CreateBucket incident and C06 remain unverified/blocked pending the manual probes.
+The following results describe the earlier diagnostic change, not execution of this runbook revision. Local inspection and the default diagnostic ran without connecting to S3. The agent did not run `--probe`, create buckets, apply policies, operate infrastructure or modify generated configuration/credentials. `.venv/bin/python -m unittest discover -s tests -p test_storage_s3_diagnostics.py -v` passed 3 offline tests for credential mismatch detection, mutation gating and secret-safe error/log output. `.venv/bin/python -m unittest discover -s tests -v` passed 76 total tests (70 executed, 6 skipped); raw output is retained in `.local-data/m04-s3-diagnostic-tests-20261115T104213187114Z.log`. Targeted Python compilation, diagnostic `--help`, local documentation link targets and `git diff --check` passed. These were not S3 authorization results; use the later dated validation entries for subsequent service results. Historical C06 remains FAIL / INCOMPLETE.

@@ -1,5 +1,7 @@
 # Storage integration validation
 
+**Current prototype/evidence:** [ADR-002](../architecture/adr/ADR-002-prototype-bronze-append-only.md) selects SeaweedFS with application append-only Bronze. The [fresh Phase 2 verification](../../storage/docs/phase2-final-verification.md) supersedes earlier candidate/blocked-service status below; original case definitions remain requirements, with strict C06 explicitly outside the prototype gate.
+
 Status: deferred implementation/validation work for M04 and later recovery modules. Candidate A is accepted under [ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md). Iceberg/PostgreSQL JDBC catalog/object-store compatibility remains conditional and untested. **No prototype is required before the offline parser or other independent Phase 1 work.**
 
 The approved Phase 2 [M04a plan and C01–C09 matrix](../../storage/docs/implementation-plan.md#m04a--storage-compatibility-and-catalog-foundation) now own the detailed prototype scope and evidence requirements. SeaweedFS ordinary S3 is the preferred candidate pending validation, not an adopted production dependency. C01–C05 below retain the original case lineage; isolated metadata/permission/uncertainty fixtures now belong to M04a, while full acquisition and canonical recovery implementation stays in M04b/M04c. The subsequent full M04 task authorizes M04a/b/c application implementation; [service validation](../../storage/docs/validation.md) remains blocked pending user-operated infrastructure.

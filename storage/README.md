@@ -1,6 +1,10 @@
 # M04 storage foundation
 
-**Status: implementation draft; offline tests exist, service acceptance is BLOCKED.** [Validation](docs/validation.md) records observed results. SeaweedFS remains a **candidate pending validation**. M05 Gold analytics and M06 continuous processing are not implemented here.
+**Current closure status:** the practical Bronze → Silver → bounded Gold path passes fresh checks; original Phase 2 acceptance remains incomplete. See [final verification](docs/phase2-final-verification.md) for commands, counts and missing criteria.
+
+**Prototype decision, 2026-11-21:** SeaweedFS is retained. [ADR-002](../docs/architecture/adr/ADR-002-prototype-bronze-append-only.md) defines Bronze as **application-level append-only**, not storage-enforced immutable. Original bytes/checksums, deterministic versions, frozen batches and registration ordering remain required. Strict C06 is historical evidence, not a prototype gate. Follow [prototype setup and acceptance](docs/operations.md#prototype-bronze-append-only) before writing. M04c and then M05 follow practical M04b acceptance; M06 remains excluded. Older candidate/qualification statements below describe the recovered baseline.
+
+**Status: practical prototype M04b storage/handoff and M04c native ingest/retry/rebuild smoke tests PASS; full recovery/restore validation remains; bounded M05 is now implemented with evidence in its runbook.** [Validation](docs/validation.md) records actual results. SeaweedFS is the selected prototype backend; no strict-immutability qualification gate applies. M05 Gold analytics uses the existing Spark/Iceberg stack; M06 continuous processing is not implemented.
 
 M04 extends [Phase 1 ingestion](../ingestion/README.md) from local landing ZIPs to verified, registered durable Bronze and canonical Silver. It preserves the accepted [Spark hybrid architecture](../docs/architecture/adr/ADR-001-spark-hybrid-baseline.md): original ZIPs/manifests in ordinary S3; Kafka transport/replay; Spark transformations; Parquet-backed Iceberg tables. Historical ingestion and isolated rebuild read Bronze directly, without Kafka replay.
 
@@ -40,11 +44,13 @@ storage/
 
 ## Runtime and one project environment
 
+The "Current validation" observations in this recovered-baseline table are historical. Current prototype execution evidence is in [validation](docs/validation.md#prototype-m04b-acceptance--2026-11-21); do not infer missing installed packages or a current storage blocker from the older observations.
+
 | Component | Selected profile | Current validation |
 | --- | --- | --- |
 | CLI/control Python | 3.14.4, existing `.venv` | Offline tests; S3/SQL clients missing |
 | Spark driver/workers | PySpark 4.1.3, Python 3.14.4 | PySpark absent; worker test NOT RUN |
-| JVM / Scala | JDK 17.0.20.1+1 / Scala 2.13.17 | Host JDK exists; `JAVA_HOME` currently points at Java 8 and needs shell selection |
+| JVM / Scala | JDK 17.0.21.0.3+1-1-26.04.1-Ubuntu / Scala 2.13.17 | Current native regression and prototype ingestion/rebuild passed with explicit JAVA_HOME |
 | Iceberg | 1.12.0, Spark `4.1_2.13`, matching AWS bundle | Integration/bridge NOT RUN |
 | PostgreSQL / JDBC | 16.10 / 42.7.8 | Service acceptance BLOCKED |
 | S3 candidate | SeaweedFS 4.53 | Policy/persistence/resource validation BLOCKED |
@@ -94,4 +100,8 @@ python -m compileall -q ingestion storage tests
 
 These run offline fixtures/doubles; live-source, broker and Spark-worker tests are opt-in. Service-dependent C01–C09/B/S/R cases remain NOT RUN/BLOCKED until prerequisites exist. [Validation](docs/validation.md) lists exact results and manual commands; [operations](docs/operations.md#validation-commands-and-limitations) explains the acceptance procedures. A skipped test is not a pass.
 
-Design references: [architecture](docs/architecture.md), [data contracts](docs/data-contracts.md), [recovery and consistency](docs/recovery-and-consistency.md), [implementation order](docs/implementation-plan.md). **Approved design baseline** describes required behavior; **initial hypotheses** describe unmeasured layouts/resource settings; **deferred/future work** includes M05/M06 and later distributed validation. No production readiness or end-to-end exactly-once guarantee is claimed.
+Design references: [architecture](docs/architecture.md), [data contracts](docs/data-contracts.md), [recovery and consistency](docs/recovery-and-consistency.md), [implementation order](docs/implementation-plan.md). **Approved design baseline** describes required behavior; **initial hypotheses** describe unmeasured layouts/resource settings; **deferred/future work** includes remaining full M05 acceptance, M06 and later distributed validation. No production readiness or end-to-end exactly-once guarantee is claimed.
+
+## M05 bounded Gold
+
+Read the [M05 runbook](docs/m05-operations.md) for `storage gold` and `storage inspect-gold`: exact bounded A01–A07, pinned Silver inputs, historical baselines and complete-generation publication. Existing infrastructure/configuration is reused; M06 remains excluded.

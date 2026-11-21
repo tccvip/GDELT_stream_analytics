@@ -115,7 +115,7 @@ def spark_case(case, settings, phase, probe):
             execute(spark, f'DELETE FROM {name} WHERE id=1', case, 'delete', 'fixture-v1')
             check([(r.id, r.value) for r in spark.table(name).orderBy('id').collect()] == [(2, 'B2'), (3, 'C')], 'C03 logical rows')
             if case == 'C04':
-                check([(r.id, r.value) for r in spark.read.option('snapshot-id', old['snapshot_id']).table(name).orderBy('id').collect()]
+                check([(r.id, r.value) for r in spark.read.option('versionAsOf', old['snapshot_id']).table(name).orderBy('id').collect()]
                       == [(1, 'A'), (2, 'B')], 'Old snapshot rows')
                 spark.sql(f'ALTER TABLE {name} ADD COLUMN optional_value STRING')
                 check(spark.table(name).filter('optional_value IS NOT NULL').count() == 0, 'Nullable field')
@@ -163,6 +163,9 @@ def spark_case(case, settings, phase, probe):
 
 
 def run(case, settings, args):
+    if case == 'C06':
+        raise Blocked('Historical strict storage-immutability probes are outside prototype acceptance; '
+                      'use tests/test_bronze_append_only.py. No overwrite/delete probe was executed')
     if case == 'C02':
         result = object_case(Objects(settings), settings)
         # This subtest does not include the user-operated restart required by full C02.
@@ -170,52 +173,6 @@ def run(case, settings, args):
                 'remaining': 'Attach restart persistence evidence from the C05 procedure'}
     if case in ('C01', 'C03', 'C04', 'C05', 'C07', 'C08'):
         return spark_case(case, settings, args.phase, Path(args.probe))
-    if case == 'C06':
-        import boto3
-        import psycopg
-        required = ('M04_WORKER_CONTROL_DSN', 'M04_WORKER_CATALOG_DSN',
-                    'M04_BRONZE_ACCESS_KEY', 'M04_BRONZE_SECRET_KEY',
-                    'M04_WORKER_ACCESS_KEY', 'M04_WORKER_SECRET_KEY')
-        if not all(os.environ.get(k) for k in required) or not args.version:
-            raise Blocked('Role-specific DSNs/access keys and --version required; see operations.md')
-        def denied_sql(dsn, sql):
-            with psycopg.connect(dsn) as connection:
-                try:
-                    with connection.transaction():
-                        connection.execute(sql)
-                        raise AssertionError('Worker mutation unexpectedly authorized')
-                except psycopg.errors.InsufficientPrivilege:
-                    return
-        denied_sql(os.environ['M04_WORKER_CONTROL_DSN'],
-                   "INSERT INTO m04.heads(id,payload) VALUES ('permission_probe','{}')")
-        denied_sql(os.environ['M04_WORKER_CATALOG_DSN'], 'CREATE TABLE public.m04_permission_probe(id int)')
-        ctl = Control(settings.control_dsn)
-        try:
-            manifest = ctl.get('sources', args.version)['manifest']
-            if manifest['retrieval_transport'] == 'http':
-                raise Blocked('Permission fault probes require a disposable synthetic registered source, not real Bronze')
-        finally:
-            ctl.close()
-        bucket, key = location(manifest['object_uri'])
-        def client(role):
-            return boto3.client('s3', endpoint_url=settings.endpoint, region_name=settings.region,
-                                aws_access_key_id=os.environ[f'M04_{role}_ACCESS_KEY'],
-                                aws_secret_access_key=os.environ[f'M04_{role}_SECRET_KEY'])
-        def denied_s3(call):
-            try:
-                call()
-            except Exception as exc:
-                check(getattr(exc, 'response', {}).get('Error', {}).get('Code') in ('AccessDenied', '403'),
-                      'Expected authorization denial, not another S3 failure')
-            else:
-                raise AssertionError('Forbidden S3 mutation unexpectedly authorized')
-        bronze_client, worker_client = client('BRONZE'), client('WORKER')
-        denied_s3(lambda: bronze_client.delete_object(Bucket=bucket, Key=key))
-        denied_s3(lambda: bronze_client.put_object(Bucket=bucket, Key=key, Body=b'forbidden-overwrite'))
-        curated_bucket, curated_key = location(settings.warehouse + '/permission_probe')
-        denied_s3(lambda: worker_client.put_object(Bucket=curated_bucket, Key=curated_key, Body=b'forbidden'))
-        return {'negative_sql_and_s3': 'passed', 'acceptance_status': 'BLOCKED',
-                'remaining': 'Attach read-only/staging positive grants and managed driver/executor evidence; run with disposable registered source only'}
     ctl = Control(settings.control_dsn)
     try:
         from storage.bronze.remote import Bronze

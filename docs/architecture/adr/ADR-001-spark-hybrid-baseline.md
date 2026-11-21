@@ -12,6 +12,8 @@ The coursework requires distributed batch/stream processing and storage, reprodu
 
 ## Decision
 
+**Prototype Bronze amendment (2026-11-21):** [ADR-002](ADR-002-prototype-bronze-append-only.md) supersedes storage-enforced Bronze immutability with an application append-only convention. The processing architecture below is unchanged.
+
 Use Candidate A as the project's working architecture baseline:
 
 - Bronze retains immutable checksum-addressed source archives; Kafka provides transport and controlled replay.

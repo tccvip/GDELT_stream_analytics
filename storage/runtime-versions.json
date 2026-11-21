@@ -1,7 +1,7 @@
 {
   "status": "selected-for-validation-not-compatibility-certified",
   "python": "3.14.4",
-  "java": "17.0.20.1+1",
+  "java": "17.0.21.0.3+1-1-26.04.1-Ubuntu",
   "scala": "2.13.17",
   "iceberg": "1.12.0",
   "postgresql": "16.10",

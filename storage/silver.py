@@ -25,7 +25,7 @@ def archive_rows(manifests, settings, ingested_at):
     from storage.objects import Objects
     from storage.bronze.remote import validate
     from ingestion.downloader.sources import Source
-    objects = Objects(settings)
+    objects = Objects(settings, role='OWNER')
     for manifest in manifests:
         source = Source(manifest['dataset'], manifest['feed'], manifest['source_slot_utc'],
                         manifest['source_filename'], manifest['source_url'])
@@ -92,7 +92,7 @@ class Silver:
                 frames[name] = self.spark.createDataFrame([], StructType.fromJson(json.loads(receipt['schema_json'])))
             else:
                 columns = [field['name'] for field in json.loads(receipt['schema_json'])['fields']]
-                frames[name] = reader.option('snapshot-id', receipt['snapshot_id']).load(table).select(columns)
+                frames[name] = reader.option('versionAsOf', receipt['snapshot_id']).load(table).select(columns)
         return head, frames
 
     def initialize(self):

@@ -65,6 +65,10 @@ class Precondition(Exception):
     response = {'Error': {'Code': 'PreconditionFailed'}}
 
 
+class MissingObject(Exception):
+    response = {'Error': {'Code': 'NoSuchKey'}}
+
+
 class S3Double:
     def __init__(self):
         self.data = {}
@@ -78,6 +82,8 @@ class S3Double:
         self.data[Bucket, Key] = raw
 
     def get_object(self, Bucket, Key):
+        if (Bucket, Key) not in self.data:
+            raise MissingObject()
         return {'Body': io.BytesIO(self.data[Bucket, Key])}
 
 

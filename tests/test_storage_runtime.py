@@ -18,7 +18,7 @@ class RuntimeTests(unittest.TestCase):
             check_python((3, 11, 14))
 
     def test_jvm_guard_rejects_incompatible_binary_versions(self):
-        check_jvm('4.1.3', '2.13.17', '17.0.20.1+1-1-26.04-Ubuntu')
+        check_jvm('4.1.3', '2.13.17', VERSIONS['java'])
         for spark, scala, java in [('3.5.7', '2.13.17', VERSIONS['java']),
                                    ('4.1.3', '2.12.18', VERSIONS['java']),
                                    ('4.1.3', '2.13.17', '17.0.20.1+10')]:

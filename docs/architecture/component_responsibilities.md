@@ -25,7 +25,7 @@ Canonical Gold objects alone are candidates; the control ledger's conditional ac
 
 One PostgreSQL process may host separate control and catalog schemas in Candidate A. That simplifies local operations but creates a shared availability dependency; document backups/restore and separate logical permissions. Do not add a REST catalog, schema registry, workflow platform or custom API merely to create service boundaries.
 
-The [Phase 2 storage design](../../storage/README.md) records approved contracts and M04 application code with service acceptance pending. The M04 durable entry point uses PostgreSQL application progress; standalone Phase 1 uses local files. M04b producer completion is distinct from future M06 processing/checkpoint proof. Independent staging workers lack canonical write credentials; owner-managed write executors need scoped canonical data-file access under the owner's job.
+The [Phase 2 storage design](../../storage/README.md) records approved contracts and tested bounded M04/M05 paths; [final verification](../../storage/docs/phase2-final-verification.md) separates these from incomplete recovery/correction/restore acceptance. The M04 durable entry point uses PostgreSQL application progress; standalone Phase 1 uses local files. M04b producer completion is distinct from future M06 processing/checkpoint proof. Independent staging workers lack canonical write credentials; owner-managed write executors need scoped canonical data-file access under the owner's job.
 
 ## Contract review checklist
 

@@ -1,6 +1,7 @@
 """Portable ordinary S3 operations. No vendor catalog or on-disk assumptions."""
 from contextlib import contextmanager
 import hashlib
+import os
 import tempfile
 from urllib.parse import urlsplit
 
@@ -13,15 +14,26 @@ def location(uri):
 
 
 class Objects:
-    def __init__(self, settings, client=None):
+    def __init__(self, settings, client=None, *, role=None):
         self.settings = settings
         if client is None:
             import boto3
             from botocore.config import Config
+            credentials = {}
+            if role is not None:
+                if role not in ('ADMIN', 'BRONZE', 'OWNER', 'WORKER', 'READER'):
+                    raise ValueError('Unknown object-storage role')
+                access = os.environ.get(f'M04_{role}_ACCESS_KEY')
+                secret = os.environ.get(f'M04_{role}_SECRET_KEY')
+                if not access or not secret:
+                    raise ValueError(f'M04_{role}_ACCESS_KEY and M04_{role}_SECRET_KEY are required; no identity fallback')
+                credentials = {'aws_access_key_id': access, 'aws_secret_access_key': secret,
+                               'aws_session_token': os.environ.get(f'M04_{role}_SESSION_TOKEN') or None}
             client = boto3.client('s3', endpoint_url=settings.endpoint,
                                   region_name=settings.region,
                                   config=Config(s3={'addressing_style': 'path'},
-                                                retries={'max_attempts': 3, 'mode': 'standard'}))
+                                                retries={'max_attempts': 3, 'mode': 'standard'}),
+                                  **credentials)
         self.client = client
 
     def head(self, uri):
@@ -50,7 +62,20 @@ class Objects:
             raise ValueError('Remote object checksum/size mismatch')
 
     def create(self, uri, body, expected_sha, size):
-        """Conditional create; existing data is verified, never replaced."""
+        """Application append-only convention; reuse matching bytes, reject conflicts.
+
+        Normal acquisition/batch writers already serialize their logical keys in SQL.
+        GET-before-PUT is not a storage security boundary or a concurrency guarantee.
+        Retain the supported conditional request as an additional accidental-write guard.
+        """
+        try:
+            self.verify(uri, expected_sha, size)
+        except Exception as exc:
+            code = str(getattr(exc, 'response', {}).get('Error', {}).get('Code', ''))
+            if code not in ('NoSuchKey', 'NotFound', '404'):
+                raise
+        else:
+            return
         bucket, key = location(uri)
         try:
             self.client.put_object(Bucket=bucket, Key=key, Body=body, ContentLength=size,

@@ -1,6 +1,6 @@
 # End-to-end data flow, consistency and recovery
 
-**Architecture baseline:** accepted [ADR-001: Spark hybrid](adr/ADR-001-spark-hybrid-baseline.md). **Status reviewed: 2026-11-13.** This is the single end-to-end data-flow document. It combines the system overview with the detailed consistency and recovery design; target diagrams and protocols do not assert an operational pipeline.
+**Architecture baseline:** accepted [ADR-001: Spark hybrid](adr/ADR-001-spark-hybrid-baseline.md). **Implementation status refreshed: 2026-11-21; design contracts retained.** This is the single end-to-end data-flow document. It combines the system overview with the detailed consistency and recovery design; target diagrams and protocols do not assert an operational pipeline.
 
 **Both historical and incremental data can pass through Kafka.** Both originate in source archives, and both can be registered in durable Bronze. Historical bulk processing also has a direct Bronze-to-Spark batch path. Bronze is the authoritative raw reconstruction source; Kafka is transport, buffering and controlled replay within retention.
 
@@ -9,8 +9,8 @@
 Diagram labels distinguish evidence from design:
 
 - `[I]` Implemented Phase 1 behavior with local test/run evidence; no claim that services are currently running.
-- `[D]` M04 draft implementation with offline coverage; real storage/catalog/Spark integration acceptance remains blocked in the latest [validation report](../../storage/docs/validation.md).
-- `[P]` Planned capability; not implemented or validated as an operational workflow.
+- `[D]` M04 path with local service evidence and remaining full acceptance gaps; see [final verification](../../storage/docs/phase2-final-verification.md).
+- `[P]` Target capability. Minimum bounded M05 is now implemented; broader M05 obligations and continuous/serving paths remain planned. Consult the status table below rather than treating every target block as implemented.
 - Solid arrows move data. Dotted arrows exchange catalog references or application control state.
 
 ```text
@@ -232,10 +232,10 @@ Iceberg table commits, PostgreSQL receipts and Kafka acknowledgements are separa
 | Stage | Responsibility | Repository status at this review |
 | --- | --- | --- |
 | Phase 1 / M01-M03 | Historical/incremental acquisition, local Bronze, pure parsers, Kafka publication and historical replay | Implemented locally; existing test/run evidence. Local registrations/progress are filesystem-based. |
-| Phase 2 / M04a | S3/runtime compatibility, PostgreSQL JDBC integration and permission validation | Candidate setup/adapters/acceptance harness exist; real compatibility remains unverified. |
-| Phase 2 / M04b | Durable Bronze promotion, immutable manifests, registration and producer handoff | Draft code with offline boundary tests; real S3/SQL/publication acceptance blocked. |
-| Phase 2 / M04c | Canonical Silver, provenance/quality, historical ingestion/rebuild and commit reconciliation | Draft Spark/Iceberg code; no real Spark job, Iceberg commit or remote rebuild validated. |
-| M05 | Bounded Gold analytics, baselines and coherent generations | Designed/planned; not implemented. |
+| Phase 2 / M04a | S3/runtime compatibility, PostgreSQL JDBC integration and permission validation | Runtime/JDBC/native operation checks pass; full restart/restore, role qualification and resource evidence remain incomplete. |
+| Phase 2 / M04b | Durable Bronze promotion, immutable manifests, registration and producer handoff | Verified application-append-only S3/SQL handoff and persisted producer evidence; full expected-coverage/state-loss/broker-lifecycle acceptance incomplete. |
+| Phase 2 / M04c | Canonical Silver, provenance/quality, historical ingestion/rebuild and commit reconciliation | Real ingestion, pinned reads, isolated rebuild parity and native lost-receipt recovery verified; full fault/restore/maintenance evidence incomplete. |
+| M05 | Bounded Gold analytics, baselines and coherent generations | Minimum bounded path implemented; real numerical/hash/readback checks pass. Full correction/dependency/revision/restore acceptance incomplete. |
 | M06 | Structured Streaming, processing barriers, late repair scheduling and checkpoint recovery | Designed/planned; not implemented. |
 | M07/M08 | Accepted-Gold export, ClickHouse visibility and dashboard | Designed/planned; not implemented. |
 | Later deployment/experiments | Multi-node storage/execution, scale and fault evidence | Still required; local tests do not satisfy distributed acceptance. |

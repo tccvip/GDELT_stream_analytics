@@ -1,6 +1,44 @@
 # M04 validation and evidence
 
+**Latest current-state verification: 2026-11-21.** See [Phase 2 final verification](phase2-final-verification.md) for fresh commands/results and the NOT YET COMPLETE exit decision. Dated evidence and original failures below are preserved; undated mandatory-criterion/runtime/limitations summaries near the end belong to the earlier audit baseline, not current service availability.
+
+## Prototype M04b acceptance — 2026-11-21
+
+The owner approved application-level append-only Bronze in [ADR-002](../../docs/architecture/adr/ADR-002-prototype-bronze-append-only.md), retaining SeaweedFS. Historical strict C06 remains FAIL / INCOMPLETE and is not a prototype gate. All dated results below remain historical; no past failure is relabelled.
+
+| Executed check | Actual result |
+| --- | --- |
+| Clean-environment full unittest discovery | 100 discovered: **84 passed, 16 skipped**, zero errors/failures, 1.446 s. `/tmp/m04b-prototype-offline.log`. |
+| `M04_TEST_BRONZE_HANDOFF=1 python -B -m unittest discover -s tests -p test_bronze_append_only.py -v` with existing private configuration | **9 passed**, 0.477 s: eight offline regressions plus the real SQL/S3 fixture. No Spark starts. |
+| Prototype setup | Backed up and removed only the exact historical deny-only bucket policy; readback confirmed `NoSuchBucketPolicy`. Existing identity grants and credential files unchanged. No replacement protection policy. |
+| New synthetic source/batch | Source `4cd3dfd916ff611005f2fcd323d7d8d02a66ef4e419b69117340c4347eff660d` REGISTERED; batch `m04b_prototype_dbd2e5caf7e64b9a80cebd3f2201f8ec` READY. Three BRONZE PUT API calls; matching retries/conflicts made zero additional PUT calls. OWNER read/normalized one accepted row. |
+| Preservation verification | Full SHA-256 readback of 48 pre-existing archive/source-manifest objects matched. Earlier sources, batches, owners, operations, heads and publications were identical; exactly one synthetic source and batch were added. Private environment/identity files unchanged. |
+
+The executed M04b artifact is `9530a175f7a2172fe719b5e24fac66eee77c9bbc5e21cefb83c2d1c4b7d043a1` on base revision `6bcf6171314bdfa257d22d4664d5d181605193cc`. Source and batch manifest bindings were not rewritten. Manifest URI: `s3://gdelt-bronze/manifests/batches/m04b_prototype_dbd2e5caf7e64b9a80cebd3f2201f8ec.json`; SHA-256 `7672da10dbaddeb316147cabbfaf3d4a3b5b4d71240d4a918bc8f7917a2e0126`.
+
+Evidence: `.local-data/m04b-prototype/20261121T094151Z/{setup-result.json,historical-policy-before.json,control-before.json,handoff-tests.log,preservation-result.json}` and `.local-data/m04b-prototype/handoff-dbd2e5caf7e64b9a80cebd3f2201f8ec.json`. Synthetic records/objects are retained. No historical object or owner marker was a fault fixture. One early offline fixture run failed because its S3 double raised Python KeyError for missing objects; the double was corrected to model S3 NoSuchKey, and the final results above passed.
+
+**Practical M04b storage/handoff gate: PASS.** This does not establish backend immutability, the full original durable-coverage contract, Kafka broker qualification, Spark/Iceberg execution, M04c/M05 completion or Phase 2 closure. Continue the existing M04c then M05 sequence; do not reopen backend selection.
+
 **Latest authorization verification: 2026-11-16 — canonical PostgreSQL ownership tested; full M04 acceptance remains incomplete.** PostgreSQL and S3 are user-operated. Earlier missing-service/runtime observations below are historical, not current availability checks. The agent did not operate infrastructure or change system packages/permissions. SeaweedFS remains a candidate; M05/M06 are outside this fix.
+
+## Prototype M04c native smoke and rebuild — 2026-11-21
+
+Following the practical M04b gate, only the existing downstream compatibility path changed: the runtime pin now selects the already-installed `17.0.21.0.3+1-1-26.04.1-Ubuntu`; Spark's runtime row-level operation group filter is disabled for the reproduced MERGE planner failure; pinned reads use the supported `versionAsOf` option. No package/JDK installation or dependency upgrade occurred. A focused native regression was recovered from the preserved work, not the larger Phase 2 framework.
+
+| Executed check | Actual result |
+| --- | --- |
+| `RUN_PHASE2_NATIVE_MERGE=1` isolated Spark/Iceberg regression with cached JARs and explicit JDK/bridge | **1 PASS**, 16.932 s. Reproduced the default TableReference planning failure, then verified conflict/deduplication, repeated MERGE, actual commit properties, and both pinned read APIs after a later append. Temporary local files only. |
+| Existing owner release | The previously approved token `85989bd540ed4c30b66a699a5fd1e6e3` was rechecked with no unfinished operations, then released through the existing command. No other stale marker was released. |
+| `M04_TEST_PROTOTYPE_SILVER=1` existing-service test using the new synthetic source | **1 PASS**, 36.161 s: native ingest, coherent pinned read, same-operation retry with unchanged receipts, isolated rebuild and bidirectional full-row parity. |
+
+Batch `m04c_prototype_81237b076941` is READY, bound to artifact `1ff277e0fa2d91df209ae5bd896c69e478be9f43a025a7f231fec2e92efe7122`. Its new Bronze batch manifest SHA-256 is `add5ad9e46e47db3b2776e15d6110869fd93433484354e09bb6f5486b4b3c3f1`. The earlier M04b/historical bindings were not rewritten. Silver namespace `m04c_prototype_81237b076941` and rebuild namespace `m04c_rebuild_81237b076941` use the existing database/catalog/warehouse.
+
+Actual counts: observations 1, events 1, quarantine 0, mentions 0, GKG 0. COMPLETE operation `df0be02800e82ce5e2aec70e7f432a87d9eca144b2e7e1ab628912aa5c9bcaaa` records all five native receipts and a canonical head; COMPLETE rebuild operation `9335c66191cab6762ae12d852e87f14d7662ff8ab8894c862a18ab574065e347` matches its logical rows. No rebuild cutover or historical table cleanup was performed.
+
+Evidence: `.local-data/m04b-prototype/20261121T094151Z/{approved-owner-release.json,m04c-native-regression.log,m04c-services.log}` and `.local-data/m04c-prototype/81237b076941.json` (complete UUID/snapshot vector and head). The smoke fixture does not establish full fault/restore/lifecycle acceptance, M05 completion, distributed readiness or Phase 2 closure. Continue bounded Gold implementation without another storage-backend evaluation.
+
+Final clean-environment discovery after adding the Silver smoke fixture: **102 discovered, 84 passed, 18 skipped, no failures/errors**, 1.351 s; `.local-data/m04b-prototype/20261121T094151Z/offline-final.log`. Both opt-in native/service tests above ran separately and passed; their default skips do not erase those executions. All 59 Python files compiled in memory, 120 local Markdown links/anchors checked with no issues, and `git diff --check` passed. Current source digest still matches the executed M04c artifact. Final read-only SQL confirmed both new operations COMPLETE and the canonical owner STOPPED; see `m04c-final-state.json` in the same evidence directory.
 
 ## User-reported SeaweedFS allocation incident (2026-11-15)
 
@@ -207,6 +245,8 @@ No dependencies were installed during the retest. No Docker, Compose, Kubernetes
 
 ## Mandatory criterion status
 
+**Historical matrix:** use the [current verification matrix](phase2-final-verification.md#acceptance-checklist) for present results. Do not reinstall containment or resume backend evaluation from these earlier prerequisites.
+
 All service-dependent cases currently lack actual snapshot IDs/logs/remote hashes. Do not populate them from examples. [Operations](operations.md) defines credentials, setup, exact harness commands and multi-phase manual procedures. Run each case in a fresh disposable namespace and retain its JSON output plus logs.
 
 | Criterion | Status | Test/procedure prepared | Evidence still required |
@@ -235,6 +275,8 @@ Selected exact pins and upstream/license references are in [runtime-versions.jso
 Observed host inspection: Python 3.14.4, OpenJDK `17.0.20.1+1-1-26.04-Ubuntu`, no `spark-submit`, existing venv has only confluent-kafka/pip. `free -h` reported 6.6 GiB total and approximately 3.3 GiB available RAM, 7.6 GiB swap; `df -h .` reported approximately 35 GiB free. These are transient observations, not the M04 processing budget. The historical Python 3.11.14/Spark profile was not installed. Current candidate JVM/service RSS, spill, object allocation, restoration cost and runtime limits remain unmeasured.
 
 ## Known limitations and follow-up
+
+**Historical follow-up list:** service availability, native commits and minimum M05 have since been verified. The [current report](phase2-final-verification.md) supersedes these operational directions; strict C06 is outside the approved prototype gate. Past failures remain unchanged.
 
 1. No end-to-end service result exists; M04's definition of done is not met until blocked criteria are executed and defects addressed. No scalability, production readiness or end-to-end exactly-once guarantee is claimed.
 2. SeaweedFS bucket principal/conditional-create policy semantics and candidate Compose flags must pass actual startup/C02/C06 tests; if incompatible, report evidence and review the smallest supported alternative. Do not bypass the policy with administrative credentials.
