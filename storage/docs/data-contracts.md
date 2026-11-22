@@ -6,6 +6,8 @@
 
 ## Contract notation and serialization
 
+**Implemented prerequisite contracts, 2026-11-22:** [Durable coverage and bounded repair](phase2-prerequisites.md#responsibilities-and-durable-contracts) specifies the physical selections/coverage/repairs payloads, producer-only dispositions, independent revision bindings and conservative whole-range dependency scope. These augment existing sources/batches/publications and preserve historical records. Other Required fields below remain subject to their original acceptance evidence.
+
 Tables mark **Required**, **Conditional** (required when applicable) and **Proposed** (representation/tuning pending validation). Field names below define logical contracts; physical SQL/JSON schemas must be pinned with fixtures before implementation consumers use them. Use explicit UTF-8 JSON manifest schemas, UTC timestamps and lossless integer/string identifiers. Reject unknown incompatible schema versions rather than guessing.
 
 Hash exact stored manifest bytes with SHA-256; store that digest in its reference/registration, outside the bytes being hashed. Pin deterministic serialization rules in the schema version: sorted object keys, ordered arrays and stable timestamp/number encoding. Exclude no fields implicitly. Repeated logical creation reuses the original immutable manifest and timestamps. New retrieval/verification events belong to attempt/control evidence, not rewrites of an existing manifest. Two different byte payloads cannot share a manifest identity. No credentials or signed expiring URLs belong in manifests.
@@ -129,6 +131,25 @@ The manifest's URI/digest and accepted pointer live in application control. Acce
 
 ## Partitioning and schema evolution
 
+### Implemented representation versus logical requirements
+
+The inventories above retain the original logical requirements; they are not literal
+JSON examples. Current representation is defined by `bronze/remote.py`, `coverage.py`,
+`silver.py` and `gold.py`:
+
+| Contract | Current representation and limit |
+| --- | --- |
+| Batch selection/coverage | With `--selection-id`, the batch binds the frozen `gdelt-selection-v1` inventory and coverage snapshot/revision. Legacy explicit-version batches retain selection-only coverage; do not infer a complete range |
+| Silver files/tables | `observations`, `quarantine`, `events`, `mentions`, `gkg`. Logical event-document/dimension memberships are computed in Gold, not additional materialized Silver tables |
+| Gold input/scope | `manifest.plan.silver_input.snapshot_vector`, `silver_head`, `namespace`, `ends`, `as_of`, `policy`, `source_versions` and `artifact_digest` |
+| Gold revisions/dependencies | `plan.revision_bindings` holds Silver/source-quality/optional coverage fingerprints; `plan.repair` identifies a bounded repair revision; `plan.dependencies` records endpoints/training dependencies. No selection means SOURCE_ONLY qualification; old manifests remain LEGACY_UNBOUND |
+| Gold outputs/acceptance | `required_outputs` and `outputs` hold native receipts/counts/hashes; `baseline_policy` records formula parameters. SQL operation disposition and `heads['gold:<namespace>']` confer acceptance, not a patched manifest |
+| Authority/quality requirement | Existing canonical owner tokens serialize writers; there is no implemented general per-window authority-epoch field. Per-slot coverage revisions and conservative pinned-input quality exist, but broader authority/fault/restore qualification remains incomplete |
+
+See [prerequisite contracts](phase2-prerequisites.md) for physical SQL payloads and
+[M05 operations](m05-operations.md) for output columns and reader behavior. Field-name
+differences must not be hidden by labeling every original logical requirement complete.
+
 All physical layouts below are **initial hypotheses**, not measured optimizations.
 
 | Data | Starting layout | Evidence before changing |
@@ -139,7 +160,7 @@ All physical layouts below are **initial hypotheses**, not measured optimization
 | Silver facts | Separate fact tables, Iceberg day transform on the relevant analytical observation timestamp | Pruning, global-key lookup, shuffle, skew and MERGE rewrite cost |
 | Small provenance/control data | Unpartitioned when small; PostgreSQL control rows are not Iceberg partitions | Cardinality and lookup patterns |
 | Gold windows | Day transform of `window_end`; width/generation stay columns initially | File counts, pruning and complete-generation reads |
-| Baselines | Separate table, initially unpartitioned if small | Actual dimensions/versions/support volume |
+| Baselines | Current implementation uses a separate table partitioned by `days(window_end)`, like the other Gold tables | Actual dimensions/versions/support volume; no measured partition optimum |
 
 No high-cardinality entity or per-15-minute partitioning is assumed. Retain source provenance by feed without putting feed into canonical business keys. Determine compression, file targets, sorting, optional key bucketing and compaction frequency from measurements; earlier 128–256 MiB figures remain hypotheses. Raw ZIPs are not compacted or rewritten.
 

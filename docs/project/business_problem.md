@@ -1,6 +1,6 @@
 # Business problem and analytical meaning
 
-Status: working analytics specification for the accepted Candidate A baseline. Refine against implementation/reference tests; detection quality and performance remain unvalidated. Analytics implementation follows the initial parser/ingestion work.
+Status: working analytics specification for the accepted Candidate A baseline. Refine against implementation/reference tests; detection quality and performance remain unvalidated. Bounded M05 is implemented; [Phase 2 status](../modules/phase2.md) and the [verification/addendum](../../storage/docs/phase2-final-verification.md) distinguish numerical fixtures/real window checks from unqualified representative real historical scoring.
 
 News analysts, media intelligence teams, geopolitical researchers, and monitoring organizations need to distinguish a real increase in news attention from normal fluctuations in publishing volume. The primary question is: **Which topics increased most strongly in the latest window relative to historical behavior?**
 
@@ -19,7 +19,7 @@ These working definitions follow the [dataset findings](../data/gdelt_dataset_an
 
 ## Mandatory analytics catalogue
 
-This is the authoritative working metric specification; the [data model](../data/preliminary_data_model.md) owns keys/types/eligibility and [window computation](../architecture/window_computation.md) owns scheduling/recomputation. Build and test these metrics in their analytical modules. No metrics below have been implemented or measured; they impose no additional Phase 0 exit requirement.
+This is the authoritative working metric specification; the [data model](../data/preliminary_data_model.md) owns keys/types/eligibility and [window computation](../architecture/window_computation.md) owns scheduling/recomputation. Build and test these metrics in their analytical modules. A01–A07 have a bounded implementation with numerical/reference evidence; this does not establish detection accuracy, representative eligible real historical baselines or performance. The definitions below remain authoritative and are not changed by implementation status.
 
 For each result select one population, UTC `[T-W,T)` interval, canonical input vector and publication. All mandatory rolling outputs use W=15m/1h/24h and 15m steps; filter observations to the interval **before** taking distinct identities or unioning labels. Required-field-invalid/disputed records are excluded with counts; optional missing dimensions are retained as unknown. Partial results disclose coverage and do not masquerade as complete zeroes.
 

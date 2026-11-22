@@ -1,5 +1,7 @@
 # Phase 2 implementation plan
 
+**Prerequisite implementation, 2026-11-22:** [Durable coverage and bounded repair](phase2-prerequisites.md) implements expected-slot reconstruction and conservative bounded correction/revision contracts. See the dated [verification addendum](phase2-final-verification.md#prerequisite-implementation-addendum--2026-11-22) for actual SQL/native evidence and remaining qualification gaps. Original acceptance groups below are preserved; this does not authorize M06 or establish full Phase 2 closure.
+
 **M05 continuation, 2026-11-21:** The owner subsequently authorized the minimum runnable bounded M05 path. Its implementation, exact commands, executed Gold generation and remaining original acceptance gaps are recorded in the [M05 runbook](m05-operations.md). Earlier statements excluding M05 describe the original M04-only authorization; M06 remains excluded. The original M05 acceptance criteria below are preserved.
 
 **Owner-approved prototype amendment, 2026-11-21:** [ADR-002](../../docs/architecture/adr/ADR-002-prototype-bronze-append-only.md) retains SeaweedFS and substitutes practical application append-only acceptance for strict storage immutability. C06's historical failure is not rewritten or used to block this prototype. Current Bronze acceptance is `tests/test_bronze_append_only.py`: verified new writes, matching retries without PUT, conflict rejection, registration ordering, uncertain outcomes and downstream reads. After these pass, continue M04c and then the specified M05 work; M06 remains excluded. This supersedes older authorization/strict-immutability gates below without waiving analytical, identity or recovery requirements.
@@ -7,6 +9,8 @@
 **Original authorization scope (historical): M04 implementation authorized; validation tracked separately.** The owner's “M04 — Storage Foundation: Full Implementation” instruction authorizes M04a/b/c, including code, fixtures and manual infrastructure instructions. M05 was subsequently authorized as noted above; M06 remains excluded. [Architecture](architecture.md), [contracts](data-contracts.md) and [recovery](recovery-and-consistency.md) specify the required behavior. Runtime acceptance is recorded in [validation](validation.md), not inferred from implementation.
 
 ## Current implementation work plan
+
+The original sequence below is retained as requirement history, not a claim that these modules are still absent. Current implementations and remaining evidence gaps are indexed in the [Phase 2 overview](../../docs/modules/phase2.md) and [verification/addendum](phase2-final-verification.md). Candidate-adoption wording in the original M04a objective is superseded by ADR-002; original test definitions remain unchanged.
 
 1. Reuse Phase 1 `Source`, checksum/ZIP validation, pure row parsers, transport envelopes and rate limiter. Preserve the existing local-only CLI and explicitly distinguish it from the M04 durable publication entry point.
 2. Add pinned configuration, ordinary S3 and PostgreSQL application adapters, schema/grants and manual infrastructure setup. Keep the JDBC catalog separate from application tables. Validate optional dependencies lazily so offline tests remain usable.

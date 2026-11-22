@@ -11,14 +11,14 @@ GDELT files → immutable Bronze archives → Kafka transport/replay → Spark b
 | Ingestion/data | Events, Mentions and GKG; source/feed identity and working inclusion rules in the [data contract](../data/preliminary_data_model.md) |
 | Compute | Shared Spark transformations; bounded batch/reference functions inside streaming micro-batches |
 | Windows | Exact 15m/1h/24h rolling views, initially bounded recomputation; [window document](window_computation.md) owns the algorithm/cost model |
-| Historical storage | Bronze raw bytes; preferred Parquet/Iceberg Silver/Gold with PostgreSQL JDBC catalog, subject to storage integration validation |
+| Historical storage | Prototype application-append-only Bronze under [ADR-002](adr/ADR-002-prototype-bronze-append-only.md); implemented Parquet/Iceberg Silver/Gold with PostgreSQL JDBC catalog |
 | Coordination | One canonical commit owner initially; staged workers, complete-generation acceptance and ordered serving activation; [data flow](data_flow.md) owns details |
 | Serving/monitoring | ClickHouse serving projection, Grafana dashboard and Prometheus metrics as the current design; validate with their modules |
 | Deployment | Small local sessions first; actual multi-node Kubernetes/cloud processing and storage later |
 
 ## Conditional choices and validation work
 
-Iceberg, JDBC catalog, S3-compatible endpoint and their runtime/connector versions remain an unverified combination. Validate them during M04 storage integration using the [existing compatibility cases](../planning/storage_compatibility_prototype.md). No full prototype or installed Spark stack is needed to begin a pure parser.
+The selected local Spark/Iceberg/PostgreSQL JDBC/SeaweedFS paths have executed compatibility and bounded pipeline evidence. The [Phase 2 overview](../modules/phase2.md) links the [verification/addendum](../../storage/docs/phase2-final-verification.md), including durable coverage and bounded repair results. Original [compatibility cases](../planning/storage_compatibility_prototype.md) remain requirements: full restore, broader fault/maintenance, runtime-artifact provenance and resource qualification are not established by passing local fixtures.
 
 Start with bounded recomputation. Exact 15m aggregate/membership cells and native state optimizations remain optional until [Experiment 2A](../planning/experiment_plan.md#experiment-2a--bounded-recomputation-cost-and-15m-optimization) shows a useful improvement with the same correctness. H1–H7 remain provisional experiment hypotheses, not measured SLOs. Do not build Candidate B in parallel or select additional products during Phase 1.
 

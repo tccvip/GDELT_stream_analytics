@@ -9,6 +9,7 @@ from storage.manifests import artifact, identity, serialize, sha256, verify_mani
 from storage.objects import Objects
 from storage.silver import Silver
 from storage.spark import execute, table_identity, committed_step
+from storage import repairs
 
 POLICY = 'm05-v1'
 WIDTHS = (15, 60, 1440)
@@ -242,28 +243,63 @@ class Gold:
         result = dict(windows=current, baselines=baseline, bursts=bursts)
         return {name: frame.withColumn('generation_id', F.lit(generation)).select(*[field.name for field in self.spark.createDataFrame([], SCHEMAS[name]).schema]) for name,frame in result.items()}
 
-    def run(self, ends, as_of, silver_head=None, fault=lambda stage: None):
+    def run(self, ends, as_of, silver_head=None, fault=lambda stage: None, *, selection_id=None, repair=None):
         ends = sorted(set(aligned(end) for end in ends))
         as_of = utc(as_of)
         if not ends or max(ends)>as_of:
             raise ValueError('Supply window ends at or before the explicit as-of clock')
         silver_head = silver_head or self.settings.namespace
+        if any(row.get('requires_rebuild') for row in self.control.rows('dirty')):
+            raise RuntimeError('Source resolution requires an approved isolated Silver rebuild/activation before Gold repair')
+        if repair:
+            work=self.control.get('repairs',repair['id'])
+            if not work or work['revision']!=repair['revision']:
+                raise ValueError('Repair plan invalidated before computation; retry the pending revision')
+            if work.get('completed_revision')==repair['revision']:
+                return self.control.get('operations',work['generation_id'])
         with self.control.owner('canonical'):
             if any(r['state']!='COMPLETE' and r.get('kind')!='gold-generation' for r in self.control.rows('operations')):
                 raise RuntimeError('Reconcile unfinished Silver operations before Gold')
             head,frames = Silver(self.settings,self.bronze,self.spark).read_head(silver_head)
             batch = self.control.get('operations',head['operation_id'])['batch_id']
             frozen = self.control.get('batches',batch)
-            versions = set(frozen['bound']['versions'])
+            versions = set(frozen['bound']['versions']) | set(head.get('source_versions', []))
             # Accumulated observations can reference earlier batches; never certify sources outside pinned input.
             versions.update(r.file_version_id for r in frames['observations'].select('file_version_id').distinct().toLocalIterator())
-            sources = self.control.rows('sources')
-            all_ends = sorted({end-timedelta(days=k) for end in ends for k in range(29)})
-            coverage = coverage_rows(all_ends,as_of,sources,versions)
+            # Freeze coverage and its independent revisions from one writer-fenced view.
+            with repairs.fence(self.control, versions, selection_id, repair):
+                sources = self.control.rows('sources')
+                all_ends = sorted({end-timedelta(days=k) for end in ends for k in range(29)})
+                coverage = coverage_rows(all_ends,as_of,sources,versions)
+                if selection_id:
+                    from storage.coverage import Coverage
+                    snapshot = Coverage(self.control).snapshot(selection_id)
+                    slots = {(r['source']['dataset'],r['source']['feed'],r['source']['slot']):r for r in snapshot['slots']}
+                    coverage = []
+                    for end in all_ends:
+                        for width in WIDTHS:
+                            for dataset in ('events','mentions','gkg'):
+                                missing, quality = 0, True
+                                for offset in range(width//15):
+                                    stamp=(end-timedelta(minutes=width)+timedelta(minutes=15*offset)).strftime('%Y%m%d%H%M%S')
+                                    for feed in ('main','translingual'):
+                                        row=slots.get((dataset,feed,stamp))
+                                        binding=row.get('binding') if row else None
+                                        present=bool(binding and row['acquisition'] in ('REGISTERED','EMPTY') and
+                                                     binding['source_version'] in versions and utc(binding['registered_at'])<=as_of)
+                                        missing+=int(not present)
+                                        quality &= bool(not row or row['quality_complete'])
+                                coverage.append((end,width,dataset,missing,missing==0,quality))
+                revision_bindings = repairs.bindings(self.control, silver_head, versions, selection_id)
             plan = {'policy': POLICY, 'silver_head': silver_head, 'silver_input': head,
                     'ends': [e.isoformat() for e in ends], 'as_of': as_of.isoformat(),
                     'namespace': self.namespace, 'artifact_digest': artifact()[1],
+                    'selection_id':selection_id, 'source_versions':sorted(versions),
+                    'revision_bindings':revision_bindings, 'repair':repair,
                     'coverage': [[e.isoformat(),w,d,m,s,q] for e,w,d,m,s,q in coverage]}
+            plan['dependencies']={'current_ends':plan['ends'],
+                 'training_ends':sorted({(end-timedelta(days=k)).isoformat() for end in ends for k in range(1,29)}),
+                 'corrects_generations':repairs.dependency_inventory(self.control,self.namespace)['generations'] if repair else []}
             generation = identity('gold-generation-v1',plan)
             if any(r['state']!='COMPLETE' and r['id']!=generation for r in self.control.rows('operations')):
                 raise RuntimeError('Reconcile unfinished canonical generation before starting another')
@@ -334,14 +370,32 @@ class Gold:
             record.update(generation_state='VALIDATED',manifest_ref=ref)
             self.control.put('operations',generation,record)
             fault('manifest')
-            with self.control.transaction():
-                if self.control.get('heads',silver_head)!=head or self.control.get('heads',self.head_key)!=record['expected_previous']:
-                    raise RuntimeError('Stale Gold candidate; accepted head/input changed')
+            with repairs.fence(self.control, versions, selection_id, repair), self.control.transaction():
+                stale = (self.control.get('heads',silver_head)!=head or
+                         self.control.get('heads',self.head_key)!=record['expected_previous'] or
+                         repairs.pending(self.control, plan, repair))
+                if stale:
+                    # Every write is already verified. This is a definite rejection, not an unknown commit.
+                    record.update(state='COMPLETE',generation_state='REJECTED',rejection_reason='STALE_REVISIONS',completed_at=now())
+                    self.control.put('operations',generation,record)
+                    if repair:
+                        work=self.control.get('repairs',repair['id'])
+                        work.update(state='PENDING',updated_at=now())
+                        for attempt in work['attempts']:
+                            if attempt['revision']==repair['revision']:
+                                attempt.update(state='REJECTED',generation_id=generation)
+                        self.control.put('repairs',work['id'],work)
+                    return record
                 pointer={'id':self.head_key,'kind':'gold-generation','operation_id':generation,
-                         'generation_id':generation,'manifest_ref':ref,'counts':{n:v['row_count'] for n,v in inventory.items()}}
+                         'generation_id':generation,'manifest_ref':ref,'counts':{n:v['row_count'] for n,v in inventory.items()},
+                         'selection_id':selection_id,'revision_bindings':revision_bindings}
                 record.update(state='COMPLETE',generation_state='ACCEPTED',counts=pointer['counts'],completed_at=now())
                 self.control.put('operations',generation,record)
                 self.control.put('heads',self.head_key,pointer)
+                repairs.complete(self.control,repair,generation)
+                outstanding=self.control.get('repairs','repair:'+self.head_key)
+                if not repair and outstanding and outstanding['state']!='COMPLETE':
+                    repairs.invalidate(self.control,'published-scope:'+generation,gold_head=self.head_key)
             fault('accepted')
             return record
 
@@ -356,6 +410,9 @@ class Gold:
         manifest=verify_manifest(self.objects.read(ref['uri']),ref['sha256'],'gdelt-gold-v1')
         if manifest['generation_id']!=pointer['generation_id'] or set(manifest['outputs'])!=set(OUTPUTS):
             raise RuntimeError('Gold manifest identity/inventory mismatch')
+        qualification = ('DURABLE_COVERAGE' if manifest['plan'].get('selection_id') else 'SOURCE_ONLY') if manifest['plan'].get('revision_bindings') else 'LEGACY_UNBOUND'
+        manifest={**manifest, 'revision_qualification':qualification, 'pending_correction':repairs.pending(self.control,manifest['plan']) or
+                  any(r['gold_head']==self.head_key and r['state']!='COMPLETE' for r in self.control.rows('repairs'))}
         frames={}
         for name,receipt in manifest['outputs'].items():
             table=receipt['table_identifier']

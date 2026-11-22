@@ -1,6 +1,6 @@
 # M04 storage foundation
 
-**Current closure status:** the practical Bronze → Silver → bounded Gold path passes fresh checks; original Phase 2 acceptance remains incomplete. See [final verification](docs/phase2-final-verification.md) for commands, counts and missing criteria.
+**Current closure status (2026-11-22):** the local Bronze → canonical Silver → bounded Gold path, durable coverage reconstruction and bounded correction/revision contracts have executed evidence. Original Phase 2 acceptance remains incomplete. Use the [project-level Phase 2 overview](../docs/modules/phase2.md) for the reading map and [verification/addendum](docs/phase2-final-verification.md) for commands, counts and remaining criteria.
 
 **Prototype decision, 2026-11-21:** SeaweedFS is retained. [ADR-002](../docs/architecture/adr/ADR-002-prototype-bronze-append-only.md) defines Bronze as **application-level append-only**, not storage-enforced immutable. Original bytes/checksums, deterministic versions, frozen batches and registration ordering remain required. Strict C06 is historical evidence, not a prototype gate. Follow [prototype setup and acceptance](docs/operations.md#prototype-bronze-append-only) before writing. M04c and then M05 follow practical M04b acceptance; M06 remains excluded. Older candidate/qualification statements below describe the recovered baseline.
 
@@ -18,6 +18,8 @@ storage/
   cli.py                      arguments, dispatch, resource lifetime
   config.py                   environment settings, pins and runtime checks
   control.py                  PostgreSQL progress, receipts and ownership
+  coverage.py                 frozen expected slots, dispositions and reconstruction
+  repairs.py                  bounded invalidation, dependency revisions and retry
   local.py                    Phase 1 atomic files/serialization/locks
   manifests.py                immutable identities, bytes and artifact hashing
   objects.py                  S3 conditional create, verify and spool
@@ -27,14 +29,15 @@ storage/
   publication.py              registered-source Kafka handoff
   normalize.py                pure canonical projection and typed equality
   silver.py                   archive execution, canonical writes and rebuild
+  gold.py                     bounded metrics, baselines and generation acceptance
   spark.py                    session, SQL metadata bridge and snapshot reads
   acceptance.py               opt-in service fixtures/evidence
   prepare.py                  manual candidate credential-file preparation
   build.py                    local-JAR-only metadata bridge compiler
   jvm/Commit.java             small Iceberg SQL metadata wrapper
-  sql/                        bootstrap.sql, control.sql, grants.sql
+  sql/                        bootstrap/control, owner grants, prerequisite migration
   compose.yaml, env.example   user-operated services and safe example settings
-  bronze-policy.json          candidate immutable-Bronze policy
+  bronze-policy.json          historical strict-policy evidence, not prototype enforcement
   requirements.txt            Python pins; includes root Kafka requirement
   runtime-versions.json       Python/JDK/Scala/Iceberg/JDBC/service pins
   docs/                       design, operations, audit and validation
@@ -44,16 +47,18 @@ storage/
 
 ## Runtime and one project environment
 
-The "Current validation" observations in this recovered-baseline table are historical. Current prototype execution evidence is in [validation](docs/validation.md#prototype-m04b-acceptance--2026-11-21); do not infer missing installed packages or a current storage blocker from the older observations.
+Runtime pins are read from the existing requirement files and `runtime-versions.json`;
+this table summarizes **dated evidence**, not current service availability. Full artifact
+provenance/resource/failure qualification remains subject to the original acceptance plan.
 
-| Component | Selected profile | Current validation |
+| Component | Selected profile | Recorded local evidence |
 | --- | --- | --- |
-| CLI/control Python | 3.14.4, existing `.venv` | Offline tests; S3/SQL clients missing |
-| Spark driver/workers | PySpark 4.1.3, Python 3.14.4 | PySpark absent; worker test NOT RUN |
-| JVM / Scala | JDK 17.0.21.0.3+1-1-26.04.1-Ubuntu / Scala 2.13.17 | Current native regression and prototype ingestion/rebuild passed with explicit JAVA_HOME |
-| Iceberg | 1.12.0, Spark `4.1_2.13`, matching AWS bundle | Integration/bridge NOT RUN |
-| PostgreSQL / JDBC | 16.10 / 42.7.8 | Service acceptance BLOCKED |
-| S3 candidate | SeaweedFS 4.53 | Policy/persistence/resource validation BLOCKED |
+| Python | 3.14.4, existing `.venv` | Offline suite and SQL/S3 clients exercised |
+| Spark / Scala | PySpark 4.1.3 / Scala 2.13.17 | Native Silver/Gold commits, snapshots, worker and numerical fixtures |
+| JVM | 17.0.21.0.3+1-1-26.04.1-Ubuntu | Pinned existing JDK; native regressions passed with explicit JAVA_HOME |
+| Iceberg | 1.12.0, Spark `4.1_2.13`, matching AWS bundle | Native metadata bridge and local S3/JDBC paths exercised |
+| PostgreSQL / JDBC | 16.10 / 42.7.8 | Separate control/catalog paths and actual reconnect reconstruction tested |
+| Object storage | SeaweedFS 4.53 | Application append-only archive/readback paths tested; no backend immutability claim |
 
 Python 3.14 support is explicit in [Spark 4.1](https://spark.apache.org/releases/spark-release-4.1.0.html); its documented JVM choices are [Java 17/21](https://spark.apache.org/docs/4.1.3/index.html). The project pins Java 17 for reproducibility. [Iceberg's support matrix](https://iceberg.apache.org/multi-engine-support/) includes the selected Spark line. These upstream statements do not prove this project's full stack works.
 
@@ -73,19 +78,16 @@ Non-Spark CLI commands need their S3/PostgreSQL/Kafka clients, not Java or PySpa
 
 Follow [operations](docs/operations.md) to select the existing JDK 17, prepare missing dependencies manually when ready, configure scoped credentials from `env.example`, and load your existing local settings. Do not overwrite existing configuration. The builder reuses a local matching Iceberg runtime JAR and requires its publisher SHA-256; it never downloads Spark, Java or dependencies.
 
-The **user** starts PostgreSQL and the candidate S3 service manually using the supplied Compose profile, then applies the SQL grants and validates the Bronze policy. Kafka is required only for publication integration. The agent does not operate these services. After those prerequisites and credential selection, supported workflows are:
+The **user** starts PostgreSQL and the retained SeaweedFS service manually using the supplied Compose profile, then applies the reviewed SQL setup/grants and verifies prototype access. The historical strict policy is not a required prototype policy; follow the exact existing-state safeguards in the runbook. Kafka is required only for publication integration. The agent does not operate these services. After setup, use the authoritative walkthrough for the operation you need:
 
-```bash
-python -m storage promote --root .local-data
-python -m storage inspect sources
-python -m storage freeze history_001 --versions VERSION_ID
-python -m storage publish VERSION_ID --epoch DESTINATION_EPOCH
-python -m storage ingest history_001
-python -m storage rebuild history_001 --candidate-namespace silver_rebuild_001
-python -m storage inspect operations
-```
+- [M04 first run](docs/operations.md#minimal-first-run-walkthrough): promote completed landing registrations, inspect actual version IDs, freeze, ingest and verify pinned Silver.
+- [Durable Kafka publication](docs/operations.md#durable-publication): a separate optional branch, not a prerequisite for bounded Silver ingestion.
+- [Coverage and bounded repair](docs/phase2-prerequisites.md): reviewed additive setup, frozen expected slots, SQL reconstruction and revision-bound recomputation. Current ingest/Gold paths require these tables even without `--selection-id`.
+- [M05 Gold](docs/m05-operations.md): bounded windows/baselines and accepted-generation inspection.
+- [Rebuild/recovery](docs/operations.md#rebuild-and-fail-closed-recovery): matching artifacts, isolated candidates and explicit stopped-owner procedures.
 
-Replace IDs with inspected values. Promotion must finish durable registration before publication. `M04_REQUIRE_DURABLE=1` gates the legacy local publisher; use the M04 entry point for durable work. Rebuild activation, stopped-owner release and reconciliation require the checks described in the runbook. Refactored source has a new artifact digest: keep old frozen batches with their pinned revision or freeze a new batch.
+Never edit an existing frozen binding to match newer source. Keep historical batches with
+their pinned artifact; documentation edits do not change that artifact.
 
 ## Tests and evidence
 
@@ -98,9 +100,9 @@ python -m unittest discover -s tests -p test_storage_runtime.py -v
 python -m compileall -q ingestion storage tests
 ```
 
-These run offline fixtures/doubles; live-source, broker and Spark-worker tests are opt-in. Service-dependent C01–C09/B/S/R cases remain NOT RUN/BLOCKED until prerequisites exist. [Validation](docs/validation.md) lists exact results and manual commands; [operations](docs/operations.md#validation-commands-and-limitations) explains the acceptance procedures. A skipped test is not a pass.
+These run offline fixtures/doubles; live-source, broker and Spark-worker tests are opt-in. Selected C01–C09/B/S/R paths have recorded local execution; full restart/restore, broader faults and maintenance are still unqualified. Historical C06 remains FAIL / INCOMPLETE. [Validation](docs/validation.md) lists exact results and manual commands; [operations](docs/operations.md#validation-commands-and-limitations) explains the acceptance procedures. A skipped test is not a pass.
 
-Design references: [architecture](docs/architecture.md), [data contracts](docs/data-contracts.md), [recovery and consistency](docs/recovery-and-consistency.md), [implementation order](docs/implementation-plan.md). **Approved design baseline** describes required behavior; **initial hypotheses** describe unmeasured layouts/resource settings; **deferred/future work** includes remaining full M05 acceptance, M06 and later distributed validation. No production readiness or end-to-end exactly-once guarantee is claimed.
+Design references: [architecture](docs/architecture.md), [data contracts](docs/data-contracts.md), [recovery and consistency](docs/recovery-and-consistency.md), [implementation order](docs/implementation-plan.md). **Approved design baseline** describes required behavior; **initial hypotheses** describe unmeasured layouts/resource settings; incomplete qualification includes representative real historical baselines, full restore/maintenance and broader broker/driver faults. No production readiness or end-to-end exactly-once guarantee is claimed.
 
 ## M05 bounded Gold
 

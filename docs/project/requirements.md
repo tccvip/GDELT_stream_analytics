@@ -27,6 +27,8 @@ Status: coursework constraints preserved from the user brief; acceptance details
 | R21 | Fault-tolerance experiments | Worker/consumer termination; loss/duplicate checks, checkpoints, offsets and recovery time; explain observed semantics |
 | R22 | Data-volume investigation | Measured dataset selection and size accounting; aim for about 20–100 GB processed, or explicitly justify a smaller distributed workload |
 
+The prototype-specific [ADR-002](../architecture/adr/ADR-002-prototype-bronze-append-only.md) explicitly substitutes application append-only Bronze for storage-enforced immutability locally. It does not waive integrity, provenance, analytical correctness or the original recovery criteria. [Phase 2 status](../modules/phase2.md) distinguishes that accepted amendment from incomplete qualification. The original requirement inventory above is preserved.
+
 ## Constraints and gates
 
 Architecture discovery and approval are complete under [ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md). Proceed module by module: scoped design → implementation → independent tests → integration tests → relevant performance evaluation → documentation → commit only if requested. Do not silently change the working architecture or data semantics; significant architectural changes use ADRs.

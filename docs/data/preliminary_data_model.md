@@ -1,6 +1,6 @@
 # Preliminary data model and contracts
 
-Status: working data contracts for Candidate A under [accepted ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md). Implement and refine the fields needed by each module against actual source files/tests. Canonical Silver remains a later phase; the local parsers and intermediate flow below are implemented. The [roadmap](../planning/development_roadmap.md#first-task--m02-offline-events-row-parser) scopes the first Events parser; no complete mapping is required before starting it.
+Status: working data contracts for Candidate A under [accepted ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md). Implement and refine the fields needed by each module against actual source files/tests. Canonical Silver and bounded Gold are implemented; [Phase 2 contracts](../../storage/docs/data-contracts.md) and the [overview](../modules/phase2.md) describe their physical tables and current qualification. The logical table inventory below is a design model, not a claim that each projection is materialized. The [roadmap](../planning/development_roadmap.md#first-task--m02-offline-events-row-parser) scopes the first Events parser; no complete mapping is required before starting it.
 
 ## Source population and file identity
 

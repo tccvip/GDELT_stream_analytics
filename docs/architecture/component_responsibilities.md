@@ -1,6 +1,6 @@
 # Component responsibilities and interfaces
 
-Status: module boundaries for Candidate A under [accepted ADR-001](adr/ADR-001-spark-hybrid-baseline.md). Begin with M02's offline Events parser in the [roadmap](../planning/development_roadmap.md#first-task--m02-offline-events-row-parser), then integrate incrementally. These are responsibilities, not necessarily separate deployed services; the canonical commit owner is a role within the Spark/control modules.
+Status: module boundaries for Candidate A under [accepted ADR-001](adr/ADR-001-spark-hybrid-baseline.md). The [Phase 2 overview](../modules/phase2.md) records implemented module relationships and evidence; the [roadmap](../planning/development_roadmap.md) retains the original sequence. These are responsibilities, not necessarily separate deployed services; the canonical commit owner is a role within the Spark/control modules.
 
 | Module | Owns | Inputs → outputs | Independent validation |
 | --- | --- | --- | --- |
@@ -17,15 +17,17 @@ Status: module boundaries for Candidate A under [accepted ADR-001](adr/ADR-001-s
 
 Monitoring hooks and configuration contracts begin with each module; M09 does not defer all observability until the end. M10 defines portability interfaces early and implements infrastructure only in an authorized later phase.
 
+Phase 2 also persists frozen selections and per-slot acquisition/publication evidence in application SQL. Bounded M05 repairs own conservative dependency invalidation and revision-bound recomputation; see [implemented prerequisite contracts](../../storage/docs/phase2-prerequisites.md). These are not consumer-completion or continuous-scheduling features.
+
 ## Control-plane boundaries
 
 The ingestion ledger owns expected files and publication progress, not analytical truth. The catalog or committed file manifests own table visibility. Kafka owns log offsets within retention. Canonical Silver owns deduplicated input facts. Gold owns analytical generations and baseline provenance. Serving is a disposable projection. The dashboard has read-only query access and must not contain hidden correction logic.
 
 Canonical Gold objects alone are candidates; the control ledger's conditional accepted head grants analytical publication, and a verified activation grants serving visibility. [Writer ownership/fencing](data_flow.md#writer-ownership-and-fencing) is normative: only one canonical commit owner initially, staging-only parallel workers, and no failover while the old writer may still commit. Iceberg table-level optimistic concurrency does not enforce application window ownership. Budget and observe commit-owner queue time alongside distributed task time.
 
-One PostgreSQL process may host separate control and catalog schemas in Candidate A. That simplifies local operations but creates a shared availability dependency; document backups/restore and separate logical permissions. Do not add a REST catalog, schema registry, workflow platform or custom API merely to create service boundaries.
+The local implementation uses one PostgreSQL server with separate control and Iceberg catalog databases and credentials; application tables reside in the control database's `m04` schema. That simplifies local operations but creates a shared availability dependency; document backups/restore and separate logical permissions. Do not add a REST catalog, schema registry, workflow platform or custom API merely to create service boundaries.
 
-The [Phase 2 storage design](../../storage/README.md) records approved contracts and tested bounded M04/M05 paths; [final verification](../../storage/docs/phase2-final-verification.md) separates these from incomplete recovery/correction/restore acceptance. The M04 durable entry point uses PostgreSQL application progress; standalone Phase 1 uses local files. M04b producer completion is distinct from future M06 processing/checkpoint proof. Independent staging workers lack canonical write credentials; owner-managed write executors need scoped canonical data-file access under the owner's job.
+The [Phase 2 storage design](../../storage/README.md) records approved contracts and tested bounded M04/M05 paths; [final verification/addendum](../../storage/docs/phase2-final-verification.md) records locally verified expected-coverage reconstruction and bounded correction revisions while preserving incomplete historical-baseline, full restore/maintenance and broader fault qualification. The [Phase 2 overview](../modules/phase2.md) is the module reading map. The M04 durable entry point uses PostgreSQL application progress; standalone Phase 1 uses local files. M04b producer completion is distinct from future M06 processing/checkpoint proof. Independent staging workers lack canonical write credentials; owner-managed write executors need scoped canonical data-file access under the owner's job.
 
 ## Contract review checklist
 

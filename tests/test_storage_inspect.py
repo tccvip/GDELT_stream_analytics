@@ -56,6 +56,8 @@ RECORDS = {
               'receipts': {'events': RECEIPT}, 'old_snapshot_vector': {'events': RECEIPT}},
 }
 
+RECORDS.update(selections={'id':'selection','bound':{'expected':[]}}, coverage={'id':'slot','selection_id':'selection','revision':0,'acquisition':'MISSING'}, repairs={'id':'repair','state':'PENDING','revision':1})
+
 
 class InspectPresentationTests(unittest.TestCase):
     def invoke(self, table, rows, *options):
@@ -87,6 +89,8 @@ class InspectPresentationTests(unittest.TestCase):
             'heads': {'namespace': 'candidate', 'operation_id': 'operation-1'},
             'owners': {'state': 'RUNNING', 'token': 't' * 32, 'epoch': 2},
             'dirty': {'requires_rebuild': True, 'selected_version': 'version-1'},
+            'selections': {'expected_slots':0}, 'coverage':{'acquisition':'MISSING','revision':0},
+            'repairs':{'state':'PENDING','revision':1},
         }
         for table in TABLES:
             with self.subTest(table=table):

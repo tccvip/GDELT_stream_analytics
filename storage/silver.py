@@ -57,6 +57,8 @@ def activate_rebuild(control, bronze, candidate_namespace, expected_operation):
         result = {**candidate, 'namespace': candidate_namespace,
                   'previous': current, 'id': 'active-silver'}
         control.put('heads', 'active-silver', result)
+        from storage.repairs import invalidate
+        invalidate(control,'activate:'+candidate['operation_id'],silver_head='active-silver')
         for dirty in control.rows('dirty'):
             if dirty.get('requires_rebuild'):
                 dirty.update(requires_rebuild=False, resolved_by=candidate['operation_id'])
@@ -247,9 +249,14 @@ class Silver:
                             'scope': 'all windows depending on this snapshot vector',
                             'old_snapshot_vector': record['base_snapshots'],
                             'receipts': record['receipts'], 'batch_id': batch_id})
+                    previous_head=self.control.get('heads',self.settings.namespace)
+                    source_versions=sorted(set(manifest['versions'])|set((previous_head or {}).get('source_versions',[])))
                     self.control.put('heads', self.settings.namespace, {'id': self.settings.namespace,
                         'operation_id': operation, 'snapshot_vector': record['receipts'],
-                        'counts': counts, 'canonical_counts': canonical_counts})
+                        'counts': counts, 'canonical_counts': canonical_counts,'source_versions':source_versions})
+                    # Even a no-op fact commit can add valid-empty/source evidence to the pinned input.
+                    from storage.repairs import invalidate
+                    invalidate(self.control, 'silver:'+operation, silver_head=self.settings.namespace)
                 return record
             except BaseException as exc:
                 record = self.control.get('operations', operation)

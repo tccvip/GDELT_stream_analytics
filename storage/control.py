@@ -6,7 +6,7 @@ from pathlib import Path
 import uuid
 from storage.local import now
 
-TABLES = ('sources', 'batches', 'publications', 'operations', 'heads', 'owners', 'dirty')
+TABLES = ('sources', 'batches', 'publications', 'operations', 'heads', 'owners', 'dirty', 'selections', 'coverage', 'repairs')
 
 
 class Control:
@@ -23,7 +23,18 @@ class Control:
     def initialize(self):
         with self.connection.transaction():
             self.connection.execute(Path(__file__).with_name('sql').joinpath('control.sql').read_text())
+            self.initialize_prerequisites()
             self.connection.execute(Path(__file__).with_name('sql').joinpath('owner-access.sql').read_text())
+
+    def initialize_prerequisites(self):
+        with self.connection.transaction():
+            self.connection.execute(Path(__file__).with_name('sql').joinpath('phase2-prerequisites.sql').read_text())
+
+    def require_prerequisites(self):
+        row = self.connection.execute("SELECT to_regclass('m04.selections') s, "
+                                      "to_regclass('m04.coverage') c, to_regclass('m04.repairs') r").fetchone()
+        if not all(row.values()):
+            raise RuntimeError('Apply the reviewed storage/sql/phase2-prerequisites.sql migration before this workflow')
 
     def get(self, table, key):
         self._table(table)

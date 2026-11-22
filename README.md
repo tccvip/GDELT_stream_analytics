@@ -1,10 +1,10 @@
 # Global News Event Stream Analytics with GDELT
 
-Candidate A is the accepted Spark hybrid architecture under [ADR-001](docs/architecture/adr/ADR-001-spark-hybrid-baseline.md). Phase 0 is complete. Phase 1 implements local ingestion, immutable Bronze, Kafka publication and historical replay. Spark, Silver/Gold, analytics and distributed deployment remain later work; storage compatibility and performance optimizations remain conditional.
+Candidate A is the accepted Spark hybrid architecture under [ADR-001](docs/architecture/adr/ADR-001-spark-hybrid-baseline.md). Phase 0 is complete. Phase 1 implements local ingestion, Kafka publication and historical replay. Phase 2 implements verified remote Bronze, canonical Spark/Iceberg Silver, bounded Gold, durable coverage reconstruction and bounded corrections. Full Phase 2 acceptance remains incomplete; local evidence is distinct from distributed or production qualification.
 
 For the coursework prototype, [ADR-002](docs/architecture/adr/ADR-002-prototype-bronze-append-only.md) explicitly retains SeaweedFS with an application append-only Bronze convention. "Immutable Bronze" is not a storage-enforced guarantee. Historical C06 failures are preserved and do not block prototype M04b/M04c/M05 progress.
 
-M04 has [application workflows and manual setup](storage/docs/operations.md) for Bronze and canonical Silver. Practical Bronze handoff and native Silver ingest/retry/rebuild tests have [passed on existing services](storage/docs/validation.md); full recovery/restore acceptance remains incomplete. The [final Phase 2 verification](storage/docs/phase2-final-verification.md) confirms the practical path but leaves original correction/recovery/restore criteria open. This is not a distributed-readiness claim; bounded [Gold/M05](storage/docs/m05-operations.md) is now implemented; continuous M06 processing remains unimplemented.
+M04 has [application workflows and manual setup](storage/docs/operations.md) for Bronze and canonical Silver. Practical Bronze handoff and native Silver ingest/retry/rebuild tests have [passed on existing services](storage/docs/validation.md); full recovery/restore acceptance remains incomplete. The [final Phase 2 verification and 2026-11-22 addendum](storage/docs/phase2-final-verification.md) record tested coverage/correction contracts and the remaining historical-baseline, restore, maintenance and broader fault-qualification gaps. This is not a distributed-readiness claim; bounded [Gold/M05](storage/docs/m05-operations.md) is now implemented; continuous M06 processing remains unimplemented.
 
 ## Phase 1 ingestion
 
@@ -33,7 +33,9 @@ Run from the repository root using `python3 -m ingestion`; prepare the environme
 | Current work sequence and first module | [Development roadmap](docs/planning/development_roadmap.md) |
 | Later workload investigation | [Profiling procedure](docs/planning/gdelt_workload_profiling.md) |
 | Storage integration validation | [Compatibility prototype](docs/planning/storage_compatibility_prototype.md) |
-| M04 code and Phase 2 design; service acceptance pending | [Storage module](storage/README.md) |
+| Phase 2 scope, module relationships and documentation map | [Phase 2 overview](docs/modules/phase2.md) |
+| Storage implementation and detailed runbooks | [Storage module](storage/README.md) |
+| Phase 2 executed evidence and outstanding acceptance | [Final verification and addendum](storage/docs/phase2-final-verification.md) |
 | Quantitative experiments and recovery evaluation | [Experiment plan](docs/planning/experiment_plan.md) |
 
 [Candidates](docs/architecture/architecture_candidates.md) and [comparison](docs/architecture/architecture_comparison.md) preserve Phase 0 decision history and diagrams. The old [Phase 0 completion plan](docs/planning/phase0_completion_plan.md) is superseded and imposes no entry requirements. Significant architecture changes use ADRs; routine implementation choices and contract clarifications belong with the relevant module, tests and existing specifications.

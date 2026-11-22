@@ -6,98 +6,9 @@
 
 ## Components and data flow
 
-These blocks show the target architecture. M04 and minimum bounded M05 paths are implemented and tested locally; broader correction/restore requirements and M06 remain uncompleted target work. Arrows show data movement; the separate PostgreSQL links show metadata/control coordination, not a shared transaction.
+The project-level [data-flow document](../../docs/architecture/data_flow.md) owns the end-to-end diagram; the [Phase 2 overview](../../docs/modules/phase2.md) owns the module reading map. The bounded Bronze → Silver → Gold path, SQL expected coverage and durable corrections are implemented with local evidence. Full historical-baseline, restore/maintenance and broader fault qualification remain incomplete.
 
-```text
-                      +--------------------------------------+
-                      | GDELT manifests and ZIP archives     |
-                      | Historical and incremental sources   |
-                      +--------------------------------------+
-                                          |
-                                          v
-                      +--------------------------------------+
-                      | Phase 1 discovery / download         |
-                      | ZIP and checksum validation          |
-                      +--------------------------------------+
-                                          |
-                                          v
-                      +--------------------------------------+
-                      | Local landing / spool                |
-                      +--------------------------------------+
-                                          |
-                                          v
-                      +--------------------------------------+
-                      | M04: verified, registered Bronze     |
-                      | Original ZIPs + immutable manifests  |
-                      | SeaweedFS prototype / ordinary S3    |
-                      +--------------------------------------+
-                                          |
-                    +---------------------+---------------------+
-                    |                                           |
-                    v                                           v
-+--------------------------------------+    +--------------------------------------+
-| Spark batch: direct Bronze reads     |    | Registered-source parser/publisher   |
-| Historical / backfill / rebuild      |    | Historical OR incremental sources    |
-+--------------------------------------+    +--------------------------------------+
-                    |                                           |
-                    v                                           v
-                    |                       +--------------------------------------+
-                    |                       | Kafka topics                         |
-                    |                       | Transport, buffering, replay         |
-                    |                       +--------------------------------------+
-                    |                                           |
-                    v                                           v
-                    |                       +--------------------------------------+
-                    |                       | M06: Spark Structured Streaming      |
-                    |                       | Micro-batches / recovery [future]    |
-                    |                       +--------------------------------------+
-                    |                                           |
-                    +---------------------+---------------------+
-                                          |
-                                          v
-                      +--------------------------------------+
-                      | Shared canonical owner Spark driver  |
-                      | Silver normalization / commit path   |
-                      +--------------------------------------+
-                                          |
-                                          v
-                      +--------------------------------------+
-                      | Canonical Silver                     |
-                      | Parquet-backed Iceberg tables        |
-                      +--------------------------------------+
-                                          |
-                                          v
-                      +--------------------------------------+
-                      | M05: bounded Spark analytics         |
-                      | Owner-controlled Gold writes         |
-                      | [future]                             |
-                      +--------------------------------------+
-                                          |
-                                          v
-                      +--------------------------------------+
-                      | Gold candidates [future]             |
-                      | Parquet-backed Iceberg tables        |
-                      +--------------------------------------+
-                                          |
-                                          v
-                      +--------------------------------------+
-                      | M05: validate + accept generation    |
-                      | Readers pin recorded snapshots       |
-                      | [future]                             |
-                      +--------------------------------------+
-
-Metadata/control links (not source-row transport):
-
-+--------------------------------------+     +--------------------------------------+
-| PostgreSQL JDBC catalog              | <-> | Iceberg table commits and reads      |
-| Iceberg registration / references    |     | Silver / future Gold                 |
-+--------------------------------------+     +--------------------------------------+
-
-+--------------------------------------+     +--------------------------------------+
-| PostgreSQL application control       | <-> | Acquisition / publisher / owner      |
-| Progress / receipts / pointers       |     | Generation readers [M05 future]      |
-+--------------------------------------+     +--------------------------------------+
-```
+The component boundaries below describe the storage module. Arrows/target paths in the remaining diagrams do not imply a shared transaction or implemented continuous processing.
 
 Bronze, staging and Iceberg objects use the S3 endpoint. PostgreSQL data files/backups have their own persistence requirements. Catalog metadata files reside with Iceberg objects; catalog registration/current metadata references reside in PostgreSQL. An object prefix called `catalog/` is not a catalog implementation.
 
@@ -109,7 +20,7 @@ Bronze, staging and Iceberg objects use the S3 endpoint. PostgreSQL data files/b
 | Parquet | Columnar data-file format; not a table transaction mechanism |
 | Iceberg | Individual-table commits, snapshots, schema/partition evolution and maintenance using supported APIs |
 | PostgreSQL JDBC catalog | Authoritative table registration and metadata references through Iceberg APIs |
-| PostgreSQL application control | Durable acquisition/publication progress, operation receipts, snapshot vectors, dirty work and accepted-generation pointers |
+| PostgreSQL application control | Durable acquisition/publication progress, frozen expected selections and coverage, operation receipts, snapshot vectors, dirty work/repair revisions and accepted-generation pointers |
 
 Atomicity boundaries are defined in [recovery and consistency](recovery-and-consistency.md#guarantee-boundaries). Iceberg commits, S3 uploads, Kafka acknowledgements and application-control transactions do not form one transaction.
 
@@ -199,11 +110,11 @@ Arrows in this diagram indicate module dependencies and implementation order.
 
 M04a uses disposable fixtures to prove a storage/runtime combination, permissions and commit-metadata support. It does not implement ingestion state machines or canonical business processing. M04b owns remote Bronze and producer publication completion. M04c owns canonical facts, operation reconciliation and rebuild. M05 owns the bounded analytical reference, correction dependencies and coherent Gold publication. Infrastructure roles need not become separate services.
 
-## Object-store candidate and portability
+## Object storage and portability
 
 **Selected prototype backend:** SeaweedFS ordinary S3 is retained under ADR-002. Current tested paths and remaining image-provenance/restore qualification are recorded in the [final verification](phase2-final-verification.md). Its Apache-2.0 source, published binaries/containers and combined local deployment are practical reasons to evaluate it. They are not compatibility or resource measurements. Record the exact release, source revision, image digest or binary checksum, license/notice files and retrieval/build provenance before use. Candidate versions are loaded by [config.py](../config.py) from [runtime-versions.json](../runtime-versions.json) and [Python requirements](../requirements.txt); selected local paths have passed service checks, while the full acceptance matrix remains incomplete. [Official SeaweedFS distribution and license](https://github.com/seaweedfs/seaweedfs).
 
-Exclude SeaweedFS-specific Iceberg catalogs, table buckets and automatic table management. Use ordinary buckets and the preferred PostgreSQL JDBC catalog. Select only the required S3 operations and test them against the pinned artifact. A failed prototype may motivate another S3 backend; report the failure and review the replacement without redesigning the Spark baseline.
+Exclude SeaweedFS-specific Iceberg catalogs, table buckets and automatic table management. Use ordinary buckets and the existing PostgreSQL JDBC catalog. Select only the required S3 operations and test them against the pinned artifact. No backend replacement is part of this prototype decision; report unsupported semantics as limitations rather than reopening backend selection during ordinary operation.
 
 Endpoint, region, credentials, bucket names, warehouse location and scratch paths are external configuration. The current Python client and native FileIO both set path-style access to true; this baseline does not expose a path-style configuration switch. Avoid provider-specific object version IDs as source identities. Iceberg S3FileIO, raw-archive I/O and future checkpoint I/O may use different connectors; one passing path does not validate the others. [Iceberg object FileIO](https://iceberg.apache.org/docs/latest/aws/).
 
@@ -211,7 +122,7 @@ Cloud migration must verify object checksums and catalog references. Iceberg met
 
 ## PostgreSQL separation
 
-One local PostgreSQL server may host both responsibilities, using separate databases or schemas and separate credentials/grants. Catalog credentials are consumed through Iceberg; application SQL modifies only its control schema. Never update JDBC catalog internal tables directly, including during recovery. Independent workers cannot mutate canonical catalog/control state. Read-only roles cannot accept generations. [JDBC catalog requirements](https://iceberg.apache.org/docs/latest/jdbc/).
+One local PostgreSQL server may host both responsibilities, using the existing separate control/catalog databases and credentials/grants. Catalog credentials are consumed through Iceberg; application SQL modifies only its control schema. Never update JDBC catalog internal tables directly, including during recovery. Independent workers cannot mutate canonical catalog/control state. Read-only roles cannot accept generations. [JDBC catalog requirements](https://iceberg.apache.org/docs/latest/jdbc/).
 
 This shared server is an availability dependency, not a distributed transaction coordinator. Backup/restore must cover both logical stores plus referenced objects; restoring one without reconciliation can invalidate receipts and pointers.
 
@@ -223,8 +134,8 @@ Use configured disk-backed scratch for substantive intermediates; `/tmp` may be 
 
 ## Existing-document clarifications
 
-- Phase 1's “immutable Bronze” is implemented locally; broader diagrams describe the durable target, not existing remote storage.
+- Phase 1 landing is local. M04 remote Bronze is implemented and verified for the tested application append-only path; neither local nor remote naming conventions enforce storage immutability.
 - M03 stores row delivery offsets locally, but has no explicit durable completed-file barrier interface. M04b supplies that interface.
 - Earlier “workers are staging-only” language means independent jobs; owner-managed Spark write executors need data-file write access.
 - The older Phase 2 roadmap shorthand omitted explicit durable-Bronze ownership; M04a/b/c makes it explicit without creating another top-level module.
-- Field-by-field typed equality, exact runtime pins, retention durations and numerical resource limits still require implementation evidence. Existing metric/window definitions remain linked authorities, not duplicated definitions here.
+- Typed equality and pinned-runtime/native-operation fixtures have local evidence. Retention durations, full restore/maintenance and measured resource/distributed qualification remain incomplete. Metric/window definitions stay in their linked authorities.

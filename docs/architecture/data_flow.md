@@ -1,6 +1,6 @@
 # End-to-end data flow, consistency and recovery
 
-**Architecture baseline:** accepted [ADR-001: Spark hybrid](adr/ADR-001-spark-hybrid-baseline.md). **Implementation status refreshed: 2026-11-21; design contracts retained.** This is the single end-to-end data-flow document. It combines the system overview with the detailed consistency and recovery design; target diagrams and protocols do not assert an operational pipeline.
+**Architecture baseline:** accepted [ADR-001: Spark hybrid](adr/ADR-001-spark-hybrid-baseline.md). **Implementation status refreshed: 2026-11-22; design contracts retained.** This is the single end-to-end data-flow document. It combines the system overview with the detailed consistency and recovery design; target diagrams and protocols do not assert an operational pipeline.
 
 **Both historical and incremental data can pass through Kafka.** Both originate in source archives, and both can be registered in durable Bronze. Historical bulk processing also has a direct Bronze-to-Spark batch path. Bronze is the authoritative raw reconstruction source; Kafka is transport, buffering and controlled replay within retention.
 
@@ -9,8 +9,8 @@
 Diagram labels distinguish evidence from design:
 
 - `[I]` Implemented Phase 1 behavior with local test/run evidence; no claim that services are currently running.
-- `[D]` M04 path with local service evidence and remaining full acceptance gaps; see [final verification](../../storage/docs/phase2-final-verification.md).
-- `[P]` Target capability. Minimum bounded M05 is now implemented; broader M05 obligations and continuous/serving paths remain planned. Consult the status table below rather than treating every target block as implemented.
+- `[D]` Implemented bounded Phase 2 path with local service evidence and remaining full acceptance gaps; see [final verification/addendum](../../storage/docs/phase2-final-verification.md) and the [Phase 2 reading map](../modules/phase2.md).
+- `[P]` Target capability outside the implemented bounded path. M05, durable coverage and bounded correction revisions have local evidence; full qualification remains incomplete. Consult the status table rather than interpreting target blocks as implemented.
 - Solid arrows move data. Dotted arrows exchange catalog references or application control state.
 
 ```text
@@ -35,7 +35,7 @@ Diagram labels distinguish evidence from design:
                  +------------------------------------------+
                  | Durable Bronze: SeaweedFS/S3 [D]         |
                  | Original ZIPs and manifests              |
-                 | SeaweedFS candidate, unvalidated         |
+                 | Application append-only prototype       |
                  +------------------------------------------+
                                        |
                   +--------------------+---------------------+
@@ -81,13 +81,13 @@ Diagram labels distinguish evidence from design:
                   |
                   v
 +----------------------------------+
-| M05 bounded Spark analytics [P]  |
+| M05 bounded Spark analytics [D]  |
 | 15m / 1h / 24h, baselines        |
 +----------------------------------+
                   |
                   v
 +----------------------------------+
-| Gold: Iceberg / Parquet [P]      |
+| Gold: Iceberg / Parquet [D]      |
 | Complete accepted generations    |
 +----------------------------------+
                   |
@@ -106,13 +106,13 @@ Diagram labels distinguish evidence from design:
 
 Silver and Gold data files and Iceberg metadata files also reside in S3-compatible object storage. They are separate curated datasets, not additions to the original Bronze ZIPs. Spark computes transformations; Iceberg defines table state over those files. PostgreSQL does not store the news payload as the analytical warehouse.
 
-Application control also accompanies acquisition, publication and future analytical/serving acceptance; those exchanges carry progress and references, not news payloads.
+Application control accompanies acquisition, producer publication, expected coverage, bounded repairs and accepted analytical generations; those exchanges carry progress and references, not news payloads. Serving acceptance remains a separate target.
 
-The catalog and application-control boxes are two logical responsibilities. They may share one PostgreSQL server, with separate databases/schemas and credentials. The catalog supports Silver and future Gold table access; app control accompanies the workflow rather than acting as another data-processing stage.
+The catalog and application-control boxes are two logical responsibilities. The local implementation shares one PostgreSQL server, with separate control/catalog databases and credentials. The catalog supports Silver and Gold table access; app control accompanies the workflow rather than acting as another data-processing stage.
 
 ## Historical acquisition, bulk processing and replay
 
-Historical acquisition selects a fixed range of upstream archives. The following diagram shows target paths; current local/draft boundaries are stated below. After common validation and registration, choose the processing path appropriate to the task:
+Historical acquisition selects a fixed range of upstream archives. The following diagram shows target paths; current implemented/target boundaries are stated below. After common validation and registration, choose the processing path appropriate to the task:
 
 ```text
 +---------------------------+
@@ -155,7 +155,7 @@ Historical acquisition selects a fixed range of upstream archives. The following
 
 **Kafka path:** use for paced historical replay, transport testing, downstream processing and recovery scenarios that require a replayed log. Replaying old data does not turn it into newly observed news: preserve its source observation timestamps and provenance. Keep intentional replay isolated from live traffic using the configured topic/epoch policy. Cross-partition consumption has no global file ordering.
 
-**Current boundary:** the implemented Phase 1 `historical` command stops at validated **local** archives. Its `replay` command publishes registered local archives to Kafka without downloading them again. The M04 draft separately promotes local archives and publishes remotely registered sources; neither that remote handoff nor Spark historical rebuild has real service acceptance evidence yet. The generic M04 publisher accepts registered source versions regardless of historical/incremental origin; the existing Phase 1 range-selection replay interface is still local-backed.
+**Current boundary:** the implemented Phase 1 `historical` command stops at validated **local** archives. Its `replay` command publishes registered local archives to Kafka without downloading them again. M04 promotes local archives and publishes remotely registered sources; those paths and an isolated Spark rebuild have dated local service evidence in the [verification report](../../storage/docs/phase2-final-verification.md). Full restore and broader failure qualification remain incomplete. The generic M04 publisher accepts registered source versions regardless of historical/incremental origin; the existing Phase 1 range-selection replay interface is still local-backed.
 
 ## Incremental acquisition and continuous processing
 
@@ -202,7 +202,7 @@ Kafka carries accepted row envelopes referencing source identity, source version
 
 Historical and streaming transformations must converge on the **same canonical Silver tables and identity/conflict rules**. They must not create competing batch/stream truth tables or add overlapping results together. The canonical owner controls commits from both paths; independent staging workers do not publish canonical changes.
 
-**Current boundary:** Phase 1 incremental ingestion is a one-shot local acquisition/publication workflow; repeated polling requires scheduling. The M04 durable-mode entry point uses draft remote registration/progress code, while M06 consumption, consumer processing barriers, checkpoint recovery and continuous late-data scheduling remain planned. Neither a successful producer acknowledgement nor a saved producer offset proves downstream processing completion.
+**Current boundary:** Phase 1 incremental ingestion is a one-shot local acquisition/publication workflow; repeated polling requires scheduling. The M04 durable-mode entry point uses verified remote registration and SQL-authoritative producer progress, while M06 consumption, consumer processing barriers, checkpoint recovery and continuous late-data scheduling remain planned. Neither a successful producer acknowledgement nor a saved producer offset proves downstream processing completion.
 
 ## Component responsibilities and correctness boundaries
 
@@ -210,16 +210,16 @@ Historical and streaming transformations must converge on the **same canonical S
 | --- | --- | --- |
 | Downloader/validator | Expected source slots, retrieval, archive integrity, explicit gaps and rejection evidence | Remote durability or analytical completeness |
 | Local landing/staging | Downloaded archives and reproducible intermediate work | Durability across loss of that machine |
-| SeaweedFS / portable S3 | Original ZIPs/manifests and curated object files; SeaweedFS is a candidate pending validation | Business deduplication, table commits or accepted analytical generations |
+| SeaweedFS / portable S3 | Original ZIPs/manifests and curated object files; SeaweedFS is the retained prototype backend | Business deduplication, table commits or accepted analytical generations |
 | PostgreSQL JDBC catalog | Iceberg table registration and current metadata references, accessed through Iceberg APIs | Source/publication progress or analytical policy |
-| PostgreSQL application control | Registration, publication progress, ownership, operation receipts and complete input vectors; future accepted Gold pointers | A transaction spanning SQL, Kafka, objects and multiple Iceberg tables |
+| PostgreSQL application control | Registrations, expected selections/coverage, publication progress, ownership, receipts, revision-bound repairs and accepted Silver/Gold vectors | A transaction spanning SQL, Kafka, objects and multiple Iceberg tables |
 | Kafka | Acknowledged transport and replay within retention, for historical and incremental data | Long-term raw truth, canonical uniqueness or consumer processing completion |
 | Spark batch / Structured Streaming | Shared parsing/normalization and distributed computation; historical bounded work / future micro-batches | An independent authority to bypass canonical ownership |
 | Iceberg / Parquet | Table snapshots and individual-table commits / columnar file representation | Primary-key enforcement or automatic multi-table publication |
 | Gold analytics | Counts, distinct-document/pair attention, geography, baselines and scores from pinned Silver inputs | Correctness from summing every stored result revision |
 | ClickHouse / dashboard | Rebuildable query projection / analyst presentation, drill-down and freshness | Ownership of canonical facts or correction logic |
 
-Bronze preserves immutable original bytes and source-version/parsing-batch manifests. Source identity is parser-independent; derived work pins the parser and policies. Transport retries may duplicate rows, so Silver performs global identity resolution, retains provenance and exposes invalid/disputed outcomes instead of inflating counts.
+Bronze preserves original bytes and source-version/parsing-batch manifests under the application-level append-only convention in [ADR-002](adr/ADR-002-prototype-bronze-append-only.md). This is not backend-enforced retention or deletion protection. Source identity is parser-independent; derived work pins the parser and policies. Transport retries may duplicate rows, so Silver performs global identity resolution, retains provenance and exposes invalid/disputed outcomes instead of inflating counts.
 
 Gold uses exact bounded recomputation for UTC half-open 15-minute, 1-hour and 24-hour windows advancing every 15 minutes. Late facts, corrections and recovered source gaps invalidate affected results and potentially baselines/scores. Future live processing schedules bounded recomputation/repair; it does not discard valid history merely because it is late.
 
@@ -233,9 +233,9 @@ Iceberg table commits, PostgreSQL receipts and Kafka acknowledgements are separa
 | --- | --- | --- |
 | Phase 1 / M01-M03 | Historical/incremental acquisition, local Bronze, pure parsers, Kafka publication and historical replay | Implemented locally; existing test/run evidence. Local registrations/progress are filesystem-based. |
 | Phase 2 / M04a | S3/runtime compatibility, PostgreSQL JDBC integration and permission validation | Runtime/JDBC/native operation checks pass; full restart/restore, role qualification and resource evidence remain incomplete. |
-| Phase 2 / M04b | Durable Bronze promotion, immutable manifests, registration and producer handoff | Verified application-append-only S3/SQL handoff and persisted producer evidence; full expected-coverage/state-loss/broker-lifecycle acceptance incomplete. |
+| Phase 2 / M04b | Durable Bronze promotion, immutable manifests, registration and producer handoff | Verified application-append-only S3/SQL handoff, durable expected-slot/disposition reconstruction after disposable local loss and historical producer barriers; full database restore/broker-lifecycle qualification incomplete. |
 | Phase 2 / M04c | Canonical Silver, provenance/quality, historical ingestion/rebuild and commit reconciliation | Real ingestion, pinned reads, isolated rebuild parity and native lost-receipt recovery verified; full fault/restore/maintenance evidence incomplete. |
-| M05 | Bounded Gold analytics, baselines and coherent generations | Minimum bounded path implemented; real numerical/hash/readback checks pass. Full correction/dependency/revision/restore acceptance incomplete. |
+| M05 | Bounded Gold analytics, baselines and coherent generations | Bounded outputs, coherent generations and durable whole-range correction/dependency/revision contracts verified locally. Representative real historical baseline support and full restore/maintenance remain unqualified. |
 | M06 | Structured Streaming, processing barriers, late repair scheduling and checkpoint recovery | Designed/planned; not implemented. |
 | M07/M08 | Accepted-Gold export, ClickHouse visibility and dashboard | Designed/planned; not implemented. |
 | Later deployment/experiments | Multi-node storage/execution, scale and fault evidence | Still required; local tests do not satisfy distributed acceptance. |
@@ -244,10 +244,11 @@ Phase 2's broader plan includes M05, but storage foundation M04 and Gold analyti
 
 ## Gaps and documentation clarifications
 
-1. **Local versus durable Bronze:** Phase 1's implemented “Bronze” means local ZIPs. Durable S3 registration is a target with draft M04 code, not a proven completed layer. M04 imports completed landing registrations; it does not yet continuously mirror Phase 1 discovery into SQL.
-2. **Publication boundaries:** Phase 1 stores row delivery receipts locally. M04 drafts explicit durable producer completion/barriers; M06 must separately demonstrate consumer processing/checkpoint guarantees. A barrier is valid only after all relevant sends are accounted for, not from a maximum offset alone.
-3. **Conditional technology:** accepted architecture permits a portable S3 endpoint. SeaweedFS ordinary S3 and the selected PostgreSQL/Spark/Iceberg runtime combination still require validation. This document does not adopt a backend or resolve untested compatibility by assertion.
-4. **Analytical precision:** M04's draft invalidation is conservative whole-input invalidation. Precise affected-window/baseline repair and the continuous scheduler remain subsequent work; they must not be described as already operational.
+1. **Local versus durable Bronze:** Phase 1 lands local ZIPs; M04 verifies/registers remote archives/manifests. SQL selections and coverage reconstruct expected and observed slot outcomes without landing files. This is an explicit CLI/reconciliation workflow, not automatic mirroring of every Phase 1 change.
+2. **Publication boundaries:** Phase 1 stores local receipts; M04 records durable producer completion/barriers. Maximum offsets alone do not prove completion, and producer proof is not consumer processing proof.
+3. **Storage guarantee:** SeaweedFS is retained under ADR-002. Application checks reuse matching bytes and reject conflicts, but direct credential-holder mutation/deletion remains possible. Historical C06 remains FAIL / INCOMPLETE.
+4. **Analytical precision:** M05 persists repair revisions and conservatively recomputes all published endpoints plus their training/score dependencies. Independent coverage/quality/input revisions reject stale candidates; continuous scheduling is not part of this implemented bounded contract.
+5. **Evidence limits:** Synthetic nonzero baseline/correction parity and the approved S3/JDBC test namespace are not representative real historical training, full backup restore, protected maintenance or distributed fault qualification. The [dated report/addendum](../../storage/docs/phase2-final-verification.md) owns those distinctions.
 
 No architectural incompatibility is resolved or new system component introduced by this overview. Operational acceptance gaps remain explicit rather than being hidden behind the target diagram.
 

@@ -130,12 +130,24 @@ class Bronze:
             dirty_id = identity('source-resolution', version, reason)
             self.control.put('dirty', dirty_id,
                              {'id': dirty_id, 'kind': 'source-resolution', **decision, 'requires_rebuild': True})
+            from storage.repairs import invalidate
+            # The existing canonical rebuild requirement remains; pending Gold repairs are durable too.
+            for head in self.control.rows('heads'):
+                if head.get('kind')=='gold-generation':
+                    plan=self.control.get('operations',head['operation_id'])['plan']
+                    versions = plan.get('source_versions')
+                    if versions is None:  # Older accepted generations bind through their Silver batch.
+                        silver = self.control.get('operations', plan['silver_input']['operation_id'])
+                        versions = self.control.get('batches', silver['batch_id'])['bound']['versions']
+                    if any(candidate['file_id']==row['file_id'] and candidate['id'] in versions
+                           for candidate in self.control.rows('sources')):
+                        invalidate(self.control,dirty_id,silver_head=plan['silver_head'])
 
-    def freeze(self, batch_id, versions, revision, artifact_digest):
+    def freeze(self, batch_id, versions, revision, artifact_digest, selection_id=None):
         with self.control.lock('batch:' + batch_id):
-            return self._freeze(batch_id, versions, revision, artifact_digest)
+            return self._freeze(batch_id, versions, revision, artifact_digest, selection_id)
 
-    def _freeze(self, batch_id, versions, revision, artifact_digest):
+    def _freeze(self, batch_id, versions, revision, artifact_digest, selection_id=None):
         if not versions or len(set(versions)) != len(versions):
             raise ValueError('Select a nonempty unique source set; each source may itself be empty')
         manifests = [self.registered(v) for v in sorted(versions)]
@@ -145,6 +157,15 @@ class Bronze:
                  'code_revision': revision, 'artifact_digest': artifact_digest,
                  'output_schema_version': 'm04-silver-v1', 'normalization_policy_version': 'm04-v1',
                  'identity_policy_version': 'm04-v1'}
+        coverage = None
+        if selection_id:
+            from storage.coverage import Coverage
+            coverage = Coverage(self.control).snapshot(selection_id)
+            available = {r['binding']['source_version'] for r in coverage['slots']
+                         if r['binding'] and r['acquisition'] in ('REGISTERED', 'EMPTY')}
+            if set(versions) != available:
+                raise ValueError('Freeze must match the durable selection registered bindings')
+            bound.update(selection_id=selection_id, coverage_revision=coverage['revision'])
         old = self.control.get('batches', batch_id)
         if old:
             if old['bound'] != bound:
@@ -163,6 +184,9 @@ class Bronze:
                  'parsing_settings': {'format': 'headerless TSV', 'encoding': 'UTF-8 strict',
                                       'row_number': 'one-based', 'timestamp': 'UTC'},
                  'reference_versions': {}}
+        if coverage:
+            value['selection'] = coverage['selection']['bound']
+            value['coverage'] = coverage
         raw = serialize(value)
         ref = {'uri': f's3://{self.settings.bronze_bucket}/manifests/batches/{batch_id}.json',
                'sha256': sha256(raw)}

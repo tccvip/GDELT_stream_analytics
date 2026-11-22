@@ -172,7 +172,12 @@ class GoldPublicationTests(unittest.TestCase):
             stack.enter_context(patch('storage.gold.artifact',return_value=('revision','artifact')))
             stack.enter_context(patch('storage.gold.logical_digest',return_value=(1,'digest')))
             stack.enter_context(patch('storage.gold.committed_step',return_value={'snapshot_id':17,'table_uuid':'uuid'}))
-            if stage or stale:
+            if stale:
+                rejected=engine.run([T],T,fault=fault)
+                self.assertEqual(rejected['generation_state'],'REJECTED')
+                self.assertEqual(ctl.get('heads','gold:gold'),previous)
+                self.assertEqual(ctl.get('owners','canonical')['state'],'STOPPED')
+            elif stage:
                 with self.assertRaises(RuntimeError):engine.run([T],T,fault=fault)
                 if stage!='accepted':self.assertEqual(ctl.get('heads','gold:gold'),previous)
                 self.assertEqual(ctl.get('owners','canonical')['state'],'RUNNING')

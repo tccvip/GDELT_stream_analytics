@@ -2,11 +2,13 @@
 
 **Prototype Bronze amendment:** [ADR-002](../../docs/architecture/adr/ADR-002-prototype-bronze-append-only.md) replaces backend immutability with an application append-only convention. Acquisition/registration/retry ordering below remains required. Recovery verifies existing content and never silently overwrites a conflicting key. Unknown upload outcomes remain unknown until verified. Direct credential-holder modification/deletion is outside this convention; no storage-level retention guarantee is claimed.
 
-**Status: approved design baseline; M04 application implementation under validation.** Guarantees below are requirements to test; [validation](validation.md) identifies actual evidence and blocked cases. Minimum bounded M05 is implemented; M06 remains deferred. The [final verification](phase2-final-verification.md) identifies uncompleted recovery/correction/restore requirements. [Data contracts](data-contracts.md) own identity/manifest definitions; [implementation plan](implementation-plan.md) assigns tests. Existing [architecture recovery design](../../docs/architecture/data_flow.md) remains the wider system context.
+**Status: bounded M04/M05 and coverage/repair contracts implemented with local evidence; full acceptance incomplete.** Guarantees below retain original requirements to test; the [verification/addendum](phase2-final-verification.md) distinguishes tested recovery from full restore/maintenance and broader fault gaps. [Validation](validation.md) is the dated evidence archive. [Data contracts](data-contracts.md) own identities/formats; [implementation plan](implementation-plan.md) preserves acceptance groups. Existing [architecture recovery design](../../docs/architecture/data_flow.md) remains the wider system context.
 
 Current operational details are in [operations](operations.md). M04 imports completed Phase 1 landing sources and exposes the durable publication entry point with SQL progress. It retains conservative owner markers, blocks unresolved sends/commits and uses whole-input invalidation rather than implementing M05 window scheduling. `Silver.read_head` resolves one completed snapshot vector; physical latest-table reads are not the canonical multi-table interface. No service-level guarantee is established by offline boundary doubles.
 
 ## Guarantee boundaries
+
+**2026-11-22 implementation:** The [prerequisite runbook](phase2-prerequisites.md) adds SQL-authoritative expected-slot reconstruction and durable bounded repair revisions. SQL reconnect and native Iceberg tests exercise interruption, independent stale rejection and corrected/clean parity. This is bounded M05 recomputation, not M06 scheduling or consumer checkpoint recovery. Existing full-restore/maintenance obligations below remain unqualified.
 
 | System | Provided boundary | Application responsibility |
 | --- | --- | --- |
@@ -51,6 +53,14 @@ The acquisition key starts with logical `file_id`; bind a `file_version_id` afte
 Verify before manifest creation and register last. Upload, manifest creation and SQL registration are separate operations. Registration is prohibited for incomplete uploads, failed checks or unresolved selected-source conflicts. Multipart ETag is not SHA-256. Content addressing alone does not enforce immutability: access controls and application validation must prevent overwrite/delete; test those boundaries.
 
 Local spool loss before registration does not establish durable acquisition. After registration, remote archive/manifests are sufficient to rebuild local parsing. If a registered object later disappears or fails integrity checks, fail closed, mark source availability degraded and invalidate dependent coverage; do not keep publishing from an unverified replacement.
+
+Implemented boundary: `promote` imports an already completed Phase 1 download; its
+DOWNLOADING state does not perform HTTP retrieval. Expected unregistered/gap outcomes
+live in the SQL coverage ledger, not fabricated source registrations. `coverage-reconcile`
+verifies existing manifest/archive bytes before binding them; failures do not silently
+manufacture a new success. Explicit negative observations use `coverage-record`.
+`coverage-show` reconstructs stored evidence without live object/broker checks; it is
+not an automatic source-health monitor. See the [coverage runbook](phase2-prerequisites.md#durable-expected-coverage-before-acquisition).
 
 ## Publication state machine
 

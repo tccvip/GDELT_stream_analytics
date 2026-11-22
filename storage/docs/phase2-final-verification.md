@@ -1,8 +1,16 @@
 # Phase 2 final verification — 2026-11-21
 
-**Conclusion: Phase 2 not yet complete against its original mandatory acceptance criteria.** The practical Bronze → canonical Silver → accepted bounded Gold path passes fresh checks. Remaining original coverage/loss-recovery, bounded correction/dependency/revision and protection/restore criteria are not waived by a working minimum pipeline. This review changes documentation only; it does not authorize M06/Phase 3.
+**Dated conclusion (2026-11-21): Phase 2 not yet complete against its original mandatory acceptance criteria.** The practical Bronze → canonical Silver → accepted bounded Gold path passes fresh checks. Remaining original coverage/loss-recovery, bounded correction/dependency/revision and protection/restore criteria are not waived by a working minimum pipeline. This original review changed documentation only; it did not authorize M06/Phase 3. The separately authorized [2026-11-22 prerequisite addendum](#prerequisite-implementation-addendum--2026-11-22) records subsequent implementation/evidence without rewriting these historical results.
 
 Evidence directory: `.local-data/phase2-final-verification/20261121T105740Z/`. Results below were executed during this review, not copied from earlier reports. PASS means only the stated check passed; BLOCKED includes tests deliberately not executed because they need service intervention, destructive fault injection or unavailable representative inputs. FAIL in the acceptance matrix identifies an unsatisfied original requirement, not an invented execution failure. NOT APPLICABLE identifies an explicit prototype amendment or later-phase work.
+
+**Reading the current status:** the original matrices and backlog below describe
+2026-11-21. Read the [2026-11-22 addendum](#prerequisite-implementation-addendum--2026-11-22)
+for subsequent coverage/loss-reconstruction and bounded correction/revision PASS evidence.
+Those scoped implementation gaps are resolved locally; representative real historical
+baseline support, full restore/maintenance and broader fault qualification remain open.
+The [Phase 2 overview](../../docs/modules/phase2.md) indexes current contracts/runbooks.
+Documentation consolidation did not rerun service tests or establish full acceptance.
 
 ## Scope and authoritative sources
 
@@ -148,9 +156,132 @@ A separate configuration risk was found: `storage/compose.yaml`, key `services.p
 
 ## Minimum work before formal closure
 
+This is the historical 2026-11-21 backlog. Items 1–2 now have the scoped implementation
+and execution evidence in the addendum; they are not a request to implement them again.
+Broader original qualification obligations remain as classified there.
+
 1. Complete SQL-authoritative expected discovery/selection/coverage and prove reconstruction after disposable local-state loss, including missing/unavailable/rejected/empty distinctions.
 2. Complete the original **bounded M05** correction/dependency/completeness-revision contract and prove corrected generations/baselines equal clean recomputation while preserving old as-of versions. Do not implement M06 scheduling as a substitute.
 3. Use explicitly authorized disposable targets for the remaining acknowledgement-gap, broker-lifecycle, multi-table interruption, negative-permission, maintenance and coordinated catalog/control/object restore acceptance. Preserve all shared historical state.
 4. Capture the missing deployed-artifact/resource evidence and representative eligible historical-baseline evidence, then rerun the unresolved criteria. Keep deployment-only qualification separate.
 
 The most useful next implementation task is the missing durable expected-coverage/loss-reconstruction contract, followed by bounded correction/dependency validation. This report authorizes neither implementation nor progression to Phase 3. The current working pipeline can be used for bounded prototype analysis, but formal original Phase 2 completion is not established.
+
+## Prerequisite implementation addendum — 2026-11-22
+
+The owner separately authorized the two prerequisites, then explicitly approved the
+narrow additive migration and new test Gold namespace. This addendum supersedes only
+the implementation-gap statements for these prerequisites. It preserves all dated
+results above, original acceptance definitions and historical C06 FAIL / INCOMPLETE.
+No M06 consumer, scheduler, infrastructure or architecture change is included.
+
+### Implemented scope and traceability
+
+| Original criterion / requested prerequisite | Current result | Evidence and boundary |
+| --- | --- | --- |
+| M04b expected coverage, gaps and empty distinctions | PASS for durable contract | Frozen full expected inventory; MISSING/UNAVAILABLE/REJECTED/EMPTY/REGISTERED; producer-complete PUBLISHED is derived, not inferred from absent files. `tests/test_coverage.py` (nine cases) covers all states and verified bindings |
+| M04b disposable-local-state loss reconstruction | PASS | `test_loss_reconstructs_every_expected_disposition_binding_and_barrier` removes only temp landing files; actual SQL `test_committed_reconstruction_constraints_privileges_and_concurrency` closes/reconnects and reproduces committed evidence without local files |
+| M04b manifest/registration ordering | PASS for regression scope | Existing acquisition tests remain; new `test_freeze_binds_verified_selection_and_preserves_historical_manifest` freezes verified archive/source-manifest bindings, rejects changed revision under reused batch identity and verifies zero historical object/batch changes |
+| M04b producer barrier handoff | PASS for reconstruction | Existing COMPLETE proofs for two real sources and 3,450 accepted rows reconstructed in a new ledger; native S3 reads verify archive/manifests. No new sends and no consumer-completion claim |
+| M04b complete local/database-loss group | BLOCKED for broader qualification | These tests cover disposable local loss plus committed SQL reconnect, not full database/object backup restore or recovery from an old SQL backup |
+| M05 bounded late correction/dependency propagation | PASS for bounded contract | Durable per-scope repair revisions; whole published-range recomputation including training windows/scores; native corrected/clean parity for all windows/baselines/bursts, prior pinned generation remains readable |
+| M05 interruption/retry/idempotency | PASS for bounded contract | Eight repair regressions; real SQL reconnect after planned interruption, retained pending work after stale rejection, accepted retry returns identical generation |
+| M05 independent completeness/quality revision rejection | PASS for implemented revision contract | Separate source-quality fingerprint, coverage revision, Silver-head and repair revision; writer-fenced planning/acceptance, definite stale REJECTED preserves accepted head and PENDING work. Actual native concurrency injection plus offline independent quality/coverage cases |
+| M05 representative real historical baselines | BLOCKED / still deferred qualification | Synthetic native history has support 8 and corrected mean 1/8; this is meaningful arithmetic/correction evidence, not representative real 28-day source coverage. Existing real demonstration still has zero eligible support |
+| Full restore, maintenance and real broker faults | BLOCKED / unchanged | No destructive or shared-resource fault/expiry/restore test was run; original acceptance is not waived |
+
+Physical contracts, state meanings, role grants, exact CLI commands, retry/fail-closed
+behavior and migration instructions are in [the prerequisite runbook](phase2-prerequisites.md).
+New code: `storage/coverage.py`, `storage/repairs.py`,
+`storage/sql/phase2-prerequisites.sql`; focused integration changes in
+`control.py`, `cli.py`, `bronze/remote.py`, `silver.py` and `gold.py`.
+Tests add coverage/repair/CLI/PostgreSQL/native fixtures; existing Gold/inspect tests
+are updated for definite rejection and the added inspect tables. No dependencies,
+runtime pins, storage policies or credentials were changed.
+
+### Commands actually executed
+
+All commands used the existing `.venv`, private `.local-data/m04.env`, pinned JDK,
+UTC and existing bridge. No secrets were printed. Evidence directory:
+`.local-data/phase2-prerequisites/active-20261122/` (ignored local artifacts).
+
+| Command | Actual result | Evidence |
+| --- | --- | --- |
+| `.venv/bin/python -B -m unittest discover -s tests -v` | PASS: 142 discovered, 121 passed, 21 opt-in skips; 4.320 s; no failures/errors | `offline-tests.log` |
+| `RUN_PHASE2_CONTRACT_SQL=1 .venv/bin/python -B -m unittest discover -s tests -p test_prerequisites_postgres.py -v` | PASS: 1 actual PostgreSQL test, 0.395 s | `sql-tests.log`; `.local-data/phase2-prerequisites/postgres-p2_contract_c050271eb54e4072.json` |
+| `RUN_PHASE2_CONTRACT_NATIVE=1 .venv/bin/python -B -m unittest discover -s tests -p test_prerequisites_native.py -v` | PASS: 1 native Iceberg + PostgreSQL test, 71.979 s | `native-tests.log`; `.local-data/phase2-prerequisites/native-ae443939cfaf/evidence.json` |
+| `M04_CONTROL_DSN="$M04_CONTROL_ADMIN_DSN" .venv/bin/python -B -m storage init-prerequisites` | PASS after explicit approval; only narrow migration | `migration.json` |
+| `storage coverage-plan p2_prereq_verify_20261122 --start 2000-01-01T00:00:00Z --end 2000-01-01T00:30:00Z --discovery-report .local-data/phase2-prerequisites/active-20261122/discovery.json` | PASS; new fixture-only ledger, 12 expected slots, one existing verified registration | `selection.json`, `reconciled.json`, `reconstructed.json` |
+| `storage coverage-reconcile p2_prereq_verify_20261122` then `coverage-show p2_prereq_verify_20261122` | PASS; real manifest/archive readback and SQL reconstruction | Same files; no uploads/source edits |
+| `storage coverage-plan p2_prereq_verify_20261122_producer --start 2026-11-06T00:00:00Z --end 2026-11-06T00:15:00Z --datasets events` followed by reconcile with the two publication IDs below, then coverage-show | PASS; both sources PUBLISHED, identical reconstructed ledger | `producer-selection.json`, `producer-reconciled.json`, `producer-reconstructed.json` |
+| `storage gold --silver-head p2v_20261121t105740z_silver --gold-namespace p2_prereq_verify_20261122 --ends 2026-11-06T01:00:00Z --as-of 2026-11-22T00:00:00Z --selection-id p2_prereq_verify_20261122` | PASS: initial accepted fixture generation | `gold-initial.json`, `gold-initial.log` |
+| `storage coverage-record p2_prereq_verify_20261122 --dataset gkg --feed main --slot 20000101001500 --disposition MISSING --reason 'Isolated verification fixture: simulated missing slot, not an upstream observation'` then `storage inspect repairs --json` | PASS: revision 1 PENDING persisted before next process | `correction.json`, `pending-repairs.json` |
+| `storage repair-run repair:gold:p2_prereq_verify_20261122 --as-of 2026-11-22T00:00:00Z` then identical retry | PASS: accepted replacement, identical completed retry, no extra generation | `repair.json`, `repair.log`, `retry.json`, `retry.log` |
+| `storage repair-plan p2_prereq_verify_20261122 --event-id final_fence_verification --reason 'Verify writer-fenced final application revision against unchanged pinned fixture'` then same repair-run | PASS: revision 2 COMPLETE, exercises final application planning/acceptance fences | `final-plan.json`, `final-repair.json`, `final-repair.log` |
+| `storage inspect-gold --gold-namespace p2_prereq_verify_20261122 --limit 1` and final `--limit 0` | PASS: pinned outputs readable; no pending correction, DURABLE_COVERAGE revision qualification | `readback.json`, `final-readback.json` and corresponding logs |
+| CLI `--help`, Python AST syntax checks, local Markdown link/anchor checks, `git diff --check` | PASS | Final worktree validation; no Java source/build change |
+
+In the table, `storage ...` abbreviates the actually executed
+`.venv/bin/python -B -m storage ...`. Producer reconcile used:
+`--publications 1d88b4571a2d5eed91bcfd9803a3d38693eece3552b3d471ef479125efe7698c 4e85f45539933f02049892ef08e5b9e283586f9e1781dc0785528daab1d69191`.
+These are historical producer proofs with exclusive barriers on `gdelt.events:0,1,2`,
+not fresh broker-retention checks or consumer progress.
+
+### Observed outputs and preservation
+
+Native correction fixture: initial `fc7998e30cd75e28dfb50920dc21d0fd62cc8cb29c7d25719dac4c117a928790`,
+stale rejected `ebe53dddb304a7a8f5257eeec9639162788461d9c9b48c47ffbe25a99938c93f`,
+repaired `f4fe2a5c20d0cf93075106fab03349ae644d253f58153a680b70f82eb325ab12`.
+It uses actual native local Iceberg files and committed SQL in retained schema
+`p2_contract_1a756654e4e54e11`; full-row parity excludes only generation ID.
+Corrected outputs: **60 windows, 12 baselines, 12 bursts**, support **8**, Y baseline
+mean **0.125**, previously zero. This fixture includes both changed country/theme
+facts and training-window dependency propagation; it does not certify cloud storage.
+
+Approved S3/JDBC CLI namespace: `lake.p2_prereq_verify_20261122`.
+Final generation `8e3335f4d82230f3cddc9dd44be1651dd7e330a552de0617063d0ecaaed9cf16`,
+artifact `ea16f17e9b0ca82b26e3f1c9fee21d5d606e1aaa10cb2c36a9a5bb0dd7323b8d`.
+Its create-only manifest is
+`s3://gdelt-curated/warehouse/gold-manifests/8e3335f4d82230f3cddc9dd44be1651dd7e330a552de0617063d0ecaaed9cf16.json`,
+SHA-256 `029db894d69e47add4367fe9c9b4c2cc12d4297749f8e507721fb736fd97c9cf`.
+Each generation contains **18 windows, 0 baselines, 0 bursts**: intentionally tiny,
+incomplete historical input, not evidence of representative historical scoring.
+Receipts retain native table UUID/snapshot IDs, counts/hashes and manifest reference.
+
+The first active selection attempt exposed an existing legacy SQL constraint requiring
+`state=FROZEN`; it failed and rolled back. The new contract now explicitly includes
+that state and tests the preserved constraint. No constraint was weakened and no legacy
+selection was converted. Earlier isolated test development corrected an independently
+checked support expectation from 7 to 8; the metric implementation was not changed.
+PySpark emitted socket ResourceWarnings in the native fixture; the test passed and
+its Spark session was stopped. These are not proof of distributed fault qualification.
+
+Before/after evidence checks every original source, batch, publication, operation,
+head and dirty payload for equality. Original canonical Silver and `gold:gold` heads
+remain unchanged. Only approved new test ledgers/repairs/Gold records were written;
+normal successful Gold owner lifecycles ended STOPPED. No owner release, Bronze
+mutation, source resolution, rebuild activation, Kafka send or historical rebinding
+occurred. Retained fixtures are not automatically deleted.
+
+**Conclusion:** both requested implementation prerequisites are locally verified,
+including actual SQL durability and native bounded-correction parity. The additional
+S3/JDBC CLI path is deployed and verified in the approved test namespace. Full original
+Phase 2 closure is still not established: representative real historical qualification,
+full restore/maintenance and broader broker/driver failure cases remain as recorded
+above. This work neither implements nor authorizes M06.
+
+## Documentation consolidation — 2026-11-22
+
+The repository documentation review synchronized project/module status with the
+prerequisite addendum, added the project-level Phase 2 reading map, and consolidated
+the end-to-end diagram under the existing project data-flow document. Original
+acceptance definitions and dated failures/results were preserved. Logical contract
+requirements are now distinguished explicitly from current physical representations.
+
+Documentation-only checks passed: help for all 19 storage subcommands, 409 local
+references across 36 Markdown files, syntax parsing of 47 shell blocks and three
+embedded Python examples, and `git diff --check`. Shell examples were parsed with
+`bash -n`, not executed. File-hash comparison confirmed no application/configuration,
+SQL/migration, dependency or test changes during this review; pre-existing uncommitted
+implementation work was preserved. No workflow, migration, infrastructure command or
+service test ran. Prior execution results above are not new qualification from this review.

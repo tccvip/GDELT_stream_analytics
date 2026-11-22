@@ -1,6 +1,6 @@
 # Candidate A: bounded windows and optimization path
 
-Status: working window design under [accepted ADR-001](adr/ADR-001-spark-hybrid-baseline.md). Bounded recomputation is the initial implementation; intermediate aggregates remain conditional on later measurements. No costs or targets below are measured results. Window implementation follows the first parser/ingestion modules.
+Status: working window design under [accepted ADR-001](adr/ADR-001-spark-hybrid-baseline.md). Bounded recomputation is the initial implementation; intermediate aggregates remain conditional on later measurements. No costs or targets below are measured results. Bounded M05 is implemented; [operations](../../storage/docs/m05-operations.md) and [evidence](../../storage/docs/phase2-final-verification.md) own executable behavior and results. The scheduling/hot-horizon and optimization sections below remain design context, not implemented Phase 2 capabilities. Current repair conservatively recomputes all published endpoints and training dependencies in its namespace, as specified in the [bounded repair contract](../../storage/docs/phase2-prerequisites.md#bounded-corrections-and-coherent-replacement).
 
 ## Initial computation contract
 

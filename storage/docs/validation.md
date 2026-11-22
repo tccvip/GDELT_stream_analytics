@@ -1,6 +1,6 @@
 # M04 validation and evidence
 
-**Latest current-state verification: 2026-11-21.** See [Phase 2 final verification](phase2-final-verification.md) for fresh commands/results and the NOT YET COMPLETE exit decision. Dated evidence and original failures below are preserved; undated mandatory-criterion/runtime/limitations summaries near the end belong to the earlier audit baseline, not current service availability.
+**Evidence archive:** latest consolidated verification is [Phase 2 final verification plus the 2026-11-22 prerequisite addendum](phase2-final-verification.md). It records local coverage/repair tests and the still-incomplete original Phase 2 acceptance. These are dated executions, not a statement that services are currently available. Dated evidence and original failures below are preserved; undated mandatory-criterion/runtime/limitations summaries near the end belong to the earlier audit baseline, not current service availability.
 
 ## Prototype M04b acceptance — 2026-11-21
 
