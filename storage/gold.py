@@ -1,10 +1,11 @@
 """Bounded A01–A07 over pinned Silver; no streaming scheduler or consumer."""
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
 import math
 import re
 
-from storage.control import now
+from storage.control import now, canonical
 from storage.manifests import artifact, identity, serialize, sha256, verify_manifest
 from storage.objects import Objects
 from storage.silver import Silver
@@ -243,7 +244,7 @@ class Gold:
         result = dict(windows=current, baselines=baseline, bursts=bursts)
         return {name: frame.withColumn('generation_id', F.lit(generation)).select(*[field.name for field in self.spark.createDataFrame([], SCHEMAS[name]).schema]) for name,frame in result.items()}
 
-    def run(self, ends, as_of, silver_head=None, fault=lambda stage: None, *, selection_id=None, repair=None):
+    def run(self, ends, as_of, silver_head=None, fault=lambda stage: None, *, selection_id=None, repair=None, owner=None, claim=None):
         ends = sorted(set(aligned(end) for end in ends))
         as_of = utc(as_of)
         if not ends or max(ends)>as_of:
@@ -257,7 +258,7 @@ class Gold:
                 raise ValueError('Repair plan invalidated before computation; retry the pending revision')
             if work.get('completed_revision')==repair['revision']:
                 return self.control.get('operations',work['generation_id'])
-        with self.control.owner('canonical'):
+        with canonical(self.control, owner):
             if any(r['state']!='COMPLETE' and r.get('kind')!='gold-generation' for r in self.control.rows('operations')):
                 raise RuntimeError('Reconcile unfinished Silver operations before Gold')
             head,frames = Silver(self.settings,self.bronze,self.spark).read_head(silver_head)
@@ -266,11 +267,12 @@ class Gold:
             versions = set(frozen['bound']['versions']) | set(head.get('source_versions', []))
             # Accumulated observations can reference earlier batches; never certify sources outside pinned input.
             versions.update(r.file_version_id for r in frames['observations'].select('file_version_id').distinct().toLocalIterator())
+            complete_versions = (set(head['complete_source_versions']) if head.get('input_kind')=='stream' else versions)
             # Freeze coverage and its independent revisions from one writer-fenced view.
             with repairs.fence(self.control, versions, selection_id, repair):
                 sources = self.control.rows('sources')
                 all_ends = sorted({end-timedelta(days=k) for end in ends for k in range(29)})
-                coverage = coverage_rows(all_ends,as_of,sources,versions)
+                coverage = coverage_rows(all_ends,as_of,sources,complete_versions)
                 if selection_id:
                     from storage.coverage import Coverage
                     snapshot = Coverage(self.control).snapshot(selection_id)
@@ -286,11 +288,14 @@ class Gold:
                                         row=slots.get((dataset,feed,stamp))
                                         binding=row.get('binding') if row else None
                                         present=bool(binding and row['acquisition'] in ('REGISTERED','EMPTY') and
-                                                     binding['source_version'] in versions and utc(binding['registered_at'])<=as_of)
+                                                     binding['source_version'] in complete_versions and utc(binding['registered_at'])<=as_of)
                                         missing+=int(not present)
                                         quality &= bool(not row or row['quality_complete'])
                                 coverage.append((end,width,dataset,missing,missing==0,quality))
                 revision_bindings = repairs.bindings(self.control, silver_head, versions, selection_id)
+                if any(head.get('parser_rejections',{}).values()):
+                    # Match the bounded path's conservative global quarantine quality policy.
+                    coverage=[(e,w,d,m,s,False) for e,w,d,m,s,q in coverage]
             plan = {'policy': POLICY, 'silver_head': silver_head, 'silver_input': head,
                     'ends': [e.isoformat() for e in ends], 'as_of': as_of.isoformat(),
                     'namespace': self.namespace, 'artifact_digest': artifact()[1],
@@ -300,6 +305,14 @@ class Gold:
             plan['dependencies']={'current_ends':plan['ends'],
                  'training_ends':sorted({(end-timedelta(days=k)).isoformat() for end in ends for k in range(1,29)}),
                  'corrects_generations':repairs.dependency_inventory(self.control,self.namespace)['generations'] if repair else []}
+            if claim is not None:
+                from processing.streaming.control import validate_claim
+                if claim['ends']!=plan['ends'] or claim['as_of']!=plan['as_of'] or claim['silver_head']!=silver_head:
+                    raise ValueError('M06 claim scope/clock differs from Gold plan')
+                validate_claim(self.control,claim,head)
+                # PostgreSQL JSONB reorders object keys. Bind the same canonical
+                # representation on first execution and receipt recovery.
+                plan['claim']=json.loads(serialize(claim))
             generation = identity('gold-generation-v1',plan)
             if any(r['state']!='COMPLETE' and r['id']!=generation for r in self.control.rows('operations')):
                 raise RuntimeError('Reconcile unfinished canonical generation before starting another')
@@ -374,6 +387,9 @@ class Gold:
                 stale = (self.control.get('heads',silver_head)!=head or
                          self.control.get('heads',self.head_key)!=record['expected_previous'] or
                          repairs.pending(self.control, plan, repair))
+                if claim is not None:
+                    from processing.streaming.control import validate_claim
+                    validate_claim(self.control,claim,head)
                 if stale:
                     # Every write is already verified. This is a definite rejection, not an unknown commit.
                     record.update(state='COMPLETE',generation_state='REJECTED',rejection_reason='STALE_REVISIONS',completed_at=now())

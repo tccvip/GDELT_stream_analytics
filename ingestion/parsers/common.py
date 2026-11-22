@@ -26,6 +26,13 @@ def _parse(raw_row, source_id, row_number, width, dataset):
     f = tuple(text.split("\t"))
     if len(f) != width:
         return reject("INVALID_COLUMN_COUNT", f"Expected {width} fields, received {len(f)}")
+    return parse_fields(f, source_id, row_number, dataset, raw_row=raw_row)
+
+
+def parse_fields(f, source_id, row_number, dataset, *, raw_row=b''):
+    """Shared projection of structurally validated fields for archive and envelope paths."""
+    def reject(code, message):
+        return RejectedRow(source_id, row_number, raw_row, code, message)
     def number(value):
         if not _ascii_digits(value) or len(value) > 19 or not 0 < int(value) <= 2**63-1:
             raise ValueError("Expected positive signed 64-bit integer")

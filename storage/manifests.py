@@ -37,7 +37,7 @@ def verify_manifest(raw, digest, schema):
 def artifact():
     root = Path(__file__).resolve().parent.parent
     checksum = hashlib.sha256()
-    for directory in ('ingestion', 'storage'):
+    for directory in ('ingestion', 'storage', 'processing'):
         for path in sorted(p for p in (root / directory).rglob('*') if p.is_file() and
                            (p.suffix in ('.py', '.java', '.sql') or
                             p.name in ('requirements.txt', 'runtime-versions.json'))):

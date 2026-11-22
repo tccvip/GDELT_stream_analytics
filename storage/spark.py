@@ -5,7 +5,7 @@ from pathlib import Path
 from storage.config import PACKAGES, check_python, check_java_home, check_jvm
 
 
-def session(settings):
+def session(settings, *, extra_packages=(), options=None):
     check_python()
     check_java_home()
     access = os.environ.get('M04_OWNER_ACCESS_KEY')
@@ -17,7 +17,7 @@ def session(settings):
     if not bridge or not Path(bridge).is_file():
         raise ValueError('Build/set M04_COMMIT_JAR as documented; SQL metadata bridge is mandatory')
     builder = (SparkSession.builder.appName('gdelt-m04').master(settings.master)
-               .config('spark.jars.packages', ','.join(PACKAGES))
+               .config('spark.jars.packages', ','.join((*PACKAGES, *extra_packages)))
                .config('spark.jars', str(Path(bridge).resolve()))
                .config('spark.pyspark.driver.python', sys.executable)
                .config('spark.pyspark.python', os.environ.get('PYSPARK_PYTHON', sys.executable))
@@ -47,6 +47,8 @@ def session(settings):
     if token:
         builder = (builder.config('spark.sql.catalog.lake.s3.session-token', token)
                    .config('spark.executorEnv.M04_OWNER_SESSION_TOKEN', token))
+    for key, value in (options or {}).items():
+        builder = builder.config(key, value)
     spark = builder.getOrCreate()
     java = spark._jvm.java.lang.System.getProperty('java.runtime.version')
     scala = spark._jvm.scala.util.Properties.versionNumberString()

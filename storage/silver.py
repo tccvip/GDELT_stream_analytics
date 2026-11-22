@@ -3,7 +3,7 @@ from datetime import datetime
 from dataclasses import replace
 import json
 
-from storage.control import now
+from storage.control import now, canonical
 from storage.manifests import artifact, identity
 from storage.normalize import normalize, POLICY
 from storage.spark import execute, table_identity, committed_step
@@ -159,8 +159,28 @@ class Silver:
         manifests = [self.bronze.registered(m['file_version_id']) for m in manifest['sources']]
         operation = operation_id or identity('silver-operation-v1', batch_id, self.settings.namespace)
         bound = identity('silver-input-v1', manifest, self.settings.namespace)
-        owner_key = 'canonical'  # shared across candidate/live namespaces, not a per-partition owner
-        with self.control.owner(owner_key):
+        stamp = datetime.fromisoformat(manifest['created_at_utc'])
+        settings = replace(self.settings, control_dsn='', catalog_password='')
+        rdd = self.spark.sparkContext.parallelize(manifests, max(1, min(len(manifests), 2))).mapPartitions(
+            lambda partition: archive_rows(partition, settings, stamp))
+        incoming = self.spark.createDataFrame(rdd, SCHEMA)
+        return self.apply(batch_id, incoming, {'kind':'archive','manifest':manifest}, operation, bound, fault=fault)
+
+    def apply(self, batch_id, incoming, input_plan, operation, bound=None, *, fault=lambda point: None, owner=None):
+        """Apply a bounded normalized frame using the existing canonical protocol.
+
+        Input plan carries immutable transport ranges; batch remains source inventory.
+        """
+        from pyspark.sql import functions as F
+        manifest = self.bronze.load_batch(batch_id)
+        if manifest['artifact_digest'] != artifact()[1] or manifest['identity_policy_version'] != POLICY:
+            raise ValueError('Input artifact/policy differs from frozen inventory')
+        bound = bound or identity('silver-normalized-input-v1', batch_id, input_plan, self.settings.namespace)
+        # Exact duplicate occurrences collapse before MERGE; unequal payloads fail closed.
+        if incoming.groupBy('row_id').agg(F.countDistinct(F.to_json(F.struct(*incoming.columns))).alias('n')).filter('n>1').limit(1).count():
+            raise ValueError('Conflicting payloads under one source occurrence identity')
+        incoming = incoming.dropDuplicates(['row_id']).persist()
+        with canonical(self.control, owner):
             unfinished = [r for r in self.control.rows('operations')
                           if r.get('state') != 'COMPLETE' and r['id'] != operation]
             if unfinished:
@@ -175,16 +195,11 @@ class Silver:
             if record and record['state'] == 'COMPLETE':
                 return record
             record = record or {'id': operation, 'batch_id': batch_id, 'input_digest': bound,
-                                 'namespace': self.settings.namespace, 'state': 'PENDING',
+                                 'namespace': self.settings.namespace, 'state': 'PENDING', 'input_plan': input_plan,
                                  'receipts': {}, 'created_at': now(), 'base_snapshots': {
                                      n: table_identity(self.spark, self.prefix + '.' + n)
                                      for n in ('observations', 'quarantine', *DATASETS)}}
             self.control.put('operations', operation, record)
-            stamp = datetime.fromisoformat(manifest['created_at_utc'])
-            settings = replace(self.settings, control_dsn='', catalog_password='')
-            rdd = self.spark.sparkContext.parallelize(manifests, max(1, min(len(manifests), 2))).mapPartitions(
-                lambda partition: archive_rows(partition, settings, stamp))
-            incoming = self.spark.createDataFrame(rdd, SCHEMA).persist()
             try:
                 incoming.createOrReplaceTempView('m04_incoming')
                 counts = {r['rejection_reason'] or 'ACCEPTED': r['count'] for r in
@@ -250,10 +265,14 @@ class Silver:
                             'old_snapshot_vector': record['base_snapshots'],
                             'receipts': record['receipts'], 'batch_id': batch_id})
                     previous_head=self.control.get('heads',self.settings.namespace)
-                    source_versions=sorted(set(manifest['versions'])|set((previous_head or {}).get('source_versions',[])))
+                    source_versions=sorted((set(manifest['versions']) if input_plan['kind']=='archive' else
+                        {r.file_version_id for r in incoming.select('file_version_id').distinct().collect()})|
+                        set((previous_head or {}).get('source_versions',[])))
                     self.control.put('heads', self.settings.namespace, {'id': self.settings.namespace,
                         'operation_id': operation, 'snapshot_vector': record['receipts'],
-                        'counts': counts, 'canonical_counts': canonical_counts,'source_versions':source_versions})
+                        'counts': counts, 'canonical_counts': canonical_counts,'source_versions':source_versions,
+                        **({'input_kind':'stream','complete_source_versions':(previous_head or {}).get('complete_source_versions',[])}
+                           if input_plan['kind']!='archive' else {})})
                     # Even a no-op fact commit can add valid-empty/source evidence to the pinned input.
                     from storage.repairs import invalidate
                     invalidate(self.control, 'silver:'+operation, silver_head=self.settings.namespace)

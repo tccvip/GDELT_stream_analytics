@@ -159,7 +159,7 @@ Historical acquisition selects a fixed range of upstream archives. The following
 
 ## Incremental acquisition and continuous processing
 
-The following is the target durable path; M06 and downstream analytics/serving are planned.
+The following is the accepted durable path. M06 now implements the frozen-inventory local streaming workflow; downstream serving remains planned. See [Phase 3 execution evidence](../modules/phase3-verification.md).
 
 ```text
 +-----------------------------+
@@ -196,13 +196,13 @@ The following is the target durable path; M06 and downstream analytics/serving a
 +-----------------------------+
 ```
 
-This is the **target durable incremental path**, not a currently operational stream. Remote verification and registration must precede durable-mode publication. An upload request or object listing alone cannot establish registration. Missing, corrupt and unresolved sources cannot be treated as valid empty intervals.
+This is the **accepted durable incremental path**. Phase 3 exercises its processing portion with explicitly frozen inventories and isolated replay topics; it does not add continuous source acquisition. Remote verification and registration must precede durable-mode publication. An upload request or object listing alone cannot establish registration. Missing, corrupt and unresolved sources cannot be treated as valid empty intervals.
 
 Kafka carries accepted row envelopes referencing source identity, source version and row provenance. Rejected source rows remain recoverable from Bronze and quality records. Kafka buffers independently progressing consumers; it does not replace the raw archive. A retained ZIP can be reprocessed after Kafka offsets expire.
 
 Historical and streaming transformations must converge on the **same canonical Silver tables and identity/conflict rules**. They must not create competing batch/stream truth tables or add overlapping results together. The canonical owner controls commits from both paths; independent staging workers do not publish canonical changes.
 
-**Current boundary:** Phase 1 incremental ingestion is a one-shot local acquisition/publication workflow; repeated polling requires scheduling. The M04 durable-mode entry point uses verified remote registration and SQL-authoritative producer progress, while M06 consumption, consumer processing barriers, checkpoint recovery and continuous late-data scheduling remain planned. Neither a successful producer acknowledgement nor a saved producer offset proves downstream processing completion.
+**Current boundary:** Phase 1 incremental ingestion is a one-shot local acquisition/publication workflow; repeated polling requires scheduling. The M04 durable-mode entry point uses verified remote registration and SQL-authoritative producer progress, while Phase 3 adds M06 consumption, consumer processing barriers, checkpoint recovery and serialized conservative repairs for a declared bounded demonstration range. See its [implementation guide](../modules/phase3.md) for supported execution and limitations. Neither a successful producer acknowledgement nor a saved producer offset proves downstream processing completion.
 
 ## Component responsibilities and correctness boundaries
 
@@ -236,7 +236,7 @@ Iceberg table commits, PostgreSQL receipts and Kafka acknowledgements are separa
 | Phase 2 / M04b | Durable Bronze promotion, immutable manifests, registration and producer handoff | Verified application-append-only S3/SQL handoff, durable expected-slot/disposition reconstruction after disposable local loss and historical producer barriers; full database restore/broker-lifecycle qualification incomplete. |
 | Phase 2 / M04c | Canonical Silver, provenance/quality, historical ingestion/rebuild and commit reconciliation | Real ingestion, pinned reads, isolated rebuild parity and native lost-receipt recovery verified; full fault/restore/maintenance evidence incomplete. |
 | M05 | Bounded Gold analytics, baselines and coherent generations | Bounded outputs, coherent generations and durable whole-range correction/dependency/revision contracts verified locally. Representative real historical baseline support and full restore/maintenance remain unqualified. |
-| M06 | Structured Streaming, processing barriers, late repair scheduling and checkpoint recovery | Designed/planned; not implemented. |
+| M06 | Structured Streaming, processing barriers, late repair scheduling and checkpoint recovery | Implemented for frozen source inventories and complete declared ranges; local execution status and failure evidence in the [Phase 3 report](../modules/phase3-verification.md). Multi-node deployment remains unverified. |
 | M07/M08 | Accepted-Gold export, ClickHouse visibility and dashboard | Designed/planned; not implemented. |
 | Later deployment/experiments | Multi-node storage/execution, scale and fault evidence | Still required; local tests do not satisfy distributed acceptance. |
 
@@ -254,7 +254,7 @@ No architectural incompatibility is resolved or new system component introduced 
 
 ## Detailed consistency and recovery design
 
-The following sections preserve the accepted coordination, publication and recovery requirements. They describe the target behavior of M04/M05/M06 and serving; current implementation and evidence are listed above. In particular, Gold acceptance, continuous checkpoint coupling and serving activation remain planned. The [storage contracts](../../storage/docs/data-contracts.md) and [storage recovery specification](../../storage/docs/recovery-and-consistency.md) refine M04's state machines, permissions and commit evidence without assuming cross-system atomicity.
+The following sections preserve the accepted coordination, publication and recovery requirements. They describe the target behavior of M04/M05/M06 and serving; current implementation and evidence are listed above. Gold acceptance is implemented in M05 and coupled to M06 checkpoint completion in Phase 3; serving activation remains planned. The [storage contracts](../../storage/docs/data-contracts.md) and [storage recovery specification](../../storage/docs/recovery-and-consistency.md) refine M04's state machines, permissions and commit evidence without assuming cross-system atomicity.
 
 ## Ingestion state and completeness
 

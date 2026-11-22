@@ -25,6 +25,11 @@ for criterion-level evidence, rather than treating this overview as a new accept
 This page owns the Phase 2 reading map and module relationships. Commands remain in
 the runbooks; formulas, recovery protocols and test results are not duplicated here.
 
+[Phase 3](phase3.md) now integrates the bounded M04/M05 paths with Kafka streaming,
+consumer completion and automatic local scheduling/recovery. Its separate
+[verification](phase3-verification.md) does not change these historical Phase 2 results
+or reopen deferred acceptance work.
+
 ## Modules and handoffs
 
 | Module | Inputs → implemented outputs | Boundary |

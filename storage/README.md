@@ -4,7 +4,14 @@
 
 **Prototype decision, 2026-11-21:** SeaweedFS is retained. [ADR-002](../docs/architecture/adr/ADR-002-prototype-bronze-append-only.md) defines Bronze as **application-level append-only**, not storage-enforced immutable. Original bytes/checksums, deterministic versions, frozen batches and registration ordering remain required. Strict C06 is historical evidence, not a prototype gate. Follow [prototype setup and acceptance](docs/operations.md#prototype-bronze-append-only) before writing. M04c and then M05 follow practical M04b acceptance; M06 remains excluded. Older candidate/qualification statements below describe the recovered baseline.
 
-**Status: practical prototype M04b storage/handoff and M04c native ingest/retry/rebuild smoke tests PASS; full recovery/restore validation remains; bounded M05 is now implemented with evidence in its runbook.** [Validation](docs/validation.md) records actual results. SeaweedFS is the selected prototype backend; no strict-immutability qualification gate applies. M05 Gold analytics uses the existing Spark/Iceberg stack; M06 continuous processing is not implemented.
+**Status: practical prototype M04b storage/handoff and M04c native ingest/retry/rebuild smoke tests PASS; full recovery/restore validation remains; bounded M05 is now implemented with evidence in its runbook.** [Validation](docs/validation.md) records actual results. SeaweedFS is the selected prototype backend; no strict-immutability qualification gate applies. M05 Gold analytics uses the existing Spark/Iceberg stack; M06 now has a locally exercised Structured Streaming implementation; see the [Phase 3 guide](../docs/modules/phase3.md) and [execution evidence](../docs/modules/phase3-verification.md) for verification status and limits.
+
+**Phase 3 integration, 2026-11-22:** the preceding Phase 2 status records do not describe
+current M06 implementation. [Processing/M06](../docs/modules/phase3.md) now reuses
+`Silver.apply()` for bounded normalized Kafka input, `normalize_parsed()` for shared
+typed projection, owner-held internal calls, and explicit streaming source-completion
+bindings in Gold. Its [local verification](../docs/modules/phase3-verification.md)
+does not relabel original Phase 2 closure or restore qualification.
 
 M04 extends [Phase 1 ingestion](../ingestion/README.md) from local landing ZIPs to verified, registered durable Bronze and canonical Silver. It preserves the accepted [Spark hybrid architecture](../docs/architecture/adr/ADR-001-spark-hybrid-baseline.md): original ZIPs/manifests in ordinary S3; Kafka transport/replay; Spark transformations; Parquet-backed Iceberg tables. Historical ingestion and isolated rebuild read Bronze directly, without Kafka replay.
 

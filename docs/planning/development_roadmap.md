@@ -46,4 +46,13 @@ Phase 2's approved documentation baseline is the [storage module](../../storage/
 | 6: experiments | M09 throughput/window/scale/fault experiments and measured optimization decisions |
 | 7: reproducibility | Clean reproduction, final requirement evidence and operational documentation |
 
+Phase 3's agreed implementation scope, milestones and open decisions are in the
+[M06 implementation guide](../modules/phase3.md), with current preparation commands
+and current streaming interfaces in the [operational runbook](../operations/phase3.md).
+The owner has subsequently authorized implementation and real local verification.
+All six milestones passed local execution gates, including five controlled failure/restart
+boundaries, retained real-source replay and independent frozen-Bronze reference parity.
+The agreed local Phase 3 scope is complete; see the [verification report](../modules/phase3-verification.md).
+Multi-node deployment, unbounded acquisition and representative real historical qualification remain outside this acceptance.
+
 Monitoring hooks and configuration portability accompany each module. Seven-day profiling and storage compatibility are implementation/validation tasks, not retrospective Phase 0 blockers. Final infrastructure access, data volume and performance remain unverified; address them in the corresponding work. Candidate B is historical reference only. Preserve [experiment plans](experiment_plan.md) and technical semantics; significant changes to the accepted baseline use follow-on ADRs.

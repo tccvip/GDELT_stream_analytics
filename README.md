@@ -4,7 +4,7 @@ Candidate A is the accepted Spark hybrid architecture under [ADR-001](docs/archi
 
 For the coursework prototype, [ADR-002](docs/architecture/adr/ADR-002-prototype-bronze-append-only.md) explicitly retains SeaweedFS with an application append-only Bronze convention. "Immutable Bronze" is not a storage-enforced guarantee. Historical C06 failures are preserved and do not block prototype M04b/M04c/M05 progress.
 
-M04 has [application workflows and manual setup](storage/docs/operations.md) for Bronze and canonical Silver. Practical Bronze handoff and native Silver ingest/retry/rebuild tests have [passed on existing services](storage/docs/validation.md); full recovery/restore acceptance remains incomplete. The [final Phase 2 verification and 2026-11-22 addendum](storage/docs/phase2-final-verification.md) record tested coverage/correction contracts and the remaining historical-baseline, restore, maintenance and broader fault-qualification gaps. This is not a distributed-readiness claim; bounded [Gold/M05](storage/docs/m05-operations.md) is now implemented; continuous M06 processing remains unimplemented.
+M04 has [application workflows and manual setup](storage/docs/operations.md) for Bronze and canonical Silver. Practical Bronze handoff and native Silver ingest/retry/rebuild tests have [passed on existing services](storage/docs/validation.md); full recovery/restore acceptance remains incomplete. The [final Phase 2 verification and 2026-11-22 addendum](storage/docs/phase2-final-verification.md) record tested coverage/correction contracts and the remaining historical-baseline, restore, maintenance and broader fault-qualification gaps. Bounded [Gold/M05](storage/docs/m05-operations.md) is implemented. [Phase 3/M06](docs/modules/phase3.md) adds Structured Streaming in `processing/`, shared normalization/Silver application, consumer completion, bounded analytics, timer/repair and checkpoint recovery. Its [verification report](docs/modules/phase3-verification.md) distinguishes passed local gates from remaining checks; this is not a distributed-readiness claim.
 
 ## Phase 1 ingestion
 
@@ -36,6 +36,7 @@ Run from the repository root using `python3 -m ingestion`; prepare the environme
 | Phase 2 scope, module relationships and documentation map | [Phase 2 overview](docs/modules/phase2.md) |
 | Storage implementation and detailed runbooks | [Storage module](storage/README.md) |
 | Phase 2 executed evidence and outstanding acceptance | [Final verification and addendum](storage/docs/phase2-final-verification.md) |
+| Phase 3 implementation and execution | [Processing guide](docs/modules/phase3.md), [runbook](docs/operations/phase3.md), [verification](docs/modules/phase3-verification.md) |
 | Quantitative experiments and recovery evaluation | [Experiment plan](docs/planning/experiment_plan.md) |
 
 [Candidates](docs/architecture/architecture_candidates.md) and [comparison](docs/architecture/architecture_comparison.md) preserve Phase 0 decision history and diagrams. The old [Phase 0 completion plan](docs/planning/phase0_completion_plan.md) is superseded and imposes no entry requirements. Significant architecture changes use ADRs; routine implementation choices and contract clarifications belong with the relevant module, tests and existing specifications.

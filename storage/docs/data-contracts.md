@@ -131,6 +131,38 @@ The manifest's URI/digest and accepted pointer live in application control. Acce
 
 ## Partitioning and schema evolution
 
+### M06 normalized-input extension — 2026-11-22
+
+`Silver.ingest()` retains the archive interface. `Silver.apply()` accepts the same
+bounded schema with an immutable input plan: query epoch/batch, planned Kafka offset
+ranges, frozen source batch and artifact. Identical occurrence duplicates collapse
+before MERGE; unequal payloads under one occurrence ID fail. `normalize_parsed()` and
+the source-field parsers preserve existing equality/timestamp policies. Streaming
+typed rejects retain exact source fields and recoverable Bronze provenance rather
+than inventing raw row bytes; transport failures write separate create-only evidence
+and hold the checkpoint.
+
+New streaming heads carry `input_kind=stream`, `complete_source_versions`,
+`parser_rejections` and `consumer_binding`. `Gold.run()` still resolves the source batch
+but does not certify stream completeness from inventory membership or observation
+presence. Consumer qualification additionally checks registered source, complete
+producer fingerprint/count/digest, unique reconstructed parser output and covered
+offset bounds. Parser-rejection quality remains conservatively excluded.
+
+Existing heads/dirty/operations/repairs hold M06 state; no SQL migration or owner RLS
+change was added. Query/scope/claim records use distinct kinds and keys; long-lived
+query state is not an unfinished canonical operation. `Control.put()` is not CAS:
+locks, rereads and revision checks precede state changes. `storage.control.canonical()`
+permits an internal call to reuse only ownership held by that same Control instance.
+The independent bounded entry points still acquire their normal canonical owner.
+
+Gold plans optionally bind an M06 claim with authority epoch, scope, input revision,
+lease and expected previous pointer. The claim is checked before computation and
+acceptance. Entire declared scopes replace coherently, including empty outputs;
+no per-endpoint namespace was introduced. See [processing contracts and evidence](../../docs/modules/phase3.md)
+for exact implementation/qualification status. Older logical-requirement inventories
+below remain the original M04/M05 baseline, not a claim that every field was implemented.
+
 ### Implemented representation versus logical requirements
 
 The inventories above retain the original logical requirements; they are not literal

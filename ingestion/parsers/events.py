@@ -57,6 +57,13 @@ def parse_event_row(
     if len(fields) != 61:
         return reject("INVALID_COLUMN_COUNT", f"Expected 61 fields, received {len(fields)}")
 
+    return parse_event_fields(fields, source_id=source_id, row_number=row_number, raw_row=raw_row)
+
+
+def parse_event_fields(fields, *, source_id, row_number, raw_row=b''):
+    """Project validated source fields without synthesizing original row bytes."""
+    def reject(reason, diagnostic):
+        return RejectedRow(source_id, row_number, raw_row, reason, diagnostic)
     # Zero-based source positions in the GDELT Events 2.0 codebook order.
     identifier = fields[0]
     # Bound length before int conversion (also avoids interpreter digit limits).

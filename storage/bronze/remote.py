@@ -107,7 +107,8 @@ class Bronze:
         row = self.control.get('sources', version)
         if not row or row['state'] != 'REGISTERED':
             raise ValueError('Source is not durably registered')
-        versions = [r for r in self.control.rows('sources') if r['file_id'] == row['file_id']]
+        versions = (self.control.source_versions(row['file_id']) if hasattr(self.control,'source_versions') else
+                    [r for r in self.control.rows('sources') if r['file_id'] == row['file_id']])
         if len(versions) > 1 and not row.get('selected_by_resolution'):
             raise ValueError('Unresolved source-version conflict')
         ref = row['manifest_ref']

@@ -43,6 +43,12 @@ def typed_fields(dataset, fields):
 def normalize(raw, manifest, row_number, ingested_at):
     dataset, version = manifest['dataset'], manifest['file_version_id']
     result = PARSERS[dataset](raw, source_id=version, row_number=row_number)
+    return normalize_parsed(result, manifest, row_number, ingested_at, raw=raw)
+
+
+def normalize_parsed(result, manifest, row_number, ingested_at, *, raw=None):
+    """Shared typed projection; absent raw bytes remain recoverable via Bronze provenance."""
+    dataset, version = manifest['dataset'], manifest['file_version_id']
     row = dict(row_id=identity('silver-occurrence-v1', version, row_number, POLICY),
                dataset=dataset, feed=manifest['feed'], file_id=manifest['file_id'],
                file_version_id=version, source_uri=manifest['object_uri'],
@@ -97,5 +103,6 @@ def normalize(raw, manifest, row_number, ingested_at):
         row['source_fields'] = list(fields)
     except ValueError as exc:
         row.update(business_key=None, rejection_reason='INVALID_TYPED_FIELD: ' + str(exc),
-                   raw_b64=base64.b64encode(raw).decode(), source_fields=list(fields))
+                   raw_b64=base64.b64encode(raw).decode() if raw is not None else None,
+                   source_fields=list(fields))
     return row
