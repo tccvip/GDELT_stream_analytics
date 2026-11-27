@@ -56,3 +56,16 @@ The agreed local Phase 3 scope is complete; see the [verification report](../mod
 Multi-node deployment, unbounded acquisition and representative real historical qualification remain outside this acceptance.
 
 Monitoring hooks and configuration portability accompany each module. Seven-day profiling and storage compatibility are implementation/validation tasks, not retrospective Phase 0 blockers. Final infrastructure access, data volume and performance remain unverified; address them in the corresponding work. Candidate B is historical reference only. Preserve [experiment plans](experiment_plan.md) and technical semantics; significant changes to the accepted baseline use follow-on ADRs.
+
+## Phase 4 implementation status
+
+M07/M08 are implemented under `serving/`; the [module guide](../modules/phase4.md),
+[operations](../operations/phase4.md) and [verification report](../modules/phase4-verification.md)
+record actual gates. The corrected Kafka/M06/ClickHouse/Grafana run passed, including
+separate-process serving recovery, late repair, idle advancement, browser smoke and
+local latency measurements. Deterministic local acceptance passed. The owner subsequently required real-source
+data; real M06 passed, and the export memory/Float64 issues were resolved in the verified 2026-11-27 continuation.
+See the [low-battery handoff](../modules/phase4-handoff-20261123.md). No M09/M10 or
+distributed-deployment completion is implied.
+
+Real-data continuation passed on 2026-11-27: all 100,296 real Gold rows were verified and served, with actual Grafana and Firefox checks. See the [completion evidence](../modules/phase4-real-verification-20261127.md). The earlier low-battery handoff is superseded; M09/M10 remain outside scope.

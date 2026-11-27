@@ -379,3 +379,11 @@ are historical scope statements; this agreed plan does not claim implementation 
 already present or rewrite those reports. Broad logical authority fields in architecture
 documents exceed today's physical records; D5 preserves that distinction. No change
 to the accepted processing algorithm or A03/A07 definitions is introduced here.
+
+## Downstream Phase 4 integration
+
+[Phase 4](phase4.md) now consumes the existing accepted Gold head/manifest/pinned
+outputs asynchronously through M07. M08 queries ClickHouse serving views only. No
+Phase 3 code, checkpoint, ownership, analytical policy or acceptance interface changed.
+Serving failures do not hold M06 checkpoint completion open. Historical Phase 3
+verification and its scoped exclusions above remain unchanged.

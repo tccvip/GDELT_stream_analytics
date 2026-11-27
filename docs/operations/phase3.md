@@ -276,3 +276,9 @@ cleanup/expiry is provided. Local Spark success proves neither multi-node deploy
 nor scalability, storage replication, full restore or detection accuracy. Fine-grained
 repair, parallel staging, automatic failover, serving/dashboard and Phase 5 infrastructure
 remain outside this implementation.
+
+## Downstream serving
+
+After M06 accepts Gold, use the separate [Phase 4 runbook](phase4.md) to publish or
+poll that namespace. M06 does not require ClickHouse/Grafana to accept Gold or
+advance its checkpoint. Keep the original query contract/checkpoint unchanged.

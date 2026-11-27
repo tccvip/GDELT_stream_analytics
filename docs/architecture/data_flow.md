@@ -159,7 +159,7 @@ Historical acquisition selects a fixed range of upstream archives. The following
 
 ## Incremental acquisition and continuous processing
 
-The following is the accepted durable path. M06 now implements the frozen-inventory local streaming workflow; downstream serving remains planned. See [Phase 3 execution evidence](../modules/phase3-verification.md).
+The following is the accepted durable path. M06 implements the frozen-inventory local streaming workflow; Phase 4 adds asynchronous M07 accepted-Gold publication and the M08 Grafana read path. See [Phase 3 execution evidence](../modules/phase3-verification.md) and [Phase 4 evidence](../modules/phase4-verification.md).
 
 ```text
 +-----------------------------+
@@ -192,7 +192,18 @@ The following is the accepted durable path. M06 now implements the frozen-invent
                v
 +-----------------------------+
 | Bounded Gold recomputation  |
-| Accepted results -> serving |
+| SQL accepted head/manifest  |
++--------------+--------------+
+               | asynchronous pinned export; verified SQL authorization
+               v
++-----------------------------+
+| M07 typed ClickHouse stage  |
+| Ordered activation marker   |
++--------------+--------------+
+               v
++-----------------------------+
+| ClickHouse release views    |
+| M08 Grafana read-only panels|
 +-----------------------------+
 ```
 
@@ -237,7 +248,7 @@ Iceberg table commits, PostgreSQL receipts and Kafka acknowledgements are separa
 | Phase 2 / M04c | Canonical Silver, provenance/quality, historical ingestion/rebuild and commit reconciliation | Real ingestion, pinned reads, isolated rebuild parity and native lost-receipt recovery verified; full fault/restore/maintenance evidence incomplete. |
 | M05 | Bounded Gold analytics, baselines and coherent generations | Bounded outputs, coherent generations and durable whole-range correction/dependency/revision contracts verified locally. Representative real historical baseline support and full restore/maintenance remain unqualified. |
 | M06 | Structured Streaming, processing barriers, late repair scheduling and checkpoint recovery | Implemented for frozen source inventories and complete declared ranges; local execution status and failure evidence in the [Phase 3 report](../modules/phase3-verification.md). Multi-node deployment remains unverified. |
-| M07/M08 | Accepted-Gold export, ClickHouse visibility and dashboard | Designed/planned; not implemented. |
+| M07/M08 | Accepted-Gold export, ClickHouse visibility and Grafana dashboard | Implemented under `serving/`; actual local gates and limitations in the [Phase 4 report](../modules/phase4-verification.md). M09/M10 are not included. |
 | Later deployment/experiments | Multi-node storage/execution, scale and fault evidence | Still required; local tests do not satisfy distributed acceptance. |
 
 Phase 2's broader plan includes M05, but storage foundation M04 and Gold analytics M05 are separate implementation scopes. Adding a component to a target diagram does not make it part of the completed ingestion module.
@@ -254,7 +265,7 @@ No architectural incompatibility is resolved or new system component introduced 
 
 ## Detailed consistency and recovery design
 
-The following sections preserve the accepted coordination, publication and recovery requirements. They describe the target behavior of M04/M05/M06 and serving; current implementation and evidence are listed above. Gold acceptance is implemented in M05 and coupled to M06 checkpoint completion in Phase 3; serving activation remains planned. The [storage contracts](../../storage/docs/data-contracts.md) and [storage recovery specification](../../storage/docs/recovery-and-consistency.md) refine M04's state machines, permissions and commit evidence without assuming cross-system atomicity.
+The following sections preserve the accepted coordination, publication and recovery requirements. They describe the target behavior of M04/M05/M06 and serving; current implementation and evidence are listed above. Gold acceptance is implemented in M05 and coupled to M06 checkpoint completion in Phase 3; serving activation is implemented in Phase 4 with its separate local verification record. The [storage contracts](../../storage/docs/data-contracts.md) and [storage recovery specification](../../storage/docs/recovery-and-consistency.md) refine M04's state machines, permissions and commit evidence without assuming cross-system atomicity.
 
 ## Ingestion state and completeness
 
@@ -314,11 +325,11 @@ Generation states are `PLANNED → STAGED → VALIDATED → ACCEPTED → EXPORTE
 6. Export accepted full-window payloads to ClickHouse under immutable publication identity; deduplicate repeated staging rows by publication/dimension. Verify exact unique-key count/hash and an explicit empty-window marker before activation. For cross-metric panels requiring one coherent release, use a release manifest listing all required window publications; individual table writes do not provide that coherence automatically.
 7. An activation request rechecks that its publication is the currently authorized accepted head. PostgreSQL allocates a monotonic per-key activation sequence only after verification; rejected/superseded candidates cannot allocate one. The ordered serving publisher mirrors the authorized marker. Serving views choose the greatest valid activation sequence, then exactly its publication rows, including the empty-result case. A delayed retry with an older sequence cannot displace a newer visible generation. A publication authorized before a correction may remain the last good as-of result until the replacement is exported; display backlog/pending correction rather than implying it is current.
 
-The serving publisher has sole marker-write permissions and initially operates as one ordered writer. On restart it resumes authorized activations and reconciles existing markers; it does not invent visibility from staged payloads. Activations authorized just before a control-head change can arrive later in ClickHouse: this is bounded serving lag, not permission for an unaccepted candidate to appear. Ordering and read routing must be tested under the fault schedule. Exactly-once end-to-end processing is **not** claimed by this proposed protocol.
+The serving publisher has sole marker-write permissions and initially operates as one ordered writer. On restart it resumes authorized activations and reconciles existing markers; it does not invent visibility from staged payloads. Activations authorized just before a control-head change can arrive later in ClickHouse: this is bounded serving lag, not permission for an unaccepted candidate to appear. Ordering and read routing must be tested under the fault schedule. Exactly-once end-to-end processing is **not** claimed by this protocol.
 
 ClickHouse background replacement alone is not a correctness boundary. Use an explicitly tested `FINAL` or equivalent version-selection view. Multi-table data/marker insertion is not assumed transactional. Initially route verification and reads to one consistent serving node; adding replicas requires a tested publication/read-consistency policy so markers cannot become visible before their data on a lagging replica. Gold remains the source of truth throughout.
 
-This protocol is a design that still requires implementation/fault testing. Kafka's [external-sink semantics](https://kafka.apache.org/41/design/design/), Spark's [`foreachBatch` guarantees](https://spark.apache.org/docs/latest/streaming/apis-on-dataframes-and-datasets.html), and ClickHouse's [replacement behavior](https://clickhouse.com/docs/concepts/features/operations/update/replacing-merge-tree) explain why component-level guarantees alone are insufficient.
+Phase 4 implements this protocol for one consistent local ClickHouse node and complete Gold namespace generations. `serving/source.py` verifies the existing accepted manifest/pinned relations; `publisher.py` stages and verifies typed payloads, authorizes a monotonic sequence through locked SQL rereads, and mirrors/reconciles activations. `active_*` views use explicit `FINAL` and maximum sequence selection; Grafana pins every panel to one authorized publication through `released_*` views. Correction/backlog status and check age are mirrored by M07 rather than read from M06 by the dashboard. See [Phase 4 contracts and limits](../modules/phase4.md) and [actual fault evidence](../modules/phase4-verification.md). Kafka's [external-sink semantics](https://kafka.apache.org/41/design/design/), Spark's [`foreachBatch` guarantees](https://spark.apache.org/docs/latest/streaming/apis-on-dataframes-and-datasets.html), and ClickHouse's [replacement behavior](https://clickhouse.com/docs/concepts/features/operations/update/replacing-merge-tree) explain why component-level guarantees alone are insufficient.
 
 ## Failure matrix
 
