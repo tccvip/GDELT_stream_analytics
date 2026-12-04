@@ -1,6 +1,20 @@
 # System experiment plan
 
-Status: later implementation/evaluation plan for Candidate A under [accepted ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md). **No performance, optimization, compatibility or recovery experiments have been executed.** Small source diagnostics remain in [dataset analysis](../data/gdelt_dataset_analysis.md). Targets/topology remain provisional. Candidate B is historical reference, not an experiment workstream. This plan does not block the first parser module or reopen Phase 0.
+Status: original implementation/evaluation plan for Candidate A under [accepted ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md). Systematic Phase 6 scalability experiments remain unexecuted. Local compatibility, recovery and small timing evidence now exists in [Phase 2](../../storage/docs/phase2-final-verification.md), [Phase 3](../modules/phase3-verification.md) and [Phase 4](../modules/phase4-real-verification-20261127.md); the former blanket statement that none had executed was outdated. Small source diagnostics remain in [dataset analysis](../data/gdelt_dataset_analysis.md). Targets/topology remain provisional. Candidate B is historical reference, not an experiment workstream. This plan does not reopen Phase 0.
+
+## Current Phase 6 design package
+
+Use the [Phase 6 overview and cross-reference map](../modules/phase6.md) for the current
+E01 input-throughput, E02 width, E03 scale-out and E04 data-volume specifications,
+common methodology, artifact schemas, instrumentation gaps and execution gates.
+These documents are design only; M09/M10 remain incomplete. Preserve the original
+sections/anchors below for architecture references. **E04 data volume is additional;
+legacy Experiment 4 is mandatory fault/recovery qualification**, retained under
+[coursework section 6.4](../../problem.md). Legacy Experiment 5 covers analytical
+usefulness separately. H1–H7 and the earlier timings/repetition/float-tolerance proposals
+below are historical hypotheses, not current performance acceptance gates. New campaigns
+use the Phase 6 methodology and approved `atol=1e-10`, `rtol=1e-9`; review any numerical
+SLO explicitly before execution. Do not conflate documentation readiness with results.
 
 ## Goals, workloads and evidence
 

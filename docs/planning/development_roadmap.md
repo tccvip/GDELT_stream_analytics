@@ -69,3 +69,21 @@ See the [low-battery handoff](../modules/phase4-handoff-20261123.md). No M09/M10
 distributed-deployment completion is implied.
 
 Real-data continuation passed on 2026-11-27: all 100,296 real Gold rows were verified and served, with actual Grafana and Firefox checks. See the [completion evidence](../modules/phase4-real-verification-20261127.md). The earlier low-battery handoff is superseded; M09/M10 remain outside scope.
+
+## Phase 6 design preparation
+
+The [Phase 6 documentation package](../modules/phase6.md) specifies E01 input throughput,
+E02 window size, E03 distributed scale-out and E04 genuine data volume, with a shared
+methodology, artifact schemas, instrumentation gap analysis and operational guide.
+Status: **documentation prepared, experiments not executed**. M09 has partial component
+telemetry only; M10 multi-node deployment remains incomplete. Neither module is marked
+complete by this preparation. The [implementation gates](phase6/implementation-roadmap.md)
+sequence corpus/correctness, run artifacts, measurement collection, local experiments,
+M10 distributed readiness, scale-out and reporting.
+
+E03 waits for Phase 5/M10 placement and distributed smoke evidence. E02 isolated width
+measurement requires a reviewed M05 diagnostic boundary; existing production computation
+still computes all three widths. Real historical coverage, volume and pacing levels
+require profiling before selection. Preserve the [legacy fault/recovery protocol](experiment_plan.md#experiment-4--fault-tolerance-and-recovery):
+the [coursework statement](../../problem.md) requires it and the replay-to-dashboard
+emerging-event demonstration independently of the additional E04 volume experiment.
