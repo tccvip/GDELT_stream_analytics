@@ -1,5 +1,24 @@
 # Independent module reassessment — M01–M08
 
+## Local E2E evidence — 2026-12-04
+
+The dedicated [local E2E report](local_e2e_verification.md) concludes **PASS WITH
+QUALIFICATIONS** under corrected artifact `661a40789feba11b1bd59e062863a5cbd3ebd2c8a927bf2118edbb2cde7bea73`.
+R09's Python RDD worker-launcher default defect is corrected and native-tested,
+including preservation of an explicit override. The failed old-artifact attempt is
+retained; qualification uses fresh bindings.
+
+| Module boundary newly qualified | Updated scope / overall status |
+| --- | --- |
+| M04 typed quarantine and late business-key disputes | Real S3/JDBC archive/stream comparison reconciles parser/typed-reject evidence and preserves all disputed occurrences; overall **PARTIALLY VERIFIED** (restore/maintenance remain) |
+| M06 integrated correction/recovery | Source-to-serving replay/duplicates, idle advancement, late fact/training repair and controlled acceptance recovery match Bronze reference; overall **PARTIALLY VERIFIED** (hard infrastructure failures/unavailable-ID native coverage remain) |
+| M07 actual empty-output replacement | Native accepted Gold with empty baselines/bursts activates without exposing stale dimensions; independent reference-to-reader projections match; overall **PARTIALLY VERIFIED** (generic all-output-empty, service-loss/replicas remain) |
+
+M05's overall status remains PARTIALLY VERIFIED. No M08/UI requalification or
+Phase 6 readiness claim is made. Source/revision/eligibility details, commands,
+identities and limitations belong to the dedicated report; earlier evidence below
+is preserved as dated history.
+
 ## Focused native M06/M07 requalification — 2026-11-29 (current assessment)
 
 **The requested local recovery/export boundaries pass after one minimal catalog

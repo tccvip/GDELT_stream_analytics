@@ -1,5 +1,22 @@
 # Module reassessment — execution evidence
 
+## Local E2E module evidence link — 2026-12-04
+
+See the dedicated [local E2E execution report](local_e2e_verification.md) for the
+current PASS WITH QUALIFICATIONS decision, exact commands/frozen identities and
+reference policy. Raw final evidence is
+`.local-data/audits/e2e-correctness-20261204/qualified/`; original failed invocation
+evidence is retained in its parent. `gate-result.json`, `postflight.json`,
+`primary/reference/reference-result.json`, `dirty/reference-result.json` and both
+`*-reference-serving.json` establish the new module-boundary evidence.
+
+R09 changes only the documented Python worker default in `storage/spark.py`;
+`tests/test_worker_runtime_native.py` verifies actual default/explicit workers in
+separate native processes. The failed system-worker dependency import and corrected
+worker fingerprints are retained. M04/M06/M07 overall statuses stay PARTIALLY VERIFIED;
+actual typed-reject/dispute propagation and empty-output serving boundaries now pass.
+The full lifecycle/retry/correction matrix is maintained only in the dedicated report.
+
 ## Focused native M06/M07 requalification — 2026-11-29
 
 Evidence root (new, ignored, retained):

@@ -20,7 +20,8 @@ def session(settings, *, extra_packages=(), options=None):
                .config('spark.jars.packages', ','.join((*PACKAGES, *extra_packages)))
                .config('spark.jars', str(Path(bridge).resolve()))
                .config('spark.pyspark.driver.python', sys.executable)
-               .config('spark.pyspark.python', os.environ.get('PYSPARK_PYTHON', sys.executable))
+               # Python RDDs take their launcher from the environment, not SparkConf.
+               .config('spark.pyspark.python', os.environ.setdefault('PYSPARK_PYTHON', sys.executable))
                .config('spark.redaction.regex', '(?i)secret|password|token|access[._-]?key|credential')
                .config('spark.sql.redaction.options.regex', '(?i)secret|password|token|access[._-]?key|credential')
                .config('spark.sql.extensions', 'org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions')
