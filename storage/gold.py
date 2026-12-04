@@ -15,6 +15,13 @@ from storage import repairs
 POLICY = 'm05-v1'
 WIDTHS = (15, 60, 1440)
 OUTPUTS = ('windows', 'baselines', 'bursts')
+
+
+def missing_source_names(frame):
+    """Diagnostic only: preserve exact stored names, classify whitespace as missing."""
+    from pyspark.sql import functions as F, types as T
+    missing = F.udf(lambda value: value is None or not value.strip(), T.BooleanType())
+    return frame.filter("collection_id=1 AND status='VALID'").filter(missing(F.col('source_name'))).count()
 WINDOW_SCHEMA = '''generation_id STRING, window_end TIMESTAMP, width_minutes INT,
 metric STRING, dimension_kind STRING, dimension STRING, count BIGINT, denominator BIGINT,
 share DOUBLE, hhi DOUBLE, coverage DOUBLE, latitude DOUBLE, longitude DOUBLE,
@@ -370,7 +377,7 @@ class Gold:
             for name in ('events','mentions','gkg'):
                 exclusions[name]={'status_counts':{r.status:r['count'] for r in frames[name].groupBy('status').count().toLocalIterator()}}
                 if name!='events':
-                    exclusions[name]['web_observations_without_source_name']=frames[name].filter("collection_id=1 AND status='VALID' AND source_name IS NULL").count()
+                    exclusions[name]['web_observations_without_source_name']=missing_source_names(frames[name])
             exclusions['quarantined_rows']=frames['quarantine'].count()
             manifest={'manifest_schema_version':'gdelt-gold-v1','generation_id':generation,
                       'created_at_utc':record['created_at'],'plan':plan,'required_outputs':list(OUTPUTS),

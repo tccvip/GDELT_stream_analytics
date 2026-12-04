@@ -176,112 +176,140 @@ class Silver:
         if manifest['artifact_digest'] != artifact()[1] or manifest['identity_policy_version'] != POLICY:
             raise ValueError('Input artifact/policy differs from frozen inventory')
         bound = bound or identity('silver-normalized-input-v1', batch_id, input_plan, self.settings.namespace)
-        # Exact duplicate occurrences collapse before MERGE; unequal payloads fail closed.
-        if incoming.groupBy('row_id').agg(F.countDistinct(F.to_json(F.struct(*incoming.columns))).alias('n')).filter('n>1').limit(1).count():
+        # Ingestion clocks are operational; raw bytes may be absent on transport.
+        immutable = [c for c in incoming.columns if c not in ('ingested_at', 'raw_b64')]
+        if incoming.groupBy('row_id').agg(
+                F.countDistinct(F.to_json(F.struct(*immutable))).alias('n'),
+                F.countDistinct('raw_b64').alias('raw_variants')).filter('n>1 OR raw_variants>1').limit(1).count():
             raise ValueError('Conflicting payloads under one source occurrence identity')
         incoming = incoming.dropDuplicates(['row_id']).persist()
-        with canonical(self.control, owner):
-            unfinished = [r for r in self.control.rows('operations')
-                          if r.get('state') != 'COMPLETE' and r['id'] != operation]
-            if unfinished:
-                raise RuntimeError('Another canonical operation is unfinished; reconcile it first')
-            self.initialize()
-            if self.control.get('heads', self.settings.namespace) and any(
-                    r.get('requires_rebuild') for r in self.control.rows('dirty')):
-                raise RuntimeError('Source resolution requires an isolated rebuild before further canonical ingestion')
-            record = self.control.get('operations', operation)
-            if record and record['input_digest'] != bound:
-                raise ValueError('Operation identity reused with different input')
-            if record and record['state'] == 'COMPLETE':
-                return record
-            record = record or {'id': operation, 'batch_id': batch_id, 'input_digest': bound,
-                                 'namespace': self.settings.namespace, 'state': 'PENDING', 'input_plan': input_plan,
-                                 'receipts': {}, 'created_at': now(), 'base_snapshots': {
-                                     n: table_identity(self.spark, self.prefix + '.' + n)
-                                     for n in ('observations', 'quarantine', *DATASETS)}}
-            self.control.put('operations', operation, record)
+        # Hold the same canonical lock through validation and commit. A definite
+        # input rejection precedes owner/operation allocation and leaves prior state intact.
+        with self.control.lock('canonical'):
             try:
-                incoming.createOrReplaceTempView('m04_incoming')
-                counts = {r['rejection_reason'] or 'ACCEPTED': r['count'] for r in
-                          incoming.groupBy('rejection_reason').count().collect()}
-                for name, predicate in (('observations', 'rejection_reason IS NULL'),
-                                        ('quarantine', 'rejection_reason IS NOT NULL')):
-                    sql = f'''MERGE INTO {self.prefix}.{name} t USING
-                         (SELECT * FROM m04_incoming WHERE {predicate}) s ON t.row_id=s.row_id
-                         WHEN NOT MATCHED THEN INSERT *'''
-                    expected = lambda name=name, predicate=predicate: self.spark.sql(f'''
-                        SELECT i.row_id FROM m04_incoming i LEFT ANTI JOIN {self.prefix}.{name} t
-                        ON i.row_id=t.row_id WHERE i.{predicate}''').limit(1).count() == 0
-                    self._step(operation, name, sql, expected, fault)
-                    fault(name)
-                for name in DATASETS:
-                    # Full canonical relation is intentionally the correctness reference first.
-                    # Equality compares complete payload, not hash alone, across all dates/feeds.
-                    candidates = self.spark.sql(f'''WITH variants AS (
-                      SELECT *, count(*) OVER (PARTITION BY business_key) AS source_occurrences,
-                        row_number() OVER (PARTITION BY business_key ORDER BY row_id) AS choice
-                      FROM {self.prefix}.observations WHERE dataset='{name}'
-                    ), conflicts AS (
-                      SELECT business_key, count(DISTINCT equality_payload) AS variants
-                      FROM {self.prefix}.observations WHERE dataset='{name}' GROUP BY business_key
-                    ) SELECT v.*, CASE WHEN c.variants>1 THEN 'DISPUTED' ELSE 'VALID' END AS status
-                      FROM variants v JOIN conflicts c ON v.business_key=c.business_key WHERE choice=1''').drop('choice')
-                    # Reorder exactly to the table's explicit schema before UPDATE/INSERT *.
-                    columns = self.spark.table(self.prefix + '.' + name).columns
-                    candidates.select(columns).createOrReplaceTempView('m04_candidate')
-                    desired = self.spark.table('m04_candidate').persist()
-                    desired.createOrReplaceTempView('m04_desired')
-                    try:
-                        sql = f'''MERGE INTO {self.prefix}.{name} t USING m04_desired s
-                           ON t.business_key=s.business_key
-                           WHEN MATCHED AND (t.row_id<>s.row_id OR t.status<>s.status OR
-                              t.source_occurrences<>s.source_occurrences) THEN UPDATE SET *
-                           WHEN NOT MATCHED THEN INSERT *'''
-                        expected = lambda name=name, desired=desired: (
-                            desired.exceptAll(self.spark.table(self.prefix + '.' + name)).limit(1).count() == 0
-                            and self.spark.table(self.prefix + '.' + name).exceptAll(desired).limit(1).count() == 0)
+                for name in ('observations', 'quarantine'):
+                    table = self.prefix + '.' + name
+                    # Spark's tableExists also probes views; JDBC V0 has no view schema.
+                    catalog = self.spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergCatalog(
+                        self.spark._jsparkSession, 'lake')
+                    identifier = self.spark._jvm.org.apache.iceberg.catalog.TableIdentifier.parse(
+                        self.settings.namespace + '.' + name)
+                    if not catalog.tableExists(identifier):
+                        continue
+                    prior = self.spark.table(table).alias('p')
+                    current = incoming.alias('i')
+                    same = F.struct(*[F.col('i.' + c) for c in immutable]).eqNullSafe(
+                        F.struct(*[F.col('p.' + c) for c in immutable]))
+                    raw_conflict = (F.col('i.raw_b64').isNotNull() & F.col('p.raw_b64').isNotNull()
+                                    & ~F.col('i.raw_b64').eqNullSafe(F.col('p.raw_b64')))
+                    if current.join(prior, F.col('i.row_id') == F.col('p.row_id')).filter(
+                            ~same | raw_conflict).limit(1).count():
+                        raise ValueError('Conflicting payloads under one persisted source occurrence identity')
+            except BaseException:
+                incoming.unpersist()
+                raise
+            with canonical(self.control, owner):
+                unfinished = [r for r in self.control.rows('operations')
+                              if r.get('state') != 'COMPLETE' and r['id'] != operation]
+                if unfinished:
+                    raise RuntimeError('Another canonical operation is unfinished; reconcile it first')
+                self.initialize()
+                if self.control.get('heads', self.settings.namespace) and any(
+                        r.get('requires_rebuild') for r in self.control.rows('dirty')):
+                    raise RuntimeError('Source resolution requires an isolated rebuild before further canonical ingestion')
+                record = self.control.get('operations', operation)
+                if record and record['input_digest'] != bound:
+                    raise ValueError('Operation identity reused with different input')
+                if record and record['state'] == 'COMPLETE':
+                    return record
+                record = record or {'id': operation, 'batch_id': batch_id, 'input_digest': bound,
+                                     'namespace': self.settings.namespace, 'state': 'PENDING', 'input_plan': input_plan,
+                                     'receipts': {}, 'created_at': now(), 'base_snapshots': {
+                                         n: table_identity(self.spark, self.prefix + '.' + n)
+                                         for n in ('observations', 'quarantine', *DATASETS)}}
+                self.control.put('operations', operation, record)
+                try:
+                    incoming.createOrReplaceTempView('m04_incoming')
+                    counts = {r['rejection_reason'] or 'ACCEPTED': r['count'] for r in
+                              incoming.groupBy('rejection_reason').count().collect()}
+                    for name, predicate in (('observations', 'rejection_reason IS NULL'),
+                                            ('quarantine', 'rejection_reason IS NOT NULL')):
+                        sql = f'''MERGE INTO {self.prefix}.{name} t USING
+                             (SELECT * FROM m04_incoming WHERE {predicate}) s ON t.row_id=s.row_id
+                             WHEN NOT MATCHED THEN INSERT *'''
+                        expected = lambda name=name, predicate=predicate: self.spark.sql(f'''
+                            SELECT i.row_id FROM m04_incoming i LEFT ANTI JOIN {self.prefix}.{name} t
+                            ON i.row_id=t.row_id WHERE i.{predicate}''').limit(1).count() == 0
                         self._step(operation, name, sql, expected, fault)
                         fault(name)
-                    finally:
-                        desired.unpersist()
-                record = self.control.get('operations', operation)
-                canonical_counts = {}
-                for name in DATASETS:
-                    statuses = {r['status']: r['count'] for r in self.spark.table(
-                        self.prefix + '.' + name).groupBy('status').count().collect()}
-                    duplicates = self.spark.sql(f'''SELECT coalesce(sum(n-1),0) duplicates FROM
-                        (SELECT count(*) n FROM {self.prefix}.observations WHERE dataset='{name}'
-                         GROUP BY business_key,equality_payload)''').first()['duplicates']
-                    canonical_counts[name] = {'status_counts': statuses, 'duplicate_occurrences': duplicates}
-                changed = any(receipt['snapshot_id'] != record['base_snapshots'][name]['snapshot_id']
-                              for name, receipt in record['receipts'].items())
-                record.update(state='COMPLETE', counts=counts, canonical_counts=canonical_counts,
-                              input_changed=changed, completed_at=now())
-                with self.control.transaction():
-                    self.control.put('operations', operation, record)
-                    if changed:
-                        self.control.put('dirty', operation, {'id': operation, 'kind': 'silver-input-change',
-                            'scope': 'all windows depending on this snapshot vector',
-                            'old_snapshot_vector': record['base_snapshots'],
-                            'receipts': record['receipts'], 'batch_id': batch_id})
-                    previous_head=self.control.get('heads',self.settings.namespace)
-                    source_versions=sorted((set(manifest['versions']) if input_plan['kind']=='archive' else
-                        {r.file_version_id for r in incoming.select('file_version_id').distinct().collect()})|
-                        set((previous_head or {}).get('source_versions',[])))
-                    self.control.put('heads', self.settings.namespace, {'id': self.settings.namespace,
-                        'operation_id': operation, 'snapshot_vector': record['receipts'],
-                        'counts': counts, 'canonical_counts': canonical_counts,'source_versions':source_versions,
-                        **({'input_kind':'stream','complete_source_versions':(previous_head or {}).get('complete_source_versions',[])}
-                           if input_plan['kind']!='archive' else {})})
-                    # Even a no-op fact commit can add valid-empty/source evidence to the pinned input.
-                    from storage.repairs import invalidate
-                    invalidate(self.control, 'silver:'+operation, silver_head=self.settings.namespace)
-                return record
-            except BaseException as exc:
-                record = self.control.get('operations', operation)
-                if record['state'] != 'UNRESOLVED':
-                    record.update(state='FAILED', error=type(exc).__name__, failed_at=now())
-                    self.control.put('operations', operation, record)
-                raise
-            finally:
-                incoming.unpersist()
+                    for name in DATASETS:
+                        # Full canonical relation is intentionally the correctness reference first.
+                        # Equality compares complete payload, not hash alone, across all dates/feeds.
+                        candidates = self.spark.sql(f'''WITH variants AS (
+                          SELECT *, count(*) OVER (PARTITION BY business_key) AS source_occurrences,
+                            row_number() OVER (PARTITION BY business_key ORDER BY row_id) AS choice
+                          FROM {self.prefix}.observations WHERE dataset='{name}'
+                        ), conflicts AS (
+                          SELECT business_key, count(DISTINCT equality_payload) AS variants
+                          FROM {self.prefix}.observations WHERE dataset='{name}' GROUP BY business_key
+                        ) SELECT v.*, CASE WHEN c.variants>1 THEN 'DISPUTED' ELSE 'VALID' END AS status
+                          FROM variants v JOIN conflicts c ON v.business_key=c.business_key WHERE choice=1''').drop('choice')
+                        # Reorder exactly to the table's explicit schema before UPDATE/INSERT *.
+                        columns = self.spark.table(self.prefix + '.' + name).columns
+                        candidates.select(columns).createOrReplaceTempView('m04_candidate')
+                        desired = self.spark.table('m04_candidate').persist()
+                        desired.createOrReplaceTempView('m04_desired')
+                        try:
+                            sql = f'''MERGE INTO {self.prefix}.{name} t USING m04_desired s
+                               ON t.business_key=s.business_key
+                               WHEN MATCHED AND (t.row_id<>s.row_id OR t.status<>s.status OR
+                                  t.source_occurrences<>s.source_occurrences) THEN UPDATE SET *
+                               WHEN NOT MATCHED THEN INSERT *'''
+                            expected = lambda name=name, desired=desired: (
+                                desired.exceptAll(self.spark.table(self.prefix + '.' + name)).limit(1).count() == 0
+                                and self.spark.table(self.prefix + '.' + name).exceptAll(desired).limit(1).count() == 0)
+                            self._step(operation, name, sql, expected, fault)
+                            fault(name)
+                        finally:
+                            desired.unpersist()
+                    record = self.control.get('operations', operation)
+                    canonical_counts = {}
+                    for name in DATASETS:
+                        statuses = {r['status']: r['count'] for r in self.spark.table(
+                            self.prefix + '.' + name).groupBy('status').count().collect()}
+                        duplicates = self.spark.sql(f'''SELECT coalesce(sum(n-1),0) duplicates FROM
+                            (SELECT count(*) n FROM {self.prefix}.observations WHERE dataset='{name}'
+                             GROUP BY business_key,equality_payload)''').first()['duplicates']
+                        canonical_counts[name] = {'status_counts': statuses, 'duplicate_occurrences': duplicates}
+                    changed = any(receipt['snapshot_id'] != record['base_snapshots'][name]['snapshot_id']
+                                  for name, receipt in record['receipts'].items())
+                    record.update(state='COMPLETE', counts=counts, canonical_counts=canonical_counts,
+                                  input_changed=changed, completed_at=now())
+                    with self.control.transaction():
+                        self.control.put('operations', operation, record)
+                        if changed:
+                            self.control.put('dirty', operation, {'id': operation, 'kind': 'silver-input-change',
+                                'scope': 'all windows depending on this snapshot vector',
+                                'old_snapshot_vector': record['base_snapshots'],
+                                'receipts': record['receipts'], 'batch_id': batch_id})
+                        previous_head=self.control.get('heads',self.settings.namespace)
+                        source_versions=sorted((set(manifest['versions']) if input_plan['kind']=='archive' else
+                            {r.file_version_id for r in incoming.select('file_version_id').distinct().collect()})|
+                            set((previous_head or {}).get('source_versions',[])))
+                        self.control.put('heads', self.settings.namespace, {'id': self.settings.namespace,
+                            'operation_id': operation, 'snapshot_vector': record['receipts'],
+                            'counts': counts, 'canonical_counts': canonical_counts,'source_versions':source_versions,
+                            **({'input_kind':'stream','complete_source_versions':(previous_head or {}).get('complete_source_versions',[])}
+                               if input_plan['kind']!='archive' else {})})
+                        # Even a no-op fact commit can add valid-empty/source evidence to the pinned input.
+                        from storage.repairs import invalidate
+                        invalidate(self.control, 'silver:'+operation, silver_head=self.settings.namespace)
+                    return record
+                except BaseException as exc:
+                    record = self.control.get('operations', operation)
+                    if record['state'] != 'UNRESOLVED':
+                        record.update(state='FAILED', error=type(exc).__name__, failed_at=now())
+                        self.control.put('operations', operation, record)
+                    raise
+                finally:
+                    incoming.unpersist()

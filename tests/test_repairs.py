@@ -21,6 +21,7 @@ class RepairTests(unittest.TestCase):
         self.stack.enter_context(patch('storage.gold.artifact',return_value=('revision','artifact')))
         self.stack.enter_context(patch('storage.gold.logical_digest',return_value=(1,'digest')))
         self.stack.enter_context(patch('storage.gold.committed_step',return_value={'snapshot_id':17,'table_uuid':'uuid'}))
+        self.stack.enter_context(patch('storage.gold.missing_source_names',return_value=0))
         self.initial=self.engine.run([T],T)
         self.repairs=Repairs(self.control)
 

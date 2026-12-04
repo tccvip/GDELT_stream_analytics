@@ -29,6 +29,9 @@ def run(directory, bootstrap, ivy, phase):
         contract = {'schema': 'm06-checkpoint-v1', 'query_epoch': uuid.uuid4().hex,
                     'bootstrap': bootstrap, 'cluster_id': admin.list_topics(timeout=10).cluster_id,
                     'artifact': artifact()[1], 'initial_offsets': {topic: {str(p): 0 for p in range(3)}}}
+        from ingestion.publisher.kafka import topic_ids
+        contract['destination'] = {'epoch': contract['query_epoch'], 'cluster_id': contract['cluster_id'],
+            'topics': {topic: {'id': topic_ids(admin, [topic])[topic], 'partitions': [0, 1, 2]}}}
         atomic_json(manifest, contract)
     else:
         contract = json.loads(manifest.read_text())
@@ -36,6 +39,8 @@ def run(directory, bootstrap, ivy, phase):
         if contract['artifact'] != artifact()[1]:
             raise ValueError('Spike code changed between checkpoint phases')
     checkpoint = root / 'checkpoint'
+    from .streaming.runtime import validate_source
+    validate_source(contract, checkpoint)
     # Intentionally test incompatible binding before starting any Spark job.
     bind(checkpoint, contract)
     try:

@@ -1,5 +1,23 @@
 # Phase 3 — Distributed stream processing
 
+2026-11-29 identity integration supersedes the earlier preflight note below:
+durable producer fingerprints and M06 preflight use the shared `describe_topics`
+identity reader. Known IDs must match; a known ID becoming unavailable fails closed.
+Only missing/unsupported capability or a missing/zero ID permits `unavailable`,
+which requires an explicit managed epoch. Authorization, timeout and ordinary
+metadata errors fail closed. Epochs remain required for producer recovery; they
+do not prove identity. Legacy unbound contracts encountering available IDs require
+reviewed replay/reconciliation and a newly frozen epoch/binding. No stored checkpoint,
+publication fingerprint or source artifact is silently upgraded. Focused native
+evidence is in [module reassessment](../verification/module_reassessment.md).
+
+2026-11-29 remediation: restart preflight now compares a frozen available topic ID
+with current metadata and fails if it differs or cannot be verified. Legacy
+`unavailable` fingerprints still require managed epochs; the installed client's
+metadata exposes no topic-ID attribute. This guard has focused unit evidence, not
+new native recreated-topic recovery evidence. See the remediation addendum in
+[module reassessment](../verification/module_reassessment.md).
+
 Status: implemented and locally integration-verified, 2026-11-22. All six milestone
 gates passed, including separate-process recovery and independent frozen-Bronze reference
 comparison. See the [verification report](phase3-verification.md) for exact evidence,

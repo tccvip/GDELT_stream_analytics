@@ -131,6 +131,18 @@ The manifest's URI/digest and accepted pointer live in application control. Acce
 
 ## Partitioning and schema evolution
 
+### Correctness clarifications — 2026-11-29
+
+Source parsers retain positive signed-64-bit collection IDs. Silver's existing
+physical `collection_id INT` limits accepted normalized facts to 1..2147483647;
+larger parser-accepted IDs are typed rejects, with the projected collection left
+null so quarantine itself remains representable. No table schema migration occurs.
+
+The owner approved a diagnostic-only source-name rule on 2026-11-29: null, empty
+and whitespace-only names count as missing; meaningful strings count as present.
+M05 uses Python Unicode whitespace classification (`str.strip`) for this diagnostic
+and preserves every stored source-name string exactly. Only VALID WEB rows count.
+
 ### M06 normalized-input extension — 2026-11-22
 
 `Silver.ingest()` retains the archive interface. `Silver.apply()` accepts the same
@@ -141,6 +153,18 @@ the source-field parsers preserve existing equality/timestamp policies. Streamin
 typed rejects retain exact source fields and recoverable Bronze provenance rather
 than inventing raw row bytes; transport failures write separate create-only evidence
 and hold the checkpoint.
+
+Occurrence validation now uses the same comparison within/across batches: every
+normalized field except operational `ingested_at` must agree, with `raw_b64`
+compared separately when both inputs provide bytes. An absent transport byte copy
+does not conflict with archive evidence; source fields, rejection and Bronze
+provenance must still agree. Conflicting known byte copies reject. Canonical-lock
+validation against both observations and quarantine precedes owner/operation
+allocation and completed-operation retry return, and the lock remains held through
+commit. A definite input rejection leaves the old head/data/owner state unchanged.
+An externally held owner retains the caller's existing fail-closed lifecycle;
+validation never releases another caller's owner.
+Business-key typed equality/dispute rules are unchanged.
 
 New streaming heads carry `input_kind=stream`, `complete_source_versions`,
 `parser_rejections` and `consumer_binding`. `Gold.run()` still resolves the source batch

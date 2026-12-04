@@ -168,6 +168,7 @@ class GoldPublicationTests(unittest.TestCase):
             if stale and value=='manifest':ctl.put('heads','silver',{**head,'changed':True})
             if value==stage:raise RuntimeError('injected '+value)
         with ExitStack() as stack:
+            stack.enter_context(patch('storage.gold.missing_source_names', return_value=0))
             stack.enter_context(patch('storage.gold.Silver')).return_value.read_head.return_value=(head,frames)
             stack.enter_context(patch('storage.gold.artifact',return_value=('revision','artifact')))
             stack.enter_context(patch('storage.gold.logical_digest',return_value=(1,'digest')))

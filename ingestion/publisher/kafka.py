@@ -12,6 +12,32 @@ from ingestion.parsers.common import timestamp
 LOGGER = logging.getLogger("ingestion.publisher")
 
 
+def topic_ids(admin, names):
+    """Read broker identities; only unavailable API/version permits epoch fallback."""
+    from confluent_kafka import TopicCollection, KafkaException, KafkaError
+    if not hasattr(admin, 'describe_topics'):
+        return {name: 'unavailable' for name in names}
+    unsupported = (KafkaError.UNSUPPORTED_VERSION, KafkaError._UNSUPPORTED_FEATURE)
+    try:
+        descriptions = admin.describe_topics(TopicCollection(list(names)), request_timeout=10)
+    except KafkaException as exc:
+        if exc.args[0].code() not in unsupported:
+            raise
+        return {name: 'unavailable' for name in names}
+    result = {}
+    for name in names:
+        try:
+            value = getattr(descriptions[name].result(15), 'topic_id', None)
+            result[name] = (str(value) if value is not None and
+                            str(value) != 'AAAAAAAAAAAAAAAAAAAAAA' else 'unavailable')
+        except KafkaException as exc:
+            if exc.args[0].code() not in unsupported:
+                raise
+            result[name] = 'unavailable'
+    return result
+
+
+
 @dataclass(frozen=True)
 class KafkaSettings:
     bootstrap_servers: str = "localhost:9092"

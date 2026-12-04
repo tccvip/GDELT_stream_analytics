@@ -66,6 +66,10 @@ def normalize_parsed(result, manifest, row_number, ingested_at, *, raw=None):
         return row
     fields = result.source_fields
     try:
+        # Parsers preserve positive 64-bit collection IDs; physical Silver uses INT.
+        # Reject before assigning the projected value so quarantine also fits SCHEMA.
+        if dataset != 'events' and result.collection_id > 2**31 - 1:
+            raise ValueError('Collection ID exceeds Silver INT range')
         equality = typed_fields(dataset, fields)
         if dataset == 'events':
             if equality[25] not in (None, 0, 1) or equality[29] not in (None, 1, 2, 3, 4):

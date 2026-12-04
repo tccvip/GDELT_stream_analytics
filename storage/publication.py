@@ -21,13 +21,17 @@ def destination(publisher, epoch):
     if not epoch:
         raise ValueError('Explicit destination epoch required')
     metadata = publisher.producer.list_topics(timeout=10)
+    from confluent_kafka.admin import AdminClient
+    from ingestion.publisher.kafka import topic_ids
+    names = [publisher.settings.topic_prefix + '.' + dataset for dataset in ('events','mentions','gkg')]
+    ids = topic_ids(AdminClient({'bootstrap.servers': publisher.settings.bootstrap_servers}), names)
     topics = {}
     for dataset in ('events', 'mentions', 'gkg'):
         name = publisher.settings.topic_prefix + '.' + dataset
         topic = metadata.topics.get(name)
         if topic is None or topic.error:
             raise ValueError(f'Pre-create topic {name} before durable publication')
-        topics[name] = {'id': str(getattr(topic, 'topic_id', 'unavailable')),
+        topics[name] = {'id': ids[name],
                         'partitions': sorted(topic.partitions)}
     return {'epoch': epoch, 'cluster_id': metadata.cluster_id, 'topics': topics}
 

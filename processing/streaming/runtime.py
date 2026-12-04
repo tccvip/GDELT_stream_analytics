@@ -22,9 +22,20 @@ def validate_source(contract,checkpoint):
     admin=AdminClient({'bootstrap.servers':contract['bootstrap']})
     md=admin.list_topics(timeout=10)
     if md.cluster_id!=contract['cluster_id']:raise ValueError('Kafka cluster incarnation changed')
+    from ingestion.publisher.kafka import topic_ids
+    actual_ids = topic_ids(admin, list(contract['initial_offsets']))
     for t,parts in contract['initial_offsets'].items():
         if t not in md.topics or sorted(md.topics[t].partitions)!=sorted(map(int,parts)):
             raise ValueError('Kafka topic/partition inventory changed')
+        expected_id = contract.get('destination',{}).get('topics',{}).get(t,{}).get('id')
+        actual_id = actual_ids[t]
+        if expected_id not in (None, 'unavailable'):
+            if actual_id != expected_id:
+                raise ValueError('Kafka topic incarnation changed or cannot be verified')
+        elif actual_id != 'unavailable':
+            raise ValueError('Legacy topic identity is unbound; freeze a reviewed new epoch')
+        elif not contract.get('destination', {}).get('epoch'):
+            raise ValueError('Topic IDs unavailable; explicit managed epoch required')
     committed=Path(checkpoint)/'commits'
     ids=[int(p.name) for p in committed.iterdir() if p.name.isdecimal()] if committed.exists() else []
     needed=offsets(checkpoint,max(ids)) if ids else contract['initial_offsets']
