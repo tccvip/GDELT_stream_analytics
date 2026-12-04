@@ -1,0 +1,405 @@
+# Minimum deployable cloud implementation roadmap
+
+Status: **Proposed implementation sequence; awaiting approval**, 2026-12-04.
+This assessment changes documentation only. No image build, infrastructure command,
+service mutation, application test, deployment or experiment ran during assessment.
+
+## 1. Decision and first milestone
+
+**Build the deployment foundation, then prove one bounded epoch on two independent
+compute nodes before building production orchestration.** Reuse existing ingestion,
+canonicalization, M05/M06 and M07/M08 paths. The first deployment can use manually
+triggered acquisition and publication; it does not need an acquisition daemon,
+automatic successor epochs, HA or a general workflow framework.
+
+Use [D01](../architecture/deployment_design.md) and proposed
+[ADR-003](../architecture/adr/ADR-003-frozen-epoch-kubernetes-deployment.md) as design
+references, not proof of implementation or approval. Preserve accepted
+[ADR-001](../architecture/adr/ADR-001-spark-hybrid-baseline.md) and
+[ADR-002](../architecture/adr/ADR-002-prototype-bronze-append-only.md).
+This roadmap refines the execution order of the
+[D01–D04 program](deployment_readiness_program.md); it does not replace its design.
+In particular, a **first successful deployment** precedes qualification for
+**repeated operational use**. Not every D01 recovery/observability gate blocks
+the first controlled run.
+
+**Recommend approving A1 first:** package the exact application/runtime and prove
+portable driver/worker identities. A1 excludes service deployment, Kafka security
+changes, epoch orchestration and provisioning. Its concrete scope and acceptance
+are specified below; another architecture study is not a prerequisite.
+
+## 2. Current implementation and evidence
+
+Assessment inspected the root instructions, [problem](../../problem.md), ADRs,
+D01/program, module guides, implementation and tests, plus the
+[module reassessment](../verification/module_reassessment.md),
+[execution evidence](../verification/module_reassessment_evidence.md),
+[local E2E report](../verification/local_e2e_verification.md) and
+[Phase 6 specifications](../modules/phase6.md). The pre-existing working tree
+includes application, verification and design changes; preserve those changes.
+No module status is upgraded by this roadmap.
+
+| Component / actual interface | Reusable and locally evidenced | Configuration / packaging work | Application or tooling gap | Cloud evidence still required |
+|---|---|---|---|---|
+| M01 [acquisition CLI](../../ingestion/cli.py) | Bounded historical acquisition, validation, saved reports, retry and resume | Writable landing/manifests/log paths, HTTP egress, pinned dependencies | None for manual bounded acquisition; durable polling supervision later | Actual acquisition/resume and registration on target |
+| M02 parsing / M03 Kafka [publisher](../../ingestion/publisher/kafka.py) | Identity-preserving envelopes, acknowledgements, retries; actual topic IDs available | Broker DNS, pre-created topics, partitions and retention | Security options are not wired through all producer/admin clients | TLS/ACLs, advertised addresses, metadata identity and retry |
+| M04 [Bronze](../../storage/bronze/remote.py), [CLI](../../storage/cli.py) | Verified remote registration, freeze, coverage ledger and publication receipts | S3 endpoint/credentials, PostgreSQL roles, buckets and paths | Fresh initialization wrapper and guarded topic setup; no Bronze redesign | GET/checksum, repeat registration, catalog/S3 persistence |
+| M04 [Silver](../../storage/silver.py) | Frozen snapshot vectors, occurrence conflict rejection, canonical owner and native MERGE evidence | Remote Spark master, JDBC catalog, identical worker imports and bridge | No established need to change canonical logic for first epoch | Remote executor reads/writes, exact reference comparison |
+| M05 [Gold](../../storage/gold.py) | All three widths, coverage/quality, historical support, accepted generations and repairs | Explicit endpoints/as-of and bounded input | No analytical change for first epoch | Accepted remote generation versus frozen Bronze reference |
+| M06 [runtime](../../processing/streaming/runtime.py), [factory](../../processing/streaming/job.py) | Frozen run, checkpoint binding, preflight, serialized timer and controlled recovery | Driver reachability, POSIX PVC, resource configuration | Deployment-safe configurable factory/security; production planner and cross-node recovery wrapper later | Distributed Python tasks, checkpoint continuity, claim validity and safe failure behavior |
+| M07 [CLI](../../serving/__main__.py), [publisher](../../serving/publisher.py) | Pinned accepted reads, verified export, persisted authorization, resume and activation | HTTPS/CA, role secrets, stable target/database, evidence path | No publication redesign; reuse existing initialization with identity checks | Fresh-process export/resume, activation and actual reader results |
+| M08 [dashboard](../../serving/dashboard/build.py), [verification](../../serving/dashboard/verify.py) | Read-only pinned-publication panels; earlier real API/browser evidence | Provision existing dashboard/plugin and datasource; keep `gdelt_serving` initially | No query rewrite required for a dedicated fresh instance; other database names need narrow parameterization later | Fresh deployed datasource, panel values and visible dashboard |
+| M09 / M10 | Partial runtime evidence and local Compose profiles | Turn service definitions into private, persistent cluster resources | Images, deployment entry point and cloud gate harness missing; continuous collection incomplete | Actual host placement, persistence, resource and recovery qualification |
+
+The local E2E gate is **PASS WITH QUALIFICATIONS**, on one host using `local[1]`.
+It compared canonical/analytical/serving results and exercised controlled faults,
+corrections and empty baseline/burst activation. It did not qualify fresh HTTP,
+Grafana, remote workers, successive operational epochs or infrastructure restore.
+Most of its 1,542 primary archives were valid empty fixtures; archive count is not
+a representative historical load or cloud capacity estimate.
+
+### Concrete deployment obstacles, not hypothetical redesigns
+
+- [Runtime pins](../../storage/runtime-versions.json) require Python 3.14.4,
+  Ubuntu OpenJDK `17.0.21.0.3+1-1-26.04.1-Ubuntu`, Spark 4.1.3, Scala 2.13.17,
+  Iceberg 1.12.0 and JDBC 42.7.8. The restored host environment is not a portable
+  image. Preserve localized JDK configuration links and effective file hashes.
+- [Artifact calculation](../../storage/manifests.py) hashes source bytes and calls
+  `git rev-parse HEAD`. Copying source without self-contained Git metadata fails.
+  [Bridge build](../../storage/build.py) requires verified local JARs; Spark still
+  requests Maven coordinates. Capture/preload the complete dependency closure.
+- Existing Compose profiles use host loopback bindings, local mounts and plaintext
+  development listeners. They are reusable service definitions, not deployable
+  cluster resources. Do not copy development passwords or the local Kafka cluster
+  ID into a new cloud deployment.
+- [Spark settings](../../storage/config.py) already expose master/endpoints;
+  [session construction](../../storage/spark.py) and the M06 factory override local
+  shuffle/memory settings. Remote driver addressing is largely deployment
+  configuration; overwritten resource settings need a narrow configuration change.
+- [Kafka destination/preflight](../../storage/publication.py) instantiate additional
+  AdminClients with bootstrap only. Configuring TLS on the producer alone fails
+  the native publication/restart path. Spark Kafka options also need propagation.
+- [Fixture recovery](../../processing/streaming/runtime.py) uses a local PID check
+  and permits only `p3_` namespaces. It is not a cloud stopped-owner proof.
+  Never generalize it by deleting its guards.
+- The [real-data harness](../../serving/real.py) already prepares and runs six
+  registered HTTP archives for one slot through M06/M07/Grafana. It needs the same
+  secure-client wiring, explicit resource/time budgets and supplementary independent
+  reference checks; a new pipeline implementation is unnecessary.
+
+## 3. Minimum target and safe operating envelope
+
+Recommend the D01 candidate: **Spark Standalone on Kubernetes, Python client-mode
+driver inside the cluster**, one application at a time, two workers on distinct
+compute hosts. Standalone Python cluster deploy mode is unsupported; client mode
+is supported. Native Spark Kubernetes is also Python-compatible, but does not
+remove the application's state/recovery requirements. Use one launcher initially.
+[Spark Standalone](https://spark.apache.org/docs/4.1.3/spark-standalone.html),
+[native Spark Kubernetes](https://spark.apache.org/docs/4.1.3/running-on-kubernetes.html).
+
+Choose self-hosted pinned Kafka/KRaft, PostgreSQL, SeaweedFS, ClickHouse and Grafana
+for the first profile; none requires a managed service to prove this milestone.
+A managed Kubernetes control plane is preferable if affordable. Managed PostgreSQL
+is optional if version, roles, TLS and backup interfaces qualify. Avoid a managed
+Kafka/S3/Spark migration during the first deployment. No provider is selected.
+
+Use one service host and two compute hosts as a starting topology. D01 estimates
+are 8–16 vCPU / 32–64 GiB for the service pool and 4–8 vCPU / 16–32 GiB per compute
+host, including a separately accounted driver reservation. These are estimates,
+not minimum guarantees; total pod requests, overhead and disk budgets must fit
+before deployment. Single Kafka/SeaweedFS/PostgreSQL/ClickHouse instances are
+acceptable for bounded correctness, with explicit downtime risk. This demonstrates
+distributed **compute**, not distributed-storage redundancy or HA.
+
+Persist PostgreSQL, Kafka logs/controller state, SeaweedFS data/filer state and
+ClickHouse on retained volumes. Use one RWO POSIX PVC for epoch contract,
+checkpoints and evidence, mounted by one driver/helper at a time; a separate
+landing PVC can be the same controlled Job's working volume for this first run.
+Executors need S3 data access and disposable local spill, not a shared checkpoint
+mount. Grafana uses versioned provisioning; persist its state if retaining UI
+configuration/users. No RWX filesystem is required initially. RWO alone does not
+prove locking or ownership; verify selected CSI filesystem/rename semantics.
+[Kubernetes persistent volumes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/).
+
+Private DNS, routable driver RPC/block-manager endpoints, broker advertised DNS,
+TLS/CA distribution and service accounts are first-deployment requirements under
+the proposed D01 security profile. A driver Service must select exactly its pod;
+bind to pod IP, advertise reachable in-cluster DNS, never `127.0.0.1`. Do not expose
+Spark, Kafka, databases or S3 publicly. Keep Grafana private or behind authenticated
+HTTPS. Do not silently substitute plaintext cloud transport for missing wiring.
+
+First-run limits: one closed source selection, fresh control/catalog/data state,
+fresh topic IDs and checkpoint, finite endpoints/clock, no concurrent acquisition
+promotion or competing canonical work, no source-resolution changes and no
+automatic restart/takeover. Failures retain evidence and block dependent stages.
+
+## 4. Stages, changes and acceptance
+
+Each task has one primary classification below. **Required for first deployment**
+means required to claim the bounded cloud E2E milestone, not a claim that it has
+already been implemented. Suggested new paths are proposals, not existing commands.
+Reuse existing Python CLIs; add one small `deployment/` toolkit with a single
+entry point, rather than separate overlapping frameworks.
+
+### Stage A — Deployment foundation
+
+| Task | Classification | Concrete change / likely files | Acceptance |
+|---|---|---|---|
+| A1 Pinned runtime package | Required for first deployment | New `deployment/images/` recipes, explicit build context and dependency manifest; reuse requirements, runtime pins, `storage/build.py`, `processing/evidence.py`; add focused image/runtime checks | Same image path for driver/workers; all pins and bridge/JAR hashes verified; actual Python task imports project, boto3 and pyspark; no host `.venv`, `.local-data` or private config dependency |
+| A2 Minimal cluster resources | Required for first deployment | New `deployment/kubernetes/` resources for namespace, service accounts, retained PVCs, private Services, stateful services, master, two workers, driver Job and existing Grafana provisioning | Resources have explicit images, requests/limits, mounts, DNS and anti-affinity; no hostPath or public DB listeners; no automatic driver retries; resource sums fit selected nodes |
+| A3 Deployment configuration | Required for first deployment | Narrow changes in `storage/config.py`, `storage/spark.py`, `processing/streaming/job.py` only where current explicit defaults prevent external settings; existing environment mappings reused | Default behavior unchanged; driver host/bind/ports, Python paths, scratch, cores/memory and shuffle settings resolve consistently; malformed settings reject; no contract or identity-check overrides |
+| A4 Private authenticated connectivity | Required for first deployment | Extend existing Kafka settings with validated security input reused by producer/AdminClient call sites in `storage/publication.py`, M06 runtime and selected preparation harness; Spark Kafka options in `job.py`; TLS/service/secret templates | Producer, metadata IDs, offset probes and Spark reader all connect with same principal policy; denied credentials/certificates fail; passwords absent from logs, manifests and command previews |
+| A5 Guarded initialize/preflight/health | Required for first deployment | One `deployment/` entry point wrapping existing SQL/CLIs and read-only probes; reuse `storage/sql/`, `storage/prepare.py`, serving schema initializer | Refuses wrong cluster/namespace, nonempty foreign state, missing secret/mount/runtime or insufficient resources; creates only explicitly new resources; rerun verifies state without resetting credentials/data |
+| A6 Basic failure/evidence procedure | Required for first deployment | Short deployment runbook and immutable execution manifest/log export in toolkit | Captures application/worker/pod/node identities, source/binding hashes, checkpoints and result evidence; failed driver remains blocked; operator can prove stop or leave unresolved safely |
+
+**A1 implementation boundary:** package one consistent Linux/amd64 application
+environment at fixed paths. Include a sanitized, self-contained Git snapshot for
+the real source revision, without remotes/credentials or host-linked worktree
+metadata, and overlay the reviewed source bytes. Verify existing `artifact()`
+inside the image against the build manifest; do not replace it with a supplied
+unchecked hash. Include serving/dashboard source in the image inventory too.
+No provenance-contract change is needed for this first packaging approach.
+
+Pre-resolve pinned connector dependencies, including Kafka and transitive JARs,
+and compile the existing commit bridge. Verify the frozen cache supports session
+startup with runtime Maven network access disabled. If cache packaging is
+insufficient, propose a narrow verified JAR-loading adjustment rather than silently
+enabling unrecorded dependency downloads. Package the restored exact JDK from
+trusted, checksum-recorded inputs; do not relax the pin or guard.
+
+**A1 checks:** local import/configuration and package-inventory tests first; then
+owner-executed image build/start checks. After A2, run one application with tasks
+observed on **both** workers and record interpreter/library/JVM identities. The
+existing `tests/test_worker_runtime_native.py` proves a launcher on one task; its
+host-local wrapper and single-partition probe do not prove both remote workers.
+Add a dedicated multi-worker probe with executor/node evidence, not a fabricated
+two-worker pass from two replicas merely existing.
+
+A2–A6 depend on A1; secure Kafka wiring can be implemented in parallel with
+resource preparation after approval. Initialization must distinguish the
+fresh-only `bootstrap.sql` from additive prerequisites and grants/RLS reconciliation.
+Do not run fresh role/database creation blindly against an existing service, or
+replace initialized passwords through retries. Keep initialization credentials
+separate from ingestion/canonical/publisher/reader identities.
+
+**Stage A exit:** exact image runs on two independent workers; S3/JDBC/Kafka/CH
+semantic health and TLS/role negative checks pass; persistent paths/locks survive
+ordinary pod replacement; all identities and raw evidence are recorded. Local
+manifest/unit checks alone cannot satisfy this exit.
+
+### Stage B — First deployed pipeline execution
+
+| Task | Classification | Reuse / smallest change | Acceptance |
+|---|---|---|---|
+| B1 Freeze bounded cloud inputs | Required for first deployment | Existing historical acquisition, `storage promote/freeze/coverage-*`; adapt `serving.real.prepare` for explicit cloud configuration and guarded one-shot use | Remote registered archive/manifests verified; actual source versions, coverage, artifact, topic IDs/managed epoch, initial offsets, namespaces, endpoints/as-of and PVC bindings frozen before processing |
+| B2 Execute existing pipeline | Required for first deployment | Existing `processing run`, M06 factory and pipeline; no alternate Silver or analytics path | Every selected source complete; offsets/checkpoints/receipts agree; canonical facts correct; final Gold accepted, repairs settled, owner stopped; worker execution observed on distinct hosts |
+| B3 Independent correctness and publication | Required for first deployment | Existing `processing reference`, hand checks and local E2E comparison policy; existing `serving publish/resume` and reader client | Bronze-to-canonical multiset comparison and Gold comparison pass; approved eligibility/tolerances unchanged; pinned export matches accepted generation; persisted SQL authorization/activation and fresh-process reader digest agree |
+| B4 Grafana and repeated read/retry | Required for first deployment | Existing provisioning, `serving.dashboard.verify`, real-data harness and browser smoke procedure | Fresh deployed datasource and panel results match same publication; visible dashboard; identical completed retry changes no logical facts or serving sequence; incomplete staging cannot become active |
+
+Start from one explicit real GDELT slot already supported by `serving.real`: all
+three datasets and both feeds, six verified HTTP archives, on a dedicated
+`gdelt_serving` database instance. This reuses the existing concrete harness
+instead of creating a general planner before the first run. Manually acquire or
+import the exact retained original archives and register them through M04.
+If the six-archive workload does not fit available resources/claim budgets, stop
+and approve a smaller explicit fixture; do not silently omit files or claim
+six-source completeness. Preserve that failed attempt's state.
+
+The one-slot real fixture intentionally lacks eligible historical training;
+unranked/unsupported results are correct. It proves dashboard visibility of
+accepted values, not emerging-burst quality or full 24h source coverage. A
+separate labelled deterministic positive-history fixture can reuse the local E2E
+hand checks when needed; it must not masquerade as real historical capacity.
+
+Use the current CLI sequence below **after implementation, separate execution
+approval and owner infrastructure setup**. These are existing application
+entry points, not commands executed by this assessment:
+
+| Step inside the prepared application environment | Existing entry point |
+|---|---|
+| Bounded acquisition / registration | `python -m ingestion --root <landing> historical --start <UTC> --end <UTC>` then `python -m storage promote --root <landing>`; constrain the selected datasets/feeds explicitly |
+| New real-slot execution binding | `python -m serving.real prepare --directory <new-epoch-directory> --slot <YYYYMMDDhhmmss>` after configuration/security adaptation; it prepares topics, freezes and publishes selected registered input |
+| M06 drain | `python -m processing run --contract <contract.json> --directory <runtime> --available-now --ivy <frozen-cache>` |
+| Independent reconstruction | `python -m processing reference --contract <contract.json> --directory <new-reference-directory> --ivy <frozen-cache>` |
+| M07 accepted-generation export/activation | `python -m serving publish --gold-namespace <frozen-gold> --directory <publication-evidence> --ivy <frozen-cache>` |
+| Resume already authorized serving intent | `python -m serving resume --gold-namespace <frozen-gold> --directory <publication-evidence>` |
+| Existing integrated real-slot verification | `python -m serving.real verify --directory <new-epoch-directory>` after its expected command/evidence records have been produced by the adapted harness |
+
+The toolkit must record the actual sequence and compatible harness evidence;
+the table is not a claim that separately invoked commands already populate every
+file expected by `serving.real verify`. Preserve each subprocess's timeout,
+exit status, runtime and binding identity. Run reference/export Spark sessions
+serially after M06 completes. An `available-now` exit alone is not evidence that
+every frozen source, scheduled endpoint or repair completed.
+
+`processing reference` independently reads Bronze and reconstructs canonical
+facts, but reuses M05 definitions; retain separate arithmetic/fixture checks and
+do not call this an independently implemented analytical engine. Its generic
+exact Silver comparison does not reconcile parser-only archive quarantine with
+streaming evidence automatically. Profile source dispositions first. If rejects
+occur, use the explicit local E2E parser/typed-reject reconciliation with provenance
+and multiplicity checks; add a focused comparison adapter if needed. Never remove
+dirty rows after observing a mismatch merely to obtain PASS.
+
+**Stage B exit:** a cloud execution report records frozen identities, source
+provenance, actual tasks on both hosts, expected-versus-actual canonical/Gold/CH
+results and Grafana evidence. Test completed producer/publication retry and a
+controlled partial serving stage in isolated fixtures. Do not make a hard-driver
+failure or disaster-restore claim to pass this milestone. Outcome is a deployed
+correctness prototype, not operational reliability or Phase 6 readiness.
+
+### Stage C — Safe repeated operational use
+
+| Task | Classification | Concrete work / likely files | Acceptance |
+|---|---|---|---|
+| C1 Supervised acquisition | Required for operational use | Thin supervisor around `ingestion.coordinator` and Bronze promotion; durable cursor/lookback/backoff/backlog and safe stop in `deployment/` | Poll/restart/retry preserves registered bytes and provenance; incomplete/unverified input never eligible; conflicting logical-source versions raise visible blocked work |
+| C2 Frozen planner/admission | Required for operational use | Domain/epoch manifest and validation wrapper over coverage, freeze, destination and existing M06 contract; no replacement scheduler | Rejects missing manifests/dependencies, unresolved work, reused bindings and mismatched predecessor; post-cutoff files stay excluded; inputs immutable |
+| C3 Successor continuity qualification | Required for operational use | Two-epoch native fixture and resource/I/O accounting; reuse Silver/M06/Gold APIs | Fresh Silver successor reconstructs the approved complete population, retains identity disputes and prior endpoint corrections, preserves old snapshots and matches reference; cost and maximum admitted scope recorded |
+| C4 Serialized completion/publication | Required for operational use | Durable wrapper state for one domain; compose existing canonical/M07 gates | Only complete final scope can authorize serving; retry reconciles accepted/authorized/active states; no concurrent canonical writer or implicit scope cutover |
+| C5 Deployment-aware recovery | Required for operational use | Wrapper records pod/application/executor identity, explicit stopped-work proof and guarded invocation of existing release/retry APIs; focused tests | Ambiguous driver loss remains blocked; proved stop permits same-binding retry; stale identity/expired claim/missing offsets refuse; remote PID alone never authorizes takeover |
+
+This is the point to investigate **rather than assume** permanent cumulative
+reconstruction. D01 recommends it conservatively; it is not already supported by
+a production controller or qualified across successive runs. First measure
+sources/bytes replayed, retained namespace growth and claimed compute durations
+for representative approved coverage. These are admission/capacity diagnostics,
+not Phase 6 experiments. Compare reuse strategies only if this cost is unacceptable;
+do not introduce delta completeness or checkpoint migration implicitly.
+
+Required successor input includes prior canonical evidence plus admitted new
+versions, not just recently acquired files. M05 dependency intervals extend to
+`T − 28 days − 24h`, and retained Gold endpoints can extend the scope farther
+back. Older occurrences may affect a current business-key dispute even outside
+those analytical intervals. Missing historical coverage remains explicit; it is
+not filled by pretending unobserved files are empty. Source-version resolution
+requires the existing reviewed isolated rebuild/activation path.
+
+### Stage D — Operational qualification
+
+| Task | Classification | Minimal implementation | Acceptance |
+|---|---|---|---|
+| D1 Progress/health evidence | Required for operational use | Existing platform logs/metrics plus small collectors for committed offsets, query/completion, owner, repair and publication state | Counts and committed lag reconcile on a fixture; failed scrape/query is unknown/error, not zero; source/epoch/generation correlation retained |
+| D2 Resource and storage observation | Required for operational use | Node/pod CPU, RAM, disk and network; Spark event/progress logs; no new telemetry database unless needed | Node placement and resource/time evidence exportable; quota/spill/full-disk failure visible; ordinary persistent-service restart preserves reference results |
+| D3 Backup/restore | Required for operational use | D01 quiescent completed-epoch bundle and runbook, using selected platform snapshots/backups | Isolated restore of control/catalog, referenced objects, execution state and serving/configuration reproduces reference results; observed backup age/RTO reported, no assumed SLO |
+| D4 Run/restart procedures | Required for operational use | Small operator interface for status, logs, stopped-work evidence, resume and safe stop; prohibit destructive default teardown | Ordinary restart and all four M06 controlled boundaries pass remotely with correct ownership; failed/uncertain work remains inspectable and blocks unsafe continuation |
+
+First-deployment minimum recovery boundary is retained persistent state, immutable
+inputs/run artifacts, exported evidence and an explicit stop/block procedure.
+Record a quiescent completed-run inventory and take the platform's coordinated
+backup where available. If backup/restore is not qualified, mark the deployment
+**reproducible but not restore-qualified** and use only approved test data. A
+separate restore test is not a prerequisite to observing the first successful
+bounded cloud run; it is required before relying on repeated operation or recovery
+objectives. Database-only copies are not a whole-pipeline backup.
+
+Reuse cloud/platform logging and metrics first. Prometheus/exporters are a fallback,
+not a mandatory comprehensive observability platform. Infrastructure-loss restore,
+HA and multi-zone failover remain distinct from ordinary persistent-service restart.
+
+### Stage E — Separate Phase 6 readiness
+
+| Task | Classification | Additional requirement / owning specification | Acceptance before experiment execution |
+|---|---|---|---|
+| E1 Throughput preparation | Required for Phase 6 | [E01](phase6/E01-input-throughput.md): global pacing, offered/ack/committed/completed cohorts, calibrated clocks and continuous lag/resources | Generator and counters reconcile; approved finite scope, repetitions and drain/reference procedure |
+| E2 Width measurement | Required for Phase 6 | [E02](phase6/E02-window-size.md): separately reviewed M05 diagnostic boundary; current computation covers all widths | Isolated diagnostic output agrees with all-width reference; never published as a complete production generation |
+| E3 Scale-out preparation | Required for Phase 6 | [E03](phase6/E03-scale-out.md): feasible independent equal hosts, partitions, fixed stateful resources and placement proof | Real one-worker baseline and each admitted multi-host level recorded; no pod-count-only scale claim |
+| E4 Volume preparation | Required for Phase 6 | [E04](phase6/E04-data-volume.md): genuine checksum-bound source-growth ladder, storage/claim budgets | Unique coverage growth proved; repeating records does not count as new coverage; each cell correctness-qualified |
+| E5 Reproducibility/fault preparation | Required for Phase 6 | Existing [methodology](phase6/methodology.md), raw artifact export and separately required coursework worker-fault protocol | Frozen deployment/dataset/configuration and raw measurements; lost/duplicate/recovery analysis; E04 volume never substitutes for fault qualification |
+
+No experiments run under this roadmap assessment. Phase 6 execution requires a
+separate readiness decision on the deployed infrastructure, including any gaps
+relevant to the claims of a particular campaign.
+
+## 5. Answers to deployment-critical questions
+
+| Question | Evidence-based answer and initial decision |
+|---|---|
+| Can Python run with this launcher? | Supported in Standalone client mode; actual application has a configurable master. Pod DNS/RPC ports, Python paths, dependencies and both-worker task execution remain unverified. A1–A3 establish them; do not infer them from a local session. |
+| Which services need no application rewrite? | PostgreSQL, SeaweedFS, Kafka broker, ClickHouse and Grafana can reuse pinned servers/schema/provisioning. Cluster packaging/security are missing; Kafka clients need narrow code configuration. No analytical/canonical rewrite is justified. |
+| Smallest safe filesystem? | Retained service disks plus single-holder driver RWO POSIX PVC; executor spill disposable. Test actual locks/rename/mount behavior. No object-URI checkpoint substitution. |
+| Can acquisition register during an active epoch? | New unrelated logical files can be candidates without dynamic admission. Another version of a selected logical file can change quality revision/invalidate pending work. First run pauses concurrent promotion; C1/C2 handle conflict/blocking explicitly. Independence does not mean revision isolation. |
+| Can M06 use fresh successor Silver? | Contract/settings select Silver namespace, and Gold pins the passed Silver head; primitives permit it. Completion scans need manifests for all accumulated occurrences, so delta selection is unsafe. Full-population successor with stable Gold scope still requires C3 native qualification. |
+| Minimum failed-worker procedure? | Spark may replace executors and retry tasks; monitor receipts and task completion. Do not clear canonical ownership from a worker event. If outcome is uncertain, stop/drain or fence the application and block. Record what actually survived before retry. |
+| Minimum failed-driver procedure? | Disable automatic Job retry; retain owner/checkpoint evidence. Prove old driver and remote application/executors stopped, or fence their write authority, before existing explicit release/retry. Otherwise remain blocked. The local fixture helper is insufficient. |
+| Does one epoch fit 30 minutes? | Not yet established on cloud. The bound applies to each claimed Gold computation from claim issuance through validation/acceptance, not total acquisition/runtime duration. Record SQL claim timestamps and computation boundaries in B; even a short whole run does not qualify larger workloads. |
+| What if a claim expires? | Preserve failure/receipts and stop admission. Re-running with the frozen stale claim is not proven recovery. Review a narrow fresh-claim/recovery protocol for unfinished work separately if needed; do not extend, renew, edit or bypass current guards. |
+| Are managed services essential? | No. A self-hosted pinned service profile is sufficient for the first bounded gate. Managed control plane and compatible PostgreSQL reduce duties but require budget/account decisions and their own connectivity/restore checks. |
+
+## 6. Dependencies, tests and evidence
+
+```mermaid
+flowchart LR
+  A1[A1 pinned package] --> A[Other Stage A foundation tasks]
+  O[Owner target and infrastructure access] --> A
+  A --> B[Stage B first deployed E2E]
+  B --> C[Stage C repeated-use orchestration]
+  B --> D[Stage D operational qualification]
+  C --> R[Operational-use acceptance]
+  D --> R
+  R --> E[Stage E separate Phase 6 readiness]
+```
+
+Local work can implement image recipes, resource/configuration validation, client
+option tests, safe initialization checks, manifests, CLI composition and negative
+admission tests before cloud provisioning. Actual image builds/startup, remote
+tasks, service TLS/ACLs, CSI behavior, E2E/Grafana, driver recovery and restore need
+owner-authorized execution in their respective environments. A local mock is not
+equivalent evidence. During implementation, run only tests relevant to each change.
+
+Focused existing tests to reuse after authorized code changes include
+`tests/test_storage_runtime.py`, `tests/test_runtime.py`, `tests/test_topic_ids.py`,
+`tests/test_processing_checkpoints.py`, `tests/test_processing_control.py`,
+`tests/test_publication.py` and `serving/tests/test_publication.py`. Add tests for
+new deployment configuration, denied security options, initialization guards and
+remote-worker probes. Opt-in native occurrence/topic/recovery tests require their
+documented services/fixtures; do not turn them on against existing local state.
+
+Keep the D01 V01–V14 matrix as the detailed qualification contract. For Stage B,
+require relevant runtime/security/persistence/transport/ownership/Gold/serving and
+Grafana gates (V01–V07, V10–V12), bounded to the first run. Full V08/V09 recovery
+and successor coverage, continuous V13 observation and V14 restore belong to
+C/D. Basic raw evidence and fail-closed ownership remain mandatory from A/B.
+
+Create one future cloud execution report under `docs/verification/`, with an
+ignored run artifact root containing exact commands/exit codes, image/runtime and
+source digests, topology/pod/node/executor mapping, contract bytes, offsets,
+control snapshots, comparisons, Gold/publication IDs, Grafana checks and failures.
+No predeclared PASS, invented execution log or claim of availability from a TCP
+probe is acceptable. Update module statuses only when new native evidence warrants.
+
+## 7. Blockers, decisions and deferrals
+
+**First-deployment blockers today:** no reproducible application image or cluster
+resources; no qualified remote worker/configuration path; incomplete secure Kafka
+client propagation; no cloud namespace/PVC/network/access configuration; no
+cloud-compatible one-shot binding/verification procedure. Whether the selected
+fixture fits the claim/memory/disk budgets is an execution gate, not a confirmed
+defect. Existing analytical functionality is not the blocker.
+
+Owner input needed before target execution:
+
+1. Approve A1's scope and, before A2, the single-launcher Standalone candidate.
+2. Supply cloud/provider/account restrictions, region/residency and budget ceiling;
+   recommend one-region private cluster and pinned self-hosted services initially.
+3. Confirm access method, image registry and CSI storage class, or authorize their
+   selection during A2 preparation; no resources are provisioned by this plan.
+4. Accept single-instance service downtime for the prototype; choose the bounded
+   six-archive real slot or approve another explicit input and capacity budget.
+5. Before C/D, choose acquisition cadence, historical scope, retention and recovery
+   objectives. These do not need to be solved before A1 packaging.
+
+| Capability | Classification | Revisit condition |
+|---|---|---|
+| Permanent incremental Silver reuse, scope pruning or automated source-resolution rebuild | Deferred | C3 establishes cumulative replay cannot meet approved cost/cadence; review correctness/migration first |
+| Claim renewal or replacement after expiry | Deferred | A required admitted workload/recovery path cannot safely complete under current lease; separate M06 proposal/regression review |
+| Native Spark Kubernetes or elastic/multi-tenant scheduling | Deferred | Actual workload needs executor-level scheduling/concurrency beyond the simple trusted pool |
+| HA, multi-zone replicas and automatic failover | Deferred | Owner adopts availability objectives that single instances cannot meet; qualify fencing and service-specific recovery |
+| Managed backend substitutions | Deferred | Operational burden/cost justifies migration and pinned API/security compatibility is demonstrated |
+| Truly continuous end-to-end source admission | Deferred | Separate architectural/contract approval; never introduced by a polling supervisor |
+| General orchestration framework and comprehensive logging platform | Deferred | Thin wrappers/platform facilities demonstrably cannot meet an approved requirement |
+
+No D01/ADR-003 inconsistency requires an architecture rewrite: their conservative
+successor and recovery recommendations remain review references, while the first
+bounded execution deliberately stops short of adopting a permanent successor
+strategy or claiming operational/restore qualification. This plan is ready for
+**A1 implementation approval**, not authorization to implement or deploy now.
