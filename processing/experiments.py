@@ -1,4 +1,5 @@
 """Explicit isolated run cloning and controlled replay for execution experiments."""
+from ingestion.publisher.security import client_config
 from dataclasses import asdict
 from datetime import timedelta
 import json
@@ -47,7 +48,7 @@ def clone(source_contract,directory,*,training=False):
             from confluent_kafka.admin import AdminClient,NewTopic
             prefix='p3-timer-'+key
             topics=[prefix+'.'+d for d in ('events','mentions','gkg')]
-            admin=AdminClient({'bootstrap.servers':old['bootstrap']})
+            admin=AdminClient(client_config(old['bootstrap']))
             for f in admin.create_topics([NewTopic(t,3,1) for t in topics]).values():f.result(15)
             publisher=KafkaPublisher(KafkaSettings(bootstrap_servers=old['bootstrap'],topic_prefix=prefix))
             try:

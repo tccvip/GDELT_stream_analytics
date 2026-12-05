@@ -19,7 +19,8 @@ from .pipeline import Pipeline
 
 
 def validate_source(contract,checkpoint):
-    admin=AdminClient({'bootstrap.servers':contract['bootstrap']})
+    from ingestion.publisher.security import client_config
+    admin=AdminClient(client_config(contract['bootstrap']))
     md=admin.list_topics(timeout=10)
     if md.cluster_id!=contract['cluster_id']:raise ValueError('Kafka cluster incarnation changed')
     from ingestion.publisher.kafka import topic_ids

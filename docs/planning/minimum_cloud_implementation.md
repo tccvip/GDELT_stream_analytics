@@ -4,6 +4,18 @@ Status: **Proposed implementation sequence; awaiting approval**, 2026-12-04.
 This assessment changes documentation only. No image build, infrastructure command,
 service mutation, application test, deployment or experiment ran during assessment.
 
+**A1 follow-up:** the owner subsequently approved A1 packaging. Its implementation
+and repository checks are recorded in the [A1 packaging guide](../operations/deployment_packaging.md).
+The subsequently authorized [local image qualification](../verification/a1_image_qualification.md)
+concludes **QUALIFIED WITH LIMITATIONS**: exact runtime, bridge/JAR fingerprints,
+offline Python tasks and fresh-container host isolation pass; the offline local
+launcher needs explicit loopback configuration. The owner subsequently approved
+A2–A6 implementation; deployment execution and Stages B–E remain separate gates.
+The [foundation toolkit](../operations/deployment_foundation.md) is implemented
+with [local verification](../verification/stage_a_foundation.md); actual cluster
+qualification is outstanding. The assessment and recommendations below remain the planning
+record, rather than evidence that later stages have been executed.
+
 ## 1. Decision and first milestone
 
 **Build the deployment foundation, then prove one bounded epoch on two independent

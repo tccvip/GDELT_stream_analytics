@@ -52,12 +52,17 @@ class KafkaSettings:
             raise ValueError("batch_size must be positive; delivery timeout must be >=1000ms")
 
     def producer_config(self):
-        return {"bootstrap.servers": self.bootstrap_servers, "acks": "all",
+        from .security import client_config
+        return {**client_config(self.bootstrap_servers), "acks": "all",
                 "enable.idempotence": True, "max.in.flight.requests.per.connection": 5,
                 "linger.ms": 10, "batch.size": 65536,
                 "message.timeout.ms": self.delivery_timeout_ms,
                 "request.timeout.ms": min(5000, self.delivery_timeout_ms),
                 "allow.auto.create.topics": True}
+
+    def client_config(self):
+        from .security import client_config
+        return client_config(self.bootstrap_servers)
 
 
 def message(record, source, run_id):

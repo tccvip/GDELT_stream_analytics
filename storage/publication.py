@@ -24,7 +24,7 @@ def destination(publisher, epoch):
     from confluent_kafka.admin import AdminClient
     from ingestion.publisher.kafka import topic_ids
     names = [publisher.settings.topic_prefix + '.' + dataset for dataset in ('events','mentions','gkg')]
-    ids = topic_ids(AdminClient({'bootstrap.servers': publisher.settings.bootstrap_servers}), names)
+    ids = topic_ids(AdminClient(publisher.settings.client_config()), names)
     topics = {}
     for dataset in ('events', 'mentions', 'gkg'):
         name = publisher.settings.topic_prefix + '.' + dataset
@@ -40,7 +40,7 @@ def retained(publisher, progress):
     """Refuse transport skipping after truncation/expiry; managed epoch is still required."""
     from confluent_kafka import TopicPartition
     from confluent_kafka.admin import AdminClient, OffsetSpec
-    admin = AdminClient({'bootstrap.servers': publisher.settings.bootstrap_servers})
+    admin = AdminClient(publisher.settings.client_config())
     for key, barrier in progress['barriers'].items():
         topic, partition = key.rsplit(':', 1)
         tp = TopicPartition(topic, int(partition))

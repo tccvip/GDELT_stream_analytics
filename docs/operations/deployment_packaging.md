@@ -1,0 +1,266 @@
+# A1 — Pinned application image packaging
+
+Status: **QUALIFIED WITH LIMITATIONS — local A1 image/runtime**, 2026-12-04.
+The owner approved A1 only, then explicitly authorized its Docker/network build
+and runtime checks. The [qualification record](../verification/a1_image_qualification.md)
+contains actual image IDs, frozen inputs, commands, failures and native results.
+No Kubernetes, cloud deployment, pipeline service or performance experiment ran.
+See the [roadmap](../planning/minimum_cloud_implementation.md) for scope and
+[D01](../architecture/deployment_design.md) for design proposals. A2–A6 were subsequently approved; see the [foundation guide](deployment_foundation.md).
+Cloud execution and Stages B–E remain separate approval gates. The image is built and qualified locally; it is not deployed.
+
+Qualified aliases `gdelt-driver:a1-qualification-20261204` and
+`gdelt-worker:a1-qualification-20261204` share immutable image/index ID
+`sha256:b81f6334839c1c6adee7a69217d1174483548acf57c2bfbf40e42a1d959bc3e8`.
+The [qualified input manifest](../../deployment/images/a1-qualified-inputs.json)
+preserves public source/package hashes and full image identities.
+
+## What is packaged
+
+One Linux/amd64 image supports both client-mode Python drivers and Spark workers.
+The [recipe](../../deployment/images/application.Dockerfile) installs the exact
+retained Ubuntu JDK packages, compiles CPython 3.14.4 from its upstream source,
+installs an offline hash-locked wheelhouse, copies a frozen Ivy cache, and builds
+the existing Java commit bridge. It preserves the repository runtime guards and
+M04/M06/M07 contracts; no analytical or processing code is changed by A1.
+
+Paths are identical in driver/worker containers:
+
+| Item | Image location |
+|---|---|
+| Python / executable | `/opt/python/bin/python3.14`; `python` resolves to this interpreter |
+| JDK | `/usr/lib/jvm/java-17-openjdk-amd64` |
+| Application and minimal Git metadata | `/opt/gdelt` |
+| Spark distribution/scripts | `/opt/python/lib/python3.14/site-packages/pyspark` |
+| Dependency cache | `/opt/ivy`; default M06 Ivy path links here |
+| Commit bridge | `$M04_COMMIT_JAR`, under the existing build-profile path |
+| Build manifest / installed fingerprint | `/opt/a1/build-manifest.json`, `/opt/a1/runtime.json` |
+| OS package inventory | `/opt/a1/os-packages.tsv` |
+| Scratch, worker logs/spill and probe output | `/work`; UID/GID 10001 |
+
+The image defaults to read-only fingerprint verification, not ingestion or a
+Spark daemon. The package uses no runtime credentials. The application source
+and fingerprint record are root-owned; the runtime user can write scratch,
+worker logs and its own Ivy resolution metadata. A2 must supply persistent mounts
+for authoritative epoch/checkpoint state; `/work` alone is not durable storage.
+
+The source export uses an allowlist, not a recursive repository copy. It includes
+application Python/Java/SQL, requirements, runtime pins and dashboard provisioning.
+It excludes `.venv`, `.local-data`, datasets, checkpoints, `.env`, local Compose
+files, host Git configuration, hooks, remotes and history. It retains the actual
+HEAD commit object and source bytes, including reviewed uncommitted changes.
+Existing `artifact()` runs unchanged inside the export. The minimal `.git` is for
+provenance checks, not a development checkout with complete history.
+
+## 1. Prepare immutable inputs on the control machine
+
+The preparation tool does not download files, invoke Docker or change services.
+Use a fresh ignored directory such as `.local-data/deployment/a1-inputs/`.
+
+Required inputs:
+
+1. A real **Ubuntu 26.04 linux/amd64 OCI digest**, written as
+   `ubuntu:26.04@sha256:<actual-digest>`. Obtain/verify it through your trusted
+   registry tooling. No digest is fabricated or selected by this package.
+2. A frozen Ubuntu APT snapshot timestamp `YYYYMMDDTHHMMSSZ` that provides the
+   required build/system libraries for that base. APT retains signed archive
+   verification. The image checks Ubuntu version/architecture and records all
+   installed OS package versions. Snapshot availability is a build gate, not
+   already verified evidence. [Ubuntu snapshot documentation](https://ubuntu.com/server/docs/how-to/software/snapshot-service/).
+3. `Python-3.14.4.tar.xz` from
+   [the official 3.14.4 release](https://www.python.org/downloads/release/python-3144/),
+   SHA-256 `d923c51303e38e249136fc1bdf3568d56ecb03214efdef48516176d3d7faaef8`.
+4. Both retained Ubuntu OpenJDK packages below. The preparer checks these exact
+   bytes, not only the package filenames. Prior native provenance is in
+   `.local-data/audits/native-unblock-20261129/downloads.json` and the
+   [reassessment evidence](../verification/module_reassessment_evidence.md).
+
+| Package | SHA-256 / trusted source |
+|---|---|
+| `openjdk-17-jdk-headless_17.0.21.0.3+1-1~26.04.1_amd64.deb` | `f2ca258bc05fbefbffacd2c019011f76a64f51cb85bd4586d26c12374066cf74`; [Launchpad build](https://launchpad.net/~openjdk-security/+archive/ubuntu/ppa/+build/33884705) |
+| `openjdk-17-jre-headless_17.0.21.0.3+1-1~26.04.1_amd64.deb` | `09b806fb68456085299d7b63686ba66a6c96fd06237b03c659168671507e28a1`; same build |
+
+5. A wheelhouse containing exactly one compatible wheel for every exact
+   requirement in the root/storage requirements, plus `psycopg-binary==3.2.13`
+   for the existing `psycopg[binary]` extra. No sdists, duplicates, extra packages
+   or wrong versions are accepted. A wheel's metadata is checked, then its bytes
+   are hash-locked; `pip install --no-index --no-deps --require-hashes` and
+   `pip check` run in the image.
+6. The reviewed, complete Ivy `cache/` and `jars/` closure for Iceberg, AWS bundle,
+   PostgreSQL JDBC and Spark Kafka. The existing local cache is
+   `.local-data/phase3/ivy`. The preparer checks required root artifact filenames,
+   allowlists cache files and freezes every copied checksum. Offline startup in
+   the build is what tests closure completeness.
+7. A public `ca-certificates` DEB with its SHA-256 verified through the signed
+   selected Ubuntu snapshot's package index. The minimal Ubuntu image needs
+   these public roots before fetching HTTPS repositories. Supply the DEB and
+   trusted hash explicitly; never copy the host's private trust configuration.
+   The recipe extracts public roots temporarily, uses explicit dated repository
+   URLs, retains TLS/archive-signature verification, and makes index errors fatal.
+   OS payloads can use the official Ubuntu archive only when their SHA-256 matches
+   the frozen signed selection. `fetch-apt.sh` rejects changed URLs/weak hashes,
+   stages local JDK DEBs in APT's cache and performs installation with `--no-download`.
+
+For a trusted wheel download/build environment with Python 3.14.4 and compatible
+Linux/amd64 ABI, the following is an input-preparation example. The qualified run
+used upstream-hash-verified downloads and a separate fixed offline PySpark wheel
+builder, recorded in the qualification report:
+
+```bash
+.venv/bin/python -m pip wheel --no-deps \
+  -r storage/requirements.txt 'psycopg-binary==3.2.13' \
+  --wheel-dir .local-data/deployment/a1-inputs/wheels
+```
+
+PySpark may require a substantial source download/wheel build. This step may use
+the network/build backends; retain the resulting wheels and their upstream source
+provenance. Wheel/Ivy hashes freeze operator-reviewed inputs; calculating their
+hashes does not independently authenticate upstream provenance. Do not use a
+private cache containing resolver credentials. The preparation tool neither
+silently upgrades packages nor copies the host virtualenv into the image.
+
+## 2. Generate and inspect a fresh build context
+
+Run from the repository root, using the existing project environment. Values
+below are paths/identities to supply, not working credentials or invented pins.
+
+```bash
+.venv/bin/python -B -m deployment.package prepare \
+  --base-image "$A1_UBUNTU_IMAGE_DIGEST" \
+  --apt-snapshot "$A1_APT_SNAPSHOT" \
+  --python-source .local-data/deployment/a1-inputs/Python-3.14.4.tar.xz \
+  --jdk-directory .local-data/audits/native-unblock-20261129 \
+  --wheelhouse .local-data/deployment/a1-inputs/wheels \
+  --ivy .local-data/phase3/ivy \
+  --ca-certificates-deb "$A1_CA_CERTIFICATES_DEB" \
+  --ca-certificates-sha256 "$A1_CA_CERTIFICATES_SHA256" \
+  --output .local-data/deployment/a1-context
+```
+
+Add `--dry-run` to validate without creating output. Existing output is refused;
+use a new name instead of deleting prior evidence. An interrupted preparation
+retains `INCOMPLETE`; the recipe refuses that context. The generated context
+contains only selected inputs, source, a rendered digest-pinned Dockerfile,
+hash-locked Python requirements, `build-manifest.json` and `checksums.sha256`.
+The recipe verifies checksums before installation. Input bytes use build-time
+read-only mounts rather than becoming redundant image layers.
+
+Source export can be inspected independently, without runtime downloads:
+
+```bash
+.venv/bin/python -B -m deployment.package export-source \
+  --output .local-data/deployment/a1-source-review
+```
+
+Review the generated manifest before building. Its digest, actual source revision
+and processing artifact identify the context; image identity must additionally
+record the resulting OCI digest. Complete source and frozen dependency inputs
+are reproducible, but bit-for-bit identical OCI output is not claimed: compiler
+timestamps and build-engine behavior have not been qualified.
+
+## 3. Image build and service-free qualification
+
+These reference commands require BuildKit, the selected base image and snapshot
+access. The authorized qualification used fresh versioned contexts/tags and
+retained exact argv/status in its evidence root. Use a new context/tag for any
+rebuild rather than overwriting a qualified binding. These commands do not deploy
+or start the pipeline's data services.
+
+```bash
+DOCKER_BUILDKIT=1 docker build --platform linux/amd64 \
+  --tag gdelt-application:a1 \
+  .local-data/deployment/a1-context
+docker run --rm --network none gdelt-application:a1
+docker image inspect gdelt-application:a1
+```
+
+The build compiles the existing bridge and records effective Java configuration,
+Python/package versions, source identity, interpreter/JDK/bridge/JAR hashes and
+OS package inventory. Its final non-root `RUN --network=none` executes a local
+Spark probe using all pinned connector coordinates, actual Python RDD imports and
+JVM class loading. It fails if the cache is incomplete, the exact guard rejects,
+or driver/worker identities differ. No Kafka, S3, catalog or ClickHouse service
+is contacted by this probe. Do not bypass a failed probe to produce a qualified
+image. The default run rechecks its installed fingerprint without starting Spark.
+
+A fresh network-disabled local Spark smoke requires explicit launcher loopback
+configuration in this Docker environment; setting driver SparkConf alone occurs
+too late for JVM launcher hostname discovery:
+
+```bash
+docker run --rm --network none --env SPARK_LOCAL_IP=127.0.0.1 \
+  gdelt-driver:a1-qualification-20261204 \
+  python -m deployment.runtime probe --master 'local[2]' --ivy /opt/ivy \
+  --output /work/fresh-probe.json
+```
+
+This public setting belongs to the local smoke command, not the shared image's
+distributed driver defaults. A2 must qualify its routable driver/pod configuration.
+
+The recipe retains build tools in this first image; runtime dependency/image-size
+minimization is deferred until a real build inventory exists. Secrets and host
+environments are not build arguments. Do not add private endpoint credentials to
+the Dockerfile, Python requirements or Ivy cache.
+
+The tag is convenient locally but insufficient evidence. Record the actual image
+ID and, when later publishing is authorized, its immutable registry digest, along
+with `build-manifest.json`, `/opt/a1/runtime.json`, OS inventory and build logs.
+No image push is authorized by A1.
+
+## 4. Remote worker check after A2 approval
+
+Use the same image digest for driver/workers. Inside the future driver container:
+
+```bash
+python -m deployment.runtime probe \
+  --master spark://spark-master:7077 --ivy /opt/ivy \
+  --partitions 32 --min-hosts 2 --output /work/remote-runtime-probe.json
+```
+
+This probe records application ID and observed container hostnames, PIDs, actual
+imports, Python prefix/executable, selected Java runtime/binary hash, package versions
+and source artifacts. It fails
+unless matching tasks are observed on at least two worker hostnames. Container
+hostnames are **not physical node identity**: A2 must additionally map worker pods
+to distinct Kubernetes node UIDs/hosts and record the actual executor placement.
+The probe validates the driver's live Spark/Scala/JVM and frozen image artifacts;
+it does not independently query each running executor JVM's properties or qualify
+Kafka/S3/persistence/recovery. Those are separate deployed gates. Local `[2]`
+success never satisfies the two-node requirement.
+
+## Verification record and remaining gates
+
+Repository checks executed during A1 preparation:
+
+```bash
+.venv/bin/python -B -m unittest discover -s tests -p test_deployment_packaging.py
+.venv/bin/python -B -m unittest discover -s tests -p test_storage_runtime.py
+git diff --check
+```
+
+Packaging tests cover real source export/artifact agreement with sanitized Git,
+exclusion of host state/configuration, tamper/path rejection, exact wheel inventory,
+wrong runtime checksum rejection, immutable base/snapshot validation, preservation
+of existing output, dry-run behavior and worker identity/observed-host rejection.
+They do not simulate a passing native image check.
+
+Initial preparation results: **11 packaging tests passed; 7 existing runtime tests passed,
+1 opt-in native test skipped**. Python syntax, CLI help, documentation links/fences
+and diff checks passed. A read-only host import probe confirmed all required
+distribution versions (including `psycopg-binary`); this is host evidence only.
+Both retained JDK package files matched the trusted SHA-256 constants above.
+The existing Ivy cache contained only supported metadata/JAR file types. No
+Python source archive/wheelhouse context or OCI image was prepared during these
+checks; the full-input and native-build gates remain below.
+
+Qualification continuation: **13 packaging tests passed; 7 runtime tests passed,
+1 opt-in native test skipped**. The built image passed its network-disabled
+16-partition Spark probe and a fresh-container repeat with explicit loopback.
+Fresh fingerprint and host isolation checks passed without host mounts or service
+credentials. The bridge and all 302 fingerprinted JARs have retained hashes.
+
+**A1 is QUALIFIED WITH LIMITATIONS** for this local image/runtime scope. No owner
+action remains for that gate. Registry publication, actual remote worker placement,
+private-service integration, persistence and recovery require separate approval
+and A2/later execution. They are not inferred from the local probe. The image's
+build tools and size remain known optimization opportunities.

@@ -1,4 +1,5 @@
 """Real SQL claim/ownership and native zero-input consumer completion fixtures."""
+from ingestion.publisher.security import client_config
 from dataclasses import replace
 from datetime import datetime
 import json
@@ -27,7 +28,7 @@ def run(directory,bootstrap,ivy):
     ingestion=Settings.environment('INGESTION');c=Control(settings.control_dsn);other=Control(settings.control_dsn)
     i=Control(ingestion.control_dsn);b=Bronze(settings,Objects(settings,role='OWNER'),c)
     writer=Bronze(ingestion,Objects(ingestion,role='BRONZE'),i)
-    prefix='p3-empty-'+key;admin=AdminClient({'bootstrap.servers':bootstrap})
+    prefix='p3-empty-'+key;admin=AdminClient(client_config(bootstrap))
     topics=[prefix+'.'+d for d in ('events','mentions','gkg')]
     for f in admin.create_topics([NewTopic(t,3,1) for t in topics]).values():f.result(15)
     sources=[promote_fixture(writer,root/'archives',key,'events','20261101000000',b''),

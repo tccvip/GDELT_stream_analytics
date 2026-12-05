@@ -1,4 +1,5 @@
 """Retained deterministic historical corpus and actual streaming analytical gate."""
+from ingestion.publisher.security import client_config
 from dataclasses import replace
 from datetime import datetime,timedelta,timezone
 import json
@@ -45,7 +46,7 @@ def prepare(directory,bootstrap):
     settings=Settings.environment('INGESTION');c=Control(settings.control_dsn)
     writer=Bronze(settings,Objects(settings,role='BRONZE'),c)
     key=state['key'];prefix='p3-history-'+key
-    admin=AdminClient({'bootstrap.servers':bootstrap})
+    admin=AdminClient(client_config(bootstrap))
     topics=[prefix+'.'+d for d in ('events','mentions','gkg')]
     if not state.get('topics_created'):
         for f in admin.create_topics([NewTopic(t,3,1) for t in topics]).values():f.result(15)

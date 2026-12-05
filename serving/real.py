@@ -1,4 +1,5 @@
 """Retained real HTTP-source Events/Mentions/GKG replay through unchanged M06."""
+from ingestion.publisher.security import client_config
 import argparse
 from datetime import timedelta
 import json
@@ -41,7 +42,7 @@ def prepare(root,slot):
         import os
         bootstrap=os.environ.get('KAFKA_BOOTSTRAP_SERVERS',bootstrap)
         topics=[prefix+'.'+name for name in ('events','mentions','gkg')]
-        admin=AdminClient({'bootstrap.servers':bootstrap})
+        admin=AdminClient(client_config(bootstrap))
         for future in admin.create_topics([NewTopic(t,3,1) for t in topics]).values():future.result(15)
         batch=bronze.freeze('p4_real_'+key,[m['file_version_id'] for m in selected],*artifact())
         producer=KafkaPublisher(KafkaSettings(bootstrap_servers=bootstrap,topic_prefix=prefix))

@@ -1,0 +1,162 @@
+"""Container entry points; credentials are read only inside the intended pod."""
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+from .settings import load, fingerprint
+
+
+def read(path):
+    value=Path(path).read_text().removesuffix('\n')
+    if not value or any(x in value for x in ('\x00','\n','\r')):raise ValueError('Invalid credential file')
+    return value
+
+
+def dsn(c,role,database='control'):
+    from psycopg.conninfo import make_conninfo
+    names={'postgres-admin':'postgres','control-owner':'m04_control','canonical':'m04_canonical',
+           'ingestion':'m04_ingestion','catalog':'m04_catalog'}
+    return make_conninfo(host=f'postgres.{c["namespace"]}.svc.{c["cluster_dns"]}',dbname=database,
+        user=names[role],password=read('/run/credentials/'+role+'/password'),sslmode='verify-full',
+        sslrootcert='/run/trust/ca-bundle.crt',connect_timeout=10)
+
+
+def configure(c):
+    domain=f'{c["namespace"]}.svc.{c["cluster_dns"]}'
+    os.environ.update(GDELT_DEPLOYMENT='1',AWS_EC2_METADATA_DISABLED='true',
+        SSL_CERT_FILE='/run/trust/ca-bundle.crt',AWS_CA_BUNDLE='/run/trust/ca-bundle.crt',
+        JAVA_TOOL_OPTIONS='-Djavax.net.ssl.trustStore=/run/trust/cacerts -Djavax.net.ssl.trustStoreType=JKS',
+        M04_S3_ENDPOINT=f'https://seaweedfs.{domain}:8334',M04_S3_REGION=c['region'],
+        M04_SPARK_MASTER=f'spark://spark-master.{domain}:7077',M04_SCRATCH='/work/scratch',
+        M07_CLICKHOUSE_URL=f'https://clickhouse.{domain}:8443',SPARK_DAEMON_MEMORY='512m',
+        SPARK_LOCAL_IP=os.environ.get('POD_IP','127.0.0.1'))
+    private=Path('/run/gdelt');private.mkdir(exist_ok=True)
+    for role in ('admin','bronze','owner'):
+        root=Path('/run/credentials/object-'+role)
+        if root.is_dir():
+            for key,file in [('ACCESS_KEY','access-key'),('SECRET_KEY','secret-key')]:
+                os.environ[f'M04_{role.upper()}_{key}']=read(root/file)
+    for role in ('canonical','ingestion'):
+        if Path('/run/credentials/'+role).is_dir():os.environ['M04_'+role.upper()+'_DSN']=dsn(c,role)
+    default_control=os.environ.get('M04_CANONICAL_DSN') or os.environ.get('M04_INGESTION_DSN')
+    if default_control:os.environ['M04_CONTROL_DSN']=default_control
+    if Path('/run/credentials/catalog').is_dir():
+        os.environ.update(M04_CATALOG_URI=f'jdbc:postgresql://postgres.{domain}:5432/iceberg?sslmode=verify-full&sslrootcert=/run/trust/ca-bundle.crt',
+            M04_CATALOG_PASSWORD=read('/run/credentials/catalog/password'))
+    for role,var in [('clickhouse-admin','CLICKHOUSE_PASSWORD'),('clickhouse-publisher','M07_PUBLISHER_PASSWORD'),('clickhouse-reader','M07_READER_PASSWORD')]:
+        if Path('/run/credentials/'+role).is_dir():os.environ[var]=read('/run/credentials/'+role+'/password')
+    if Path('/run/kafka').is_dir():
+        pem=private/'kafka.pem'
+        fd=os.open(pem,os.O_CREAT|os.O_TRUNC|os.O_WRONLY,0o600)
+        with os.fdopen(fd,'wb') as f:
+            f.write(Path('/run/kafka/tls.key').read_bytes()+b'\n'+Path('/run/kafka/tls.crt').read_bytes())
+        os.environ.update(KAFKA_SECURITY_PROTOCOL='SSL',KAFKA_SSL_CA_LOCATION='/run/kafka/ca.crt',
+            KAFKA_SSL_CERTIFICATE_LOCATION='/run/kafka/tls.crt',KAFKA_SSL_KEY_LOCATION='/run/kafka/tls.key',
+            KAFKA_SSL_KEYSTORE_LOCATION=str(pem),KAFKA_SSL_KEYSTORE_TYPE='PEM')
+    if Path('/run/credentials/spark').is_dir():
+        os.environ.update(GDELT_SPARK_CONF_FILE='/run/config/spark.json',
+            GDELT_SPARK_AUTH_SECRET_FILE='/run/credentials/spark/auth-secret')
+        from storage.spark_config import options
+        conf=private/'spark-conf';conf.mkdir(exist_ok=True)
+        fd=os.open(conf/'spark-defaults.conf',os.O_CREAT|os.O_TRUNC|os.O_WRONLY,0o600)
+        with os.fdopen(fd,'w') as f:
+            for key,value in options().items():f.write(key+' '+value+'\n')
+        os.environ['SPARK_CONF_DIR']=str(conf)
+    return domain
+
+
+def driver(c):
+    from storage.manifests import artifact
+    from storage.local import atomic_json
+    from storage.control import Control
+    from processing.streaming.runtime import run
+    contract=Path('/work/contract.json');value=json.loads(contract.read_text())
+    from .contract import validate as validate_contract
+    validate_contract(c,value)
+    expected=f'kafka.{c["namespace"]}.svc.{c["cluster_dns"]}:9093'
+    if value['artifact']!=c['application_artifact'] or artifact()[1]!=c['application_artifact']:
+        raise ValueError('Execution/image artifact differs')
+    if value['bootstrap']!=expected or not all(t.startswith(c['topic_prefix']+'.') for t in value['initial_offsets']):
+        raise ValueError('Execution Kafka binding differs')
+    control=Control(os.environ['M04_CANONICAL_DSN'])
+    try:
+        owner=control.get('owners','canonical')
+        if owner and owner['state']=='RUNNING':raise ValueError('Canonical owner unresolved; lease expiry is not proof of stop')
+    finally:control.close()
+    # Evidence contains identities, never environment variables or DSNs.
+    from datetime import datetime, timezone
+    from uuid import uuid4
+    identity={'config_sha256':fingerprint(c),'artifact':artifact()[1],
+        'pod':os.environ.get('POD_NAME'),'pod_uid':os.environ.get('POD_UID'),'node':os.environ.get('NODE_NAME'),
+        'at':datetime.now(timezone.utc).isoformat(),'contract_sha256':__import__('hashlib').sha256(contract.read_bytes()).hexdigest()}
+    atomic_json(Path('/work/evidence')/(uuid4().hex+'.json'),identity)
+    run(contract,'/work/execution','/opt/ivy',available_now=True)
+
+
+def main(argv=None):
+    p=argparse.ArgumentParser();p.add_argument('mode',choices=['spark-master','spark-worker','initialize','health','driver','ingestion','stage-contract','probe','prepare','serving'])
+    p.add_argument('arguments',nargs=argparse.REMAINDER);args=p.parse_args(argv)
+    try:
+        c=load(os.environ['GDELT_CONFIG'])
+        from deployment.runtime import verify
+        identity=verify()
+        if identity['processing_artifact']!=c['application_artifact']:raise ValueError('Packaged artifact differs from deployment configuration')
+        domain=configure(c)
+        if args.mode.startswith('spark-'):
+            cls='Master' if args.mode=='spark-master' else 'Worker'
+            command=[os.environ['SPARK_HOME']+'/bin/spark-class','org.apache.spark.deploy.'+cls.lower()+'.'+cls,
+                     '--host',os.environ['POD_IP'],'--port','7077' if cls=='Master' else '7078']
+            if cls=='Worker':command+=['--cores','2','--memory','4g',f'spark://spark-master.{domain}:7077']
+            os.execv(command[0],command)
+        elif args.mode=='driver':driver(c)
+        elif args.mode=='stage-contract':
+            from storage.local import locked
+            with locked('/work/staging-lock'):
+                raw=Path('/run/contract/contract.json').read_bytes()
+                value=json.loads(raw)
+                from .contract import validate as validate_contract
+                validate_contract(c,value)
+                target=Path('/work/contract.json')
+                if target.exists():
+                    if target.read_bytes()!=raw:raise ValueError('Frozen contract already exists; cannot rebind')
+                else:
+                    with target.open('xb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+                print(json.dumps({'staged_sha256':__import__('hashlib').sha256(raw).hexdigest()}))
+        elif args.mode=='probe':
+            from deployment.runtime import probe
+            probe(argparse.Namespace(master=os.environ['M04_SPARK_MASTER'],ivy=Path('/opt/ivy'),min_hosts=2,partitions=16,
+                                     output=Path('/work/worker-probe.json')))
+        elif args.mode=='initialize':
+            from .initialize import initialize
+            initialize(c)
+        elif args.mode=='health':
+            from .initialize import health
+            print(json.dumps(health(c),sort_keys=True))
+        elif args.mode=='prepare':
+            from storage.cli import main as storage
+            if not args.arguments or args.arguments[0] not in ('promote','freeze','publish','coverage-plan','coverage-show','coverage-record','coverage-reconcile'):raise ValueError('Expected an existing source-registration/publication command')
+            extra=list(args.arguments)
+            if extra[0]=='promote':extra+=['--root','/work/acquisition']
+            if extra[0]=='publish':extra+=['--bootstrap-servers',f'kafka.{domain}:9093','--topic-prefix',c['topic_prefix']]
+            storage(extra)
+        elif args.mode=='serving':
+            if len(args.arguments)!=1 or args.arguments[0] not in ('publish','resume','refresh'):raise ValueError('Expected publish, resume or refresh')
+            value=json.loads(Path('/work/contract.json').read_text())
+            from serving.__main__ import main as serving
+            sys.argv=['serving',args.arguments[0],'--gold-namespace',value['gold_namespace'],'--directory','/work/serving','--ivy','/opt/ivy']
+            serving()
+        elif args.mode=='ingestion':
+            # Existing CLI, durable landing/report paths; no supervisor/epoch planner.
+            from ingestion.cli import main as ingestion
+            if not args.arguments:raise ValueError('Explicit ingestion arguments required')
+            raise SystemExit(ingestion(['--root','/work/acquisition','--log-dir','/work/acquisition/logs',*args.arguments]))
+        return 0
+    except Exception as exc:
+        # Connection errors can contain DSNs; preserve type, not credential-bearing text.
+        print(json.dumps({'state':'FAILED','error_type':type(exc).__name__,
+                          'action':'Inspect guarded prerequisites; no automatic retry or owner release'}),file=sys.stderr)
+        return 1
+
+
+if __name__=='__main__':raise SystemExit(main())

@@ -1,0 +1,419 @@
+# Stage A foundation — implementation and local evidence
+
+Date: 2026-12-04. Assessment: **IMPLEMENTED / LOCALLY TESTED; NATIVE AND
+CLUSTER QUALIFICATION OUTSTANDING**. This is not Stage A exit qualification.
+The owner requested a continuation checkpoint before remaining native tests:
+[handoff](../operations/stage_a_checkpoint_20261204.md).
+
+## Execution identity
+
+Repository HEAD: `d6d092d9dfc6e017af96612df25764d231c39f86`, with uncommitted
+A1/A2–A6 work. No commit/push or cloud operation was performed. Local interpreter:
+Python 3.14.4 from `.venv/bin/python`. Current processing artifact:
+`8ed97716ff36188a8f74e946a8b4bf8f2f50399bc792ef16f347eddd66314575`.
+Recompute after source changes; this hash is not a newly built image identity.
+
+Original [A1 image qualification](a1_image_qualification.md) is preserved.
+Its source predates the new application integration. No Stage A derivative has
+been built/pushed or assigned a registry digest. All image references/artifact
+values in offline manifest fixtures are **synthetic**, not trusted deployable
+inputs. Production configuration intentionally retains REQUIRED placeholders.
+
+Local evidence: `.local-data/deployment/stage-a-foundation/`, with
+`evidence-sha256.json`, `local-environment.json`, public test configuration,
+rendered resources, CLI plans, schema result and test logs. No credentials/data
+from existing pipeline runs were used. Logs are referenced rather than copied
+into this report. Preserve this directory for continuation; it is ignored by Git.
+
+## Implemented scope
+
+| Area | Implementation | Evidence / limitation |
+|---|---|---|
+| A2 | Provider-input JSON renderer: namespace/accounts/Role, six separate PVCs, private Services, six stateful/compute controllers, master, two workers with node anti-affinity, controlled Jobs, NetworkPolicies, existing dashboard provisioning | Strict API schema pass. No admission/scheduling/CNI/CSI or service startup evidence |
+| A3 | Explicit public deployment configuration; narrow Spark network/resource/auth settings; mounted role-specific secrets and verified TLS endpoints | Default/protected-option tests. New node startup and source-overlay image need native tests |
+| A4 | One Kafka security configuration reused by producer, publication metadata/retention, M06 preflight, Spark reader and existing preparation harnesses; mTLS target, SASL_SSL translation for managed-service follow-up | Python/Spark option and credential tests; actual secured broker/ACL/offset/Spark-read behavior NOT VERIFIED |
+| A5 | Plan-first CLI, context/config/ownership checks, request accounting, immutable Secret install, guarded fresh initialization, read-only READY rerun, semantic dependency health | Focused guard tests with synthetic SQL/API replies, real OpenSSL credential-file validation. Initializer and Kubernetes commands NOT natively exercised |
+| A6 | Create-only no-retry Jobs, manual unresolved-owner handling, public identity evidence collection, runbook and restore gates | Serialization/guard tests. Remote process fencing, ordinary pod recovery and restore NOT VERIFIED |
+
+No dynamic source admission, claim renewal, automatic owner release, automatic
+successor epochs, analytical changes or direct serving activation was added.
+
+## Exact local checks and results
+
+All commands ran from repository root. Test logs use the names in the last column.
+Counts below are the final run of each command, not sums of repeated development runs.
+
+| Command | Discovered / skipped | Result | Log |
+|---|---:|---|---|
+| `.venv/bin/python -m unittest discover -s tests -p 'test_deployment*.py' -v` | 33 / 0 | PASS | `deployment-tests.log` |
+| `.venv/bin/python -m unittest discover -s tests -p 'test_ingestion.py' -v` | 20 / 0 | PASS | `ingestion-tests.log` |
+| `.venv/bin/python -m unittest discover -s tests -p 'test_publication.py' -v` | 6 / 0 | PASS | `publication-tests.log` |
+| `.venv/bin/python -m unittest discover -s tests -p 'test_topic_ids.py' -v` | 3 / 0 | PASS | `topic-id-tests.log` |
+| `.venv/bin/python -m unittest discover -s tests -p 'test_processing_checkpoints.py' -v` | 3 / 0 | PASS | `checkpoint-tests.log` |
+| `.venv/bin/python -m unittest discover -s tests -p 'test_processing_envelopes.py' -v` | 3 / 0 | PASS | `envelope-tests.log` |
+| `.venv/bin/python -m unittest discover -s tests -p 'test_processing_control.py' -v` | 2 / 0 | PASS | `processing-control-tests.log` |
+| `.venv/bin/python -m unittest discover -s tests -p 'test_processing_dispatcher.py' -v` | 1 / 0 | PASS | `dispatcher-tests.log` |
+| `.venv/bin/python -m unittest discover -s tests -p 'test_storage_runtime.py' -v` | 8 / 1 | 7 PASS; native worker skipped | `storage-runtime-tests.log` |
+| `.venv/bin/python -m unittest discover -s tests -p 'test_kafka.py' -v` | 4 / 4 | All native Kafka tests SKIPPED | `kafka-tests.log` |
+| `.venv/bin/python -m unittest discover -s serving/tests -p 'test_publication.py' -v` | 7 / 0 | PASS | `serving-tests.log` |
+
+Total: **85 passed, 5 explicitly skipped, 0 failures**. Mocked guard tests establish
+local rejection/dispatch logic only. They do not qualify a SQL initializer, broker,
+cluster or recovery procedure. OpenSSL tests use newly generated temporary test
+certificates, check actual signing/key/hostname validation, then remove only their
+temporary directory; they are not native Kafka handshakes.
+
+Additional successful checks:
+
+```bash
+.venv/bin/python -m compileall -q deployment ingestion storage processing serving
+git diff --check
+.venv/bin/python -m deployment --help
+.venv/bin/python -m deployment --config .local-data/deployment/stage-a-foundation/offline-test-configuration.json preflight
+.venv/bin/python -m deployment --config .local-data/deployment/stage-a-foundation/offline-test-configuration.json driver
+.venv/bin/python -m deployment --config .local-data/deployment/stage-a-foundation/offline-test-configuration.json stage-contract --contract .local-data/deployment/stage-a-foundation/offline-contract.json
+.venv/bin/python -m deployment --config .local-data/deployment/stage-a-foundation/offline-test-configuration.json render --output .local-data/deployment/stage-a-foundation/rendered
+```
+
+The render directory was new; repeating its exact command correctly refuses an
+existing output. Driver/staging commands above omit `--execute`: plans only.
+Local preflight explicitly reported `kubectl: false` and repository-only scope.
+
+## Kubernetes schema check
+
+Downloaded official kubeconform **v0.7.0** archive and release CHECKSUMS over HTTPS:
+
+```bash
+curl --fail --location --silent --show-error https://github.com/yannh/kubeconform/releases/download/v0.7.0/CHECKSUMS --output /tmp/gdelt-kubeconform-checksums.txt
+curl --fail --location --silent --show-error https://github.com/yannh/kubeconform/releases/download/v0.7.0/kubeconform-linux-amd64.tar.gz --output /tmp/gdelt-kubeconform-linux-amd64.tar.gz
+/tmp/gdelt-kubeconform-0.7.0/kubeconform -strict -summary -output json -kubernetes-version 1.34.1 .local-data/deployment/stage-a-foundation/resources.json > .local-data/deployment/stage-a-foundation/schema-validation.json
+```
+
+Before extracting/executing, a Python SHA-256 check matched the archive against
+the official checksum list:
+`c31518ddd122663b3f3aa874cfe8178cb0988de944f29c74a0b9260920d115d3`.
+Only the regular `kubeconform` tar member was extracted using the safe data filter.
+Result: **69 valid, 0 invalid, 0 errors, 0 skipped**. Validated resource bundle SHA:
+`e38a83be61dcefe1b343f34ba6ef13977a0d2e1ee826871523e84092d6795862`.
+Public schemas were fetched by the validator; no Kubernetes API was contacted.
+This bundle covers foundation plus seven rendered Job templates. The subsequently
+composed contract-staging Job/ConfigMap plan was not separately schema-validated.
+
+## Container inspection and restrictions
+
+Earlier in this implementation continuation, the pinned existing SeaweedFS image's
+`server -h` was inspected with a temporary network-disabled container:
+`docker run --rm --network none --entrypoint /usr/bin/weed chrislusf/seaweedfs:4.53 server -h`.
+Two help invocations returned exit 2 (help), not service failure; supported S3 TLS
+flags were confirmed. Retained help text: `/tmp/gdelt-seaweed-server-help.txt`.
+No Seaweed server or entire stack was started.
+
+A later read-only command was rejected by automatic approval review:
+`docker image inspect clickhouse/clickhouse-server:25.8.4.13 --format '{{.Id}}'`.
+The stated reason was the earlier Docker prohibition. No workaround or substitute
+native result was used. The owner subsequently offered to run rejected commands.
+Pinned upstream ClickHouse entrypoint/source was inspected via HTTPS instead;
+that is source evidence, not installed-image startup verification.
+
+## Remaining gates
+
+The [runbook](../operations/deployment_foundation.md) lists owner commands,
+prerequisites and expected evidence. Required next work: review unexecuted runtime/
+initializer paths, build and qualify the source-only derivative, resolve official
+service registry digests, exercise real mTLS producer/Admin/offset/Spark boundaries
+and role denials, then obtain a selected/approved cluster for two-node runtime,
+persistence, guarded initialization, controlled recovery and serving/Grafana gates.
+No local E2E, module reassessment or Phase 6 status is promoted by this evidence.
+
+## Continuation — 2026-12-05
+
+The owner resumed Stage A and explicitly directed: preserve the already qualified
+A1 images, do not rebuild/requalify A1, and defer registry/provider selection and
+publication. No registry was assumed, and no image/container/cluster operation
+ran during this continuation. Application source preparation and local validation
+continued independently of registry selection.
+
+### Changes and established local behavior
+
+- Added focused coverage for the last ingestion argument guard, valid full frozen
+  contracts and changed binding rejection, identical Secret reuse/different-value
+  refusal, and preflight reruns with already-owned pods. These tests use synthetic
+  API replies where appropriate; they do not claim native Kubernetes evidence.
+- Fixed a preflight accounting omission: owned pods were replaced by the planned
+  footprint without checking whether their actual requests exceeded it. Preflight
+  now rejects such drift (including sidecars/init containers/pod overhead), and
+  subtracts overhead for unrelated workloads. A regression exercises this case.
+- Contract staging now checks all relevant epoch-volume Jobs, including preparation,
+  serving and probe, and refuses an unowned or mutable existing contract ConfigMap.
+  Tests verify refusal before resource creation. This preserves frozen binding and
+  ownership safeguards; it does not add automatic recovery or release.
+- Fixed deployment version handling: configuration formerly excluded vendor/build
+  suffixes while preflight discarded `+` metadata. Configuration accepts the full
+  explicit server version and preflight compares it exactly. Synthetic EKS/GKE/build
+  strings test parsing only; no provider-specific deployment is claimed.
+- Added `deployment.stage_image snapshot --output ...`: source inventory plus the
+  previously recorded qualified A1 local identities, no Docker invocation, parent
+  substitution, build, registry publication or image qualification. It creates a
+  fresh output and deliberately reports that the new application image is pending.
+  Existing digest-based `prepare --parent ...` remains available for later deployment
+  packaging with a selected registry reference.
+
+### Commands and actual results
+
+Evidence root: `.local-data/deployment/stage-a-continuation-20261205/`.
+Previous logs and evidence are retained unchanged.
+
+| Exact command | Result | Evidence |
+|---|---|---|
+| `.venv/bin/python -m unittest discover -s tests -p 'test_deployment*.py' -v` | 40 PASS | `deployment-tests.log` |
+| `.venv/bin/python -m unittest discover -s tests -p 'test_processing_checkpoints.py' -v` | 3 PASS | `checkpoint-tests.log` |
+| `.venv/bin/python -m unittest discover -s tests -p 'test_topic_ids.py' -v` | 3 PASS | `topic-id-tests.log` |
+| `.venv/bin/python -m unittest discover -s tests -p 'test_publication.py' -v` | 6 PASS | `publication-tests.log` |
+| `.venv/bin/python -m deployment.stage_image snapshot --output .local-data/deployment/stage-a-continuation-20261205/source-snapshot` | Source frozen; image build pending | `source-snapshot-result.json`, `source-snapshot/stage-source.json` |
+| `.venv/bin/python -m compileall -q deployment ingestion storage processing serving` | PASS | Local compilation, no service activity |
+| `git diff --check` | PASS | Working-tree whitespace check |
+
+**52 tests passed, zero failed/skipped in the suites run this continuation.** The
+five earlier native skips are still unverified; those tests were not rerun here.
+The application/runtime unit tests do not requalify the A1 image.
+
+The previous `/tmp` validator did not survive the session. The first automatic
+approval review for its re-download timed out without execution; the explicitly
+permitted single retry succeeded:
+
+```bash
+curl --connect-timeout 10 --max-time 60 --fail --location --silent --show-error https://github.com/yannh/kubeconform/releases/download/v0.7.0/kubeconform-linux-amd64.tar.gz --output /tmp/gdelt-kubeconform-20261205.tar.gz
+/tmp/gdelt-kubeconform-20261205/kubeconform -strict -summary -output json -kubernetes-version 1.34.1 .local-data/deployment/stage-a-continuation-20261205/resources-with-staging.json > .local-data/deployment/stage-a-continuation-20261205/schema-validation.json
+```
+
+Python verified archive SHA-256 against the previously verified official checksum
+`c31518ddd122663b3f3aa874cfe8178cb0988de944f29c74a0b9260920d115d3`, then extracted
+only its regular binary member with the data filter. Current renderer output plus
+the composed staging Job and immutable contract ConfigMap were validated:
+**71 valid, 0 invalid/errors/skipped**. The actual staging Job plan was generated by:
+
+```bash
+.venv/bin/python -m deployment --config .local-data/deployment/stage-a-foundation/offline-test-configuration.json stage-contract --contract .local-data/deployment/stage-a-foundation/offline-contract.json
+```
+
+That invocation omitted `--execute`. The schema bundle's ConfigMap contains the
+same offline contract bytes and metadata used by the CLI. All deployment identities
+in this fixture remain synthetic, and no Kubernetes API was called.
+
+Pinned Spark [MasterArguments](https://github.com/apache/spark/blob/v4.1.3/core/src/main/scala/org/apache/spark/deploy/master/MasterArguments.scala)
+and [WorkerArguments](https://github.com/apache/spark/blob/v4.1.3/core/src/main/scala/org/apache/spark/deploy/worker/WorkerArguments.scala)
+were inspected to check property loading and worker path configuration against the
+launcher. This is source review, not proof of daemon startup or pod networking.
+
+### Remaining gates and current assessment
+
+Stage A remains **locally validated, not natively/cluster qualified**. The A1 image
+assessment is unchanged. Source-only snapshotting is complete; registry publication
+is deliberately pending and is not a blocker for toolkit development. Native Stage A
+connectivity/image tests require explicit Docker permission or owner-executed
+commands because of the previous automatic review rejection. No new A1 qualification
+is requested. After container access is available, inspect only required image
+identities and prepare isolated native Kafka producer/Admin/offset/Spark tests;
+never alter the existing broker's project topics or start the whole stack.
+Cloud gates remain dependent on separately selected and authorized infrastructure.
+
+### Owner image inspection and prepared native kit — 2026-12-05
+
+The owner executed the requested read-only `docker image inspect` and supplied:
+
+| Image | Local ID / available local RepoDigest |
+|---|---|
+| Qualified A1 | `sha256:b81f6334839c1c6adee7a69217d1174483548acf57c2bfbf40e42a1d959bc3e8`; `gdelt-driver@sha256:b81f6334839c1c6adee7a69217d1174483548acf57c2bfbf40e42a1d959bc3e8` |
+| Kafka 3.9.1 | `sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed`; `apache/kafka@sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed` |
+
+A1 tags included `gdelt-application:a1-qualification-20261204-v4`,
+`gdelt-driver:a1-qualification-20261204`, `gdelt-worker:a1-qualification-20261204`.
+The A1 ID matches its retained qualification record. This is **owner-supplied native
+metadata**, not an assistant-executed image build, registry publication or repeat
+A1 qualification. No further registry selection was requested.
+
+Added `deployment.qualify_kafka` to prepare one isolated owner-run native test.
+The broker ConfigMap's settings and initialization ACLs are now small shared
+functions used directly by the renderer/initializer and this fixture; all 69
+previous resource payloads remain equal when compared by kind/name (list order
+of PVCs depends on public JSON key ordering). The test kit is not replacement
+infrastructure and does not change application ownership/analytical contracts.
+
+**Confirmed initializer API defect discovered during preparation:** constructing
+ACLs raised `AttributeError` because the installed confluent-kafka 2.16.1
+`ResourceType` has no `CLUSTER` member. Its `BROKER` member has wire value 4;
+Kafka's ACL protocol defines value 4 as CLUSTER. Corrected the binding for
+`kafka-cluster` and moved ACL construction ahead of SQL bootstrap writes. The
+regression checks wire resource 4 / idempotent operation 12 and principal scope.
+This confirms the Python API failure/fix; native broker acceptance remains untested.
+References: [installed-version Python API](https://docs.confluent.io/platform/current/clients/confluent-kafka-python/html/index.html),
+[Kafka 3.9 ACL resource enum](https://github.com/apache/kafka/blob/3.9/clients/src/main/java/org/apache/kafka/common/resource/ResourceType.java).
+The initial failing run is retained in `native-kit-tests.log`, followed by the
+passing regression logs; do not replace that history with a native-pass claim.
+
+Executed preparation checks:
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p 'test_deployment*.py' -v
+.venv/bin/python -m deployment.qualify_kafka prepare --output .local-data/deployment/stage-a-native-20261205-v2
+bash -n .local-data/deployment/stage-a-native-20261205-v2/run-native.sh
+.venv/bin/python -m compileall -q deployment
+git diff --check
+free -h
+```
+
+Result: **41 deployment tests passed** (`native-kit-tests-v4.log`). Tests exercised
+actual temporary test-certificate preparation, parser/envelope fixture construction,
+ACL objects from the installed client, generated command isolation and shell syntax;
+no Docker command was run by the tests. The 12 related checkpoint/topic/publication
+tests above remain passing: **53 passing tests across the continuation**, not a
+claim of 53 native checks. Fixture parser/envelope was also invoked directly and
+confirmed Event key `123456789` and consistent source/version identity.
+
+Latest prepared kit: `.local-data/deployment/stage-a-native-20261205-v2/`, state
+**PREPARED_NOT_EXECUTED**. Metadata: `native-kit-preparation-v2.json` in the
+continuation evidence directory. Earlier `stage-a-native-20261205/` is superseded
+because its generated runner predates the memory guard; do not run that version.
+
+Host observation: approximately **6.6 GiB total, 2.0 GiB available**, swap enabled.
+The runner's conservative 3 GiB check prevents starting under the observed pressure;
+no services/data were stopped or removed to free memory. Owner action is needed
+before the actual native test. Exact ready command, after sufficient memory:
+
+```bash
+bash .local-data/deployment/stage-a-native-20261205-v2/run-native.sh
+```
+
+This creates a new source-overlay image, never rebuilds/re-tags A1, creates only
+its private test network/broker/client, and cleans up only those runtime resources.
+Existing infrastructure, topics, datasets, checkpoints and serving state remain
+outside its mounts/network. Build and native results are **NOT RUN** until actual
+owner execution and evidence inspection. Cluster qualification remains outstanding.
+
+## Authorized native execution — 2026-12-05
+
+**Outcome: PASS for the isolated local A4 boundary; Stage A is still not fully
+cluster-qualified.** The owner explicitly authorized the assistant to execute the
+prepared script. Docker socket access required the normal escalated execution
+mechanism; no sudo, Compose, cloud or Kubernetes deployment command ran. Initial
+memory-guard exits started no containers. Existing A1, services and project data
+were not modified. The failures below are retained separately from the successful run.
+
+### Failures, causes and changes
+
+| Run | Observed result | Finding / correction |
+|---|---|---|
+| Owner v2 | Build exit 1, before broker start | BuildKit tried Docker Hub for unpublished `gdelt-driver@...`. No registry was provisioned. Local build now resolves the cached dated tag, requires the recorded exact parent ID before/after and proves the child's layer ancestry. Runtime/JAR/bridge/pin guards remain enabled. |
+| Assistant v4 | Overlay build/lineage PASS; native late assertion FAIL | Old failure recording omitted the assertion location. Retained logs are not enough to attribute every detail; added safe phase, completed-check and traceback evidence, without changing expectations. |
+| Assistant v5 | Broker started; producer reported cluster authorization failure just after ACL creation | Controller ACK alone was insufficient readiness evidence. Added `wait_acls`, which observes all required bindings through the broker authorizer's describe API before publication/READY. This addresses the observed bootstrap timing boundary; general broker-loss behavior was not exercised. |
+| Assistant v6 | Producer, identities, Spark payload and checkpoint retry PASS; negative metadata assertion FAIL | Observed code `-197` is local `_DESTROY`, not broker authorization rejection. The test helper created an async AdminClient as a temporary expression and released it before its future completed. Retain the client through future completion; added a lifetime regression. No native application authorization defect was inferred from this harness failure. |
+| Assistant v7 | Build, ancestry and all native checks PASS; process exit 0 | Same native assertions; strong client lifetime and ACL readiness barrier. No analytical or ownership contract changes, runtime guard relaxation or broadened ACL grants. |
+
+Fixtures v3 and other prepared contexts were not promoted to successful native
+runs. Never sum failed/prepared attempts into the successful test count. The
+small source overlay was rebuilt only after justified source/test corrections;
+the qualified A1 base was neither rebuilt nor retagged. Shared broker configuration
+and ACL functions are used by production deployment and the test fixture.
+
+`prepare-local` records both the local tag locator and immutable expected A1 ID.
+The operator runner verifies ten original filesystem layers remain an exact prefix
+of the child. A regression rejects changed parents and foreign layer ancestry.
+Source manifests continue to bind the complete deployment/serving source, and
+the native fixture checks its source-manifest SHA against the image's own record.
+Thus an unchanged processing artifact cannot silently admit a different deployment
+source snapshot.
+
+### Exact execution and identities
+
+All commands ran from repository root. Earlier build-only/native-only phases:
+
+```bash
+bash .local-data/deployment/stage-a-native-20261205-v4/run-native.sh --build-only
+bash .local-data/deployment/stage-a-native-20261205-v4/run-native.sh --native-only
+bash .local-data/deployment/stage-a-native-20261205-v5/run-native.sh
+bash .local-data/deployment/stage-a-native-20261205-v6/run-native.sh
+# Successful final execution:
+bash .local-data/deployment/stage-a-native-20261205-v7/run-native.sh
+```
+
+V7 frozen identity:
+
+| Item | Recorded value |
+|---|---|
+| Run | `gdelt-a4-8ba24ca5476d` |
+| Parent A1 local ID | `sha256:b81f6334839c1c6adee7a69217d1174483548acf57c2bfbf40e42a1d959bc3e8` |
+| New Stage A image/index ID | `sha256:8d500cc61ce93cac0ad6a32b8fe24c5208bd5eaedf6b0577f13a4ad2b57acad4` |
+| New platform manifest | `sha256:675a911804d3b997a01f4a57270614b24967b5ac7fdd7b59ea1269681df0122b` |
+| New image config | `sha256:ca686fd4c88fcfdaf8f8e7f0c806d3907e193d89854b9b6bb1bf8a36ee21f2e5` |
+| Kafka reference | `apache/kafka@sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed` |
+| Processing artifact | `8ed97716ff36188a8f74e946a8b4bf8f2f50399bc792ef16f347eddd66314575` |
+| Python / Java | `3.14.4` / `17.0.21.0.3+1-1-26.04.1-Ubuntu` |
+| Kafka cluster ID | `laxM4r1aQ-SXfsPV2gnScg` |
+| Transport | One synthetic Events row through actual parser/envelope/publisher; three topics, three partitions each |
+
+Broker log confirms Kafka 3.9.1. Image build/runtime guards verify the inherited
+Spark 4.1.3, Scala 2.13.17, Iceberg 1.12.0, JDBC 42.7.8, confluent-kafka 2.16.1,
+and unchanged bridge/JAR/runtime inventory. The overlay's network-disabled local
+Python/Spark import probe passed. No A1 reassessment or registry-publication claim
+is made. Native test runs use the new immutable local image ID, not a mutable tag.
+
+Primary evidence:
+`.local-data/deployment/stage-a-native-20261205-v7/results/` containing `result.json`,
+`progress.json`, `build.log`, `client.log`, `broker.log`, `transport-contract.json`,
+`input-images.txt`, `application-image-id.txt`, `parent-before.json`, `parent-after.json`,
+`child-identity.json` and `lineage.json`. Exact generated script:
+`../run-native.sh`; full source inputs: `../image-context/stage-source.json`.
+Failure evidence remains in each corresponding v2/v4/v5/v6 `results/` directory.
+
+### Expected versus actual native checks
+
+| Check | Expected | Observed |
+|---|---|---|
+| Bootstrap readiness | Required ACLs visible on broker before publication | PASS |
+| Publication | Real acknowledged record with no delivery error | PASS, Events partition 2, offset 0 |
+| Topic identity | Actual IDs for all three topics, frozen managed epoch | PASS; IDs in `transport-contract.json` |
+| M06 preflight | Authenticated metadata/earliest/latest/checkpoint validation | PASS |
+| Spark reader | Exact original key and value, no loss or duplicate | PASS, one row; payload SHA `427793d28069677d75299a322fba22c46fd783cc41a57c41e7add4fe2e80df15` |
+| Checkpoint retry | Same committed input not delivered again | PASS, zero replayed records |
+| Trusted but unauthorized principal | Broker rejects metadata authorization | PASS, code 29 (`TOPIC_AUTHORIZATION_FAILED`) |
+| Producer consumption | Write-only principal cannot read the known record | PASS, code 29 |
+| Wrong server CA / untrusted client certificate | Requests cannot succeed; valid control still works afterward | PASS; metadata requests timed out with code -185 and broker logs recorded SSL-handshake authentication failures |
+| Final valid preflight | Broker remains usable after negative cases | PASS |
+
+TLS-negative metadata timeout alone is not treated as proof of TLS correctness:
+controlled certificate inputs, positive control requests and retained handshake
+logs support the interpretation. No host/broker-loss experiment was performed.
+Query restart/checkpoint replay occurred within the same application container;
+it is not separate-process canonical recovery or infrastructure-loss qualification.
+The ephemeral Spark checkpoint was removed with its test container; the frozen
+contract, recorded assertions/progress and logs are retained, not a restorable
+checkpoint backup.
+
+Latest regression command:
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p 'test_deployment*.py' -v
+```
+
+**44 passed**; log:
+`.local-data/deployment/stage-a-native-continuation-20261205/deployment-tests-v4.log`.
+`compileall`, generated script `bash -n` and `git diff --check` also passed.
+The earlier 71-resource schema result remains applicable: shared broker config
+extraction preserved resource payloads; no new Kubernetes resource type was added.
+
+Read-only post-run checks confirmed no containers/networks remain for v4-v7 and
+A1's original ID is unchanged. Recorded in
+`.local-data/deployment/stage-a-native-continuation-20261205/cleanup.json`.
+No cleanup of existing services, datasets, checkpoints or serving releases occurred.
+New source-overlay images and logs remain available; no commit/push was made.
+
+### Current Stage A boundary
+
+A4's tested local mTLS/ACL/producer/Admin/offset/Spark/checkpoint path is natively
+verified within this fixture. A2/A3/A5/A6 still need actual target-cluster evidence
+for two-node executor/driver networking and Spark RPC protection, CSI/POSIX
+persistence, full SQL/S3/ClickHouse/Grafana initialization, ordinary restart,
+canonical stopped-task proof and backup/restore. The SQL initializer itself was
+not executed against a new PostgreSQL service here. No Silver/Gold/serving workflow,
+cloud deployment, full E2E or Phase 6 experiment ran in this continuation. Registry
+selection/publication remain deferred as instructed by the owner.

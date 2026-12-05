@@ -22,8 +22,8 @@ def session(settings, *, extra_packages=(), options=None):
                .config('spark.pyspark.driver.python', sys.executable)
                # Python RDDs take their launcher from the environment, not SparkConf.
                .config('spark.pyspark.python', os.environ.setdefault('PYSPARK_PYTHON', sys.executable))
-               .config('spark.redaction.regex', '(?i)secret|password|token|access[._-]?key|credential')
-               .config('spark.sql.redaction.options.regex', '(?i)secret|password|token|access[._-]?key|credential')
+               .config('spark.redaction.regex', '(?i)secret|password|token|access[._-]?key|credential|jaas|keystore.key')
+               .config('spark.sql.redaction.options.regex', '(?i)secret|password|token|access[._-]?key|credential|jaas|keystore.key')
                .config('spark.sql.extensions', 'org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions')
                .config('spark.sql.session.timeZone', 'UTC')
                .config('spark.sql.shuffle.partitions', '2')
@@ -50,6 +50,9 @@ def session(settings, *, extra_packages=(), options=None):
                    .config('spark.executorEnv.M04_OWNER_SESSION_TOKEN', token))
     for key, value in (options or {}).items():
         builder = builder.config(key, value)
+    from storage.spark_config import options as deployment_options
+    for key,value in deployment_options().items():
+        builder=builder.config(key,value)
     spark = builder.getOrCreate()
     java = spark._jvm.java.lang.System.getProperty('java.runtime.version')
     scala = spark._jvm.scala.util.Properties.versionNumberString()

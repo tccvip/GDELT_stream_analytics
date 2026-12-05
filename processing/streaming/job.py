@@ -20,6 +20,7 @@ def spark_session(settings, ivy):
 
 def start(spark, bootstrap, checkpoint, contract, handler, *, max_offsets=1000,
           available_now=False, trigger='60 seconds'):
+    from ingestion.publisher.security import Security
     checkpoint = bind(checkpoint, contract)
     evidence = checkpoint.with_name(checkpoint.name + '.batches')
     evidence.mkdir(parents=True, exist_ok=True)
@@ -40,7 +41,8 @@ def start(spark, bootstrap, checkpoint, contract, handler, *, max_offsets=1000,
     reader = (spark.readStream.format('kafka').option('kafka.bootstrap.servers', bootstrap)
               .option('subscribe', ','.join(sorted(contract['initial_offsets'])))
               .option('startingOffsets', json.dumps(contract['initial_offsets']))
-              .option('failOnDataLoss', 'true').option('maxOffsetsPerTrigger', max_offsets).load())
+              .option('failOnDataLoss', 'true').option('maxOffsetsPerTrigger', max_offsets)
+              .options(**Security.environment().spark()).load())
     writer = reader.writeStream.foreachBatch(process).option('checkpointLocation', str(checkpoint))
     return (writer.trigger(availableNow=True) if available_now else
             writer.trigger(processingTime=trigger)).start()

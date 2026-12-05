@@ -4,17 +4,18 @@ import os
 from pathlib import Path
 
 
+SCOPES = {'ADMIN': ['Admin', 'Read', 'Write', 'List', 'Tagging'],
+          'BRONZE': ['Read:gdelt-bronze', 'List:gdelt-bronze', 'Write:gdelt-bronze'],
+          'OWNER': ['Read:gdelt-bronze', 'List:gdelt-bronze', 'Read:gdelt-curated',
+                    'List:gdelt-curated', 'Write:gdelt-curated', 'Read:gdelt-staging',
+                    'List:gdelt-staging', 'Write:gdelt-staging'],
+          'WORKER': ['Read:gdelt-bronze', 'List:gdelt-bronze', 'Read:gdelt-curated',
+                     'List:gdelt-curated', 'Write:gdelt-staging', 'Read:gdelt-staging', 'List:gdelt-staging'],
+          'READER': ['Read:gdelt-bronze', 'List:gdelt-bronze', 'Read:gdelt-curated', 'List:gdelt-curated']}
+
 def main():
-    scopes = {'ADMIN': ['Admin', 'Read', 'Write', 'List', 'Tagging'],
-              'BRONZE': ['Read:gdelt-bronze', 'List:gdelt-bronze', 'Write:gdelt-bronze'],
-              'OWNER': ['Read:gdelt-bronze', 'List:gdelt-bronze', 'Read:gdelt-curated',
-                        'List:gdelt-curated', 'Write:gdelt-curated', 'Read:gdelt-staging',
-                        'List:gdelt-staging', 'Write:gdelt-staging'],
-              'WORKER': ['Read:gdelt-bronze', 'List:gdelt-bronze', 'Read:gdelt-curated',
-                         'List:gdelt-curated', 'Write:gdelt-staging', 'Read:gdelt-staging', 'List:gdelt-staging'],
-              'READER': ['Read:gdelt-bronze', 'List:gdelt-bronze', 'Read:gdelt-curated', 'List:gdelt-curated']}
     identities = []
-    for role, actions in scopes.items():
+    for role, actions in SCOPES.items():
         access = os.environ[f'M04_{role}_ACCESS_KEY']
         secret = os.environ[f'M04_{role}_SECRET_KEY']
         if access.startswith('replace') or secret.startswith('replace'):

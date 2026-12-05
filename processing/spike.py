@@ -1,4 +1,5 @@
 """Real isolated Kafka/Spark/checkpoint experiment, without canonical writes."""
+from ingestion.publisher.security import client_config
 import json
 import sys
 import time
@@ -19,7 +20,7 @@ def run(directory, bootstrap, ivy, phase):
     root.mkdir(parents=True, exist_ok=True)
     begun = time.monotonic()
     stamp = now()
-    admin = AdminClient({'bootstrap.servers': bootstrap})
+    admin = AdminClient(client_config(bootstrap))
     manifest = root / 'input.json'
     if phase == 1:
         if manifest.exists():
@@ -49,7 +50,7 @@ def run(directory, bootstrap, ivy, phase):
         rejected = True
     else:
         raise AssertionError('Incompatible checkpoint accepted')
-    producer = Producer({'bootstrap.servers': bootstrap, 'acks': 'all'})
+    producer = Producer({**client_config(bootstrap), 'acks': 'all'})
     receipts = []
     for partition in range(3):
         for n in range(4):

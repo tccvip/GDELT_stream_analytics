@@ -1,4 +1,5 @@
 """Milestone 2 real Kafka/Structured Streaming/S3/JDBC canonical parity gate."""
+from ingestion.publisher.security import client_config
 from dataclasses import replace
 from datetime import datetime
 import json
@@ -33,7 +34,7 @@ def run(directory,bootstrap,ivy,completion=False):
     writer=Bronze(ingestion,Objects(ingestion,role='BRONZE'),i)
     assert not any(r['state']!='COMPLETE' for r in c.rows('operations'))
     old_heads=c.rows('heads')
-    admin=AdminClient({'bootstrap.servers':bootstrap})
+    admin=AdminClient(client_config(bootstrap))
     topics=[prefix+'.'+d for d in ('events','mentions','gkg')]
     for f in admin.create_topics([NewTopic(t,3,1) for t in topics]).values():f.result(15)
     count=2 if completion else 1

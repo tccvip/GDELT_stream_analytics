@@ -1,0 +1,409 @@
+# Stage A — Kubernetes deployment foundation (A2–A6)
+
+Status: **implemented and locally tested; NOT cluster-qualified**. This toolkit
+prepares the first controlled deployment in the
+[minimum cloud roadmap](../planning/minimum_cloud_implementation.md), using the
+[deployment design](../architecture/deployment_design.md). It does not implement
+Stage C epoch planning, continuous supervision, automatic failover or Phase 6.
+[A1 qualification](../verification/a1_image_qualification.md) remains the runtime
+reference; the new source requires a derivative image, not reuse of its old artifact.
+See [Stage A evidence](../verification/stage_a_foundation.md) for checks actually run.
+
+## Target and prerequisites
+
+Use a dedicated IPv4 Kubernetes namespace on a selected **exact Kubernetes patch
+version >=1.34**, an enforcing NetworkPolicy CNI, CoreDNS with the standard
+`kube-system` / `k8s-app=kube-dns` labels, private pod/service routing and a CSI
+StorageClass with **Retain** reclaim policy. NodeLocal DNS, proxy-only Internet
+egress and nonstandard DNS labels need an owner-reviewed policy adjustment before
+use; the supplied default-deny policy must not be disabled to make probes pass.
+The CLI uses an explicit context and validates its actual server version; review
+that context's API server/certificate/account before any mutation. No cloud
+provider, account, region-specific service or paid resource is created by the tool.
+
+A practical initial estimate is one service node with **8 vCPU / 32 GiB** and
+two compute nodes each **4 vCPU / 16 GiB**, plus the cluster control plane.
+These are capacity estimates, not measured throughput requirements or sufficient
+Phase 6 sizing. Allocate headroom for kube-system, CSI, CNI, image extraction and
+spills. Rendered application requests total **11 CPU / 27 GiB** while a driver
+runs (two workers 4 CPU/12 GiB; services/master/driver 7 CPU/15 GiB).
+Initialization/health/ingestion/prepare/serving/probe Jobs run sequentially; a
+health Job during an active driver needs additional capacity. Stateful limits
+and spills can exceed requests. Preflight subtracts existing pod requests and
+uses conservative placement; CSI zone affinity and actual scheduling remain live
+checks. Label two distinct compute nodes `gdelt.io/pool=compute` and service
+nodes `gdelt.io/pool=services` (or supply existing provider labels).
+
+Six separate RWO PVCs default to PostgreSQL 20 GiB, SeaweedFS 100 GiB, Kafka
+50 GiB, ClickHouse 40 GiB, Grafana 5 GiB, epoch 20 GiB: **235 GiB total**.
+All are separate resources, without workload owner references. The epoch PVC
+holds POSIX locks, frozen contract, checkpoint, acquisition reports and evidence;
+it is mounted by one controlled operation at a time. Confirm CSI fsGroup,
+exclusive volume attachment, `flock`, rename and fsync behavior. RWO alone does
+not prevent concurrent writers on the same node. Do not replace these paths with
+object-store mounts. This profile is single-instance stateful infrastructure,
+not HA or infrastructure-loss qualification. Bronze remains application append-only.
+
+Services: PostgreSQL 5432 TLS; S3 8334 HTTPS; Kafka 9093 client mTLS / 9094 private
+controller; ClickHouse 8443 HTTPS; Grafana 3000 HTTPS; Spark master 7077, worker
+7078, driver 7090, block manager 7091, executor 7092. Spark web UIs 8080/8081 are
+private administrative interfaces. There are no NodePorts, public load balancers
+or public databases. Spark RPC uses shared-secret authentication and AES encryption
+without SASL fallback. A shared worker credential for canonical object writes is
+required by the existing Spark FileIO contract; workers receive no SQL/admin
+credentials. Initialization alone receives admin credentials. Pod service accounts
+have no mounted API tokens; the operator Role is namespace-scoped and has no
+delete permission. An owner binds that Role to an existing trusted operator
+identity; namespace creation and read-only nodes/StorageClass/all-namespace pod
+inspection need owner-granted permissions outside that Role.
+
+## Prepare immutable images and configuration — control machine
+
+Commands below are **instructions, not evidence of execution**. Run from the
+repository root with its pinned Python environment. Registry push and all
+cluster operations require the owner's authorization. Keep generated artifacts
+under ignored `.local-data/` or a private external evidence directory.
+
+The qualified A1 images and their recorded identities are retained. Do not rebuild
+or repeat their qualification. Registry/provider selection and publication are
+separate, pending deployment steps; they are not prerequisites for local source
+preparation or toolkit tests. Freeze the Stage A source without a registry:
+
+```bash
+.venv/bin/python -m deployment.stage_image snapshot \
+  --output .local-data/deployment/stage-a-source-UNIQUE
+```
+
+This writes a source inventory and the existing qualified local parent identities.
+It does not invoke Docker, create an image or produce a buildable Dockerfile.
+It explicitly reports `SOURCE_FROZEN_IMAGE_BUILD_PENDING`.
+
+**Later, after registry selection/authorization:** publish the existing A1 image,
+resolve its registry digest, and prepare one source-only derivative with the
+following configurable reference. An unpushed local image ID is not a cluster
+registry reference. This recipe packages changed Stage A application code while
+retaining A1 runtimes/dependencies/JARs; it is not a rebuild of A1:
+
+```bash
+.venv/bin/python -m deployment.stage_image prepare \
+  --parent REGISTRY/gdelt-a1@sha256:VERIFIED_PARENT_DIGEST \
+  --output .local-data/deployment/stage-a-context
+# Owner/build machine: creates a NEW image and runs network-disabled runtime checks.
+docker build --platform linux/amd64 \
+  -t REGISTRY/gdelt:stage-a .local-data/deployment/stage-a-context
+docker push REGISTRY/gdelt:stage-a
+```
+
+The builder verifies the parent's recorded A1 build-manifest hash, preserves its
+runtime/bridge hashes, refuses pin/JVM bridge changes and records the new source
+inventory/artifact. The same derivative digest is used by master, workers and
+Jobs. Its local Spark probe does **not** establish multi-node execution. Capture
+build logs, image index/platform/config digests and runtime verification output.
+Rebuild the small overlay after source changes; never point an old checkpoint at
+a new artifact. A1's large dependency/base build is not repeated.
+
+```bash
+.venv/bin/python -m deployment example > /PRIVATE/cloud.json
+.venv/bin/python -m deployment secret-contract
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json validate-config
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json render \
+  --output .local-data/deployment/cloud-resources
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json preflight
+```
+
+Fill **all REQUIRED** fields in the template, including explicit context, exact
+server version (including any vendor/build suffix), storage class, public region identifier, fresh Kafka cluster ID,
+application artifact returned by `stage_image prepare`, and every immutable image
+reference. Preserve service versions from the template contract: Kafka 3.9.1,
+PostgreSQL 16.10-bookworm, SeaweedFS 4.53, ClickHouse 25.8.4.13, Grafana 12.2.0.
+Resolve official registry digests for those exact tags; none are guessed or
+silently pulled as latest. Use Linux/amd64 nodes. Registry auth uses existing
+`image_pull_secrets` names, installed by the owner without writing credentials
+into this repository. Review generated JSON with standard Kubernetes tooling.
+The deployment file contains public configuration only; do not add credentials.
+Preflight compares the complete server version, including build metadata; it does
+not discard a vendor suffix to make a version match. The schema validator uses
+the corresponding upstream Kubernetes patch version separately.
+The namespace freezes its configuration hash. Changed configuration or adoption
+of foreign resources is refused; resource/credential rotation needs explicit
+review, not an automatic apply workaround.
+
+## Provider-issued secrets and TLS
+
+Use existing provider/organization mechanisms to supply certificates; no CA
+service, mesh or custom secret platform is required. Prepare a private directory
+outside Git with subdirectories and files listed by `secret-contract`, e.g.
+`/PRIVATE/secrets/gdelt-canonical/password`. Private inputs must be owner-readable
+only (`0600`, directory `0700`); never paste their contents into commands or logs.
+Passwords are passed through files/Secret references and process environment,
+never command arguments. Grafana's secret substitution should use credentials
+without `$`, which Grafana interprets during environment expansion.
+
+`gdelt-trust/ca-bundle.crt` must include public roots (for acquisition/plugin
+retrieval) and all internal issuers. `gdelt-trust/cacerts` is a **public-CA-only
+JKS truststore**, not a keystore containing private keys. Import each required CA
+with the pinned JDK's `keytool`, using a temporary build directory and an
+owner-controlled public truststore password; Java loads the mounted CA store
+without a password. Verify its aliases/CA fingerprints independently. Python and
+JDBC verify hostnames; the JVM trusts the mounted CA store.
+
+Each TLS Secret supplies `ca.crt`, `tls.crt` (certificate/chain) and `tls.key`.
+Server SANs must cover full service DNS names derived from configuration:
+`postgres`, `seaweedfs`, `clickhouse`, `grafana` under
+`NAMESPACE.svc.CLUSTER_DNS`; Kafka must cover both
+`kafka.NAMESPACE.svc.CLUSTER_DNS` and
+`kafka-0.kafka-headless.NAMESPACE.svc.CLUSTER_DNS`.
+Kafka certificates need **CN-only subjects**:
+
+| Secret suffix | CN / Kafka principal | Access |
+|---|---|---|
+| kafka-server-tls | gdelt-kafka | Broker/controller superuser, server and client EKUs |
+| kafka-initializer-tls | gdelt-initializer | Bootstrap admin; initialization Job only |
+| kafka-producer-tls | gdelt-producer | Write/describe selected topics; idempotent producer |
+| kafka-consumer-tls | gdelt-consumer | Read/describe selected topics; Spark source groups |
+
+The Kafka issuer must trust all four certificates; client CA files must trust
+the broker. Use unencrypted **PKCS8 PEM** private keys for Kafka's Java clients.
+The CLI checks certificate/key match, validity >24 hours, CA chain, server SANs,
+Kafka subjects and PKCS8 format using OpenSSL. It cannot prove Java truststore
+contents or a broker handshake; these are mandatory native gates.
+
+`gdelt-spark/auth-secret` is 32–256 random alphanumeric/underscore/hyphen
+characters. Five separate object identities preserve the existing
+[storage role policy](../../storage/prepare.py). The CLI derives the SeaweedFS
+server identity Secret in memory; it never prints or writes Secret manifests.
+Secrets are immutable: identical installation is a no-op, differing existing
+bytes/ownership are rejected. Rotation is a manual reviewed operation.
+Do not collect `/run/credentials`, `/run/kafka`, `/run/gdelt`, environments or
+raw Kubernetes Secrets in execution evidence.
+
+## Apply, initialize and check — owner-controlled target
+
+The following commands contact the selected cluster. `apply`, `install-secrets`
+and Job commands **plan/validate only unless `--execute` is supplied**. No command
+provisions a cluster or managed cloud service.
+
+```bash
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json preflight --cluster
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json apply
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json apply --execute
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json install-secrets \
+  --directory /PRIVATE/secrets
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json install-secrets \
+  --directory /PRIVATE/secrets --execute
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json initialize --execute
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json status
+```
+
+Workloads can remain Pending until Secrets are installed. Wait for the
+`gdelt-initialize` Job to report Complete and its log to report READY, then:
+
+```bash
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json health --execute
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json logs ACTUAL_HEALTH_POD
+```
+
+Readiness TCP probes are intentionally separate from semantic health. The health
+Job checks verified SQL/catalog logins, bucket access, actual Kafka cluster/topic
+IDs, ClickHouse identities and Grafana database health. It does not prove Gold
+correctness, JDBC/FileIO writes, consumer offsets or dashboard query results.
+Use the live qualification table below to establish those behaviors.
+
+Initialization holds an SQL advisory lock and refuses existing databases/roles,
+buckets, noninternal topics or nonstandard ClickHouse databases before bootstrap.
+It reuses control/grant SQL and M07 schema initialization, creates the frozen
+three dataset topics and least-privilege ACLs, then records READY in PostgreSQL.
+A READY rerun performs health checks without resetting passwords, schema, source
+state or serving releases. A partial INITIALIZING marker blocks automatic rerun:
+inspect and reconcile the individually committed boundaries with the owner;
+do not delete the marker to force adoption. Unknown state remains blocked.
+
+All Jobs have fixed names, backoffLimit 0, restartPolicy Never and no TTL.
+A second `create` refuses an existing Job, including a failed or completed one.
+Contract staging also refuses unresolved prepare/serving/probe Jobs and foreign or
+mutable existing contract ConfigMaps, even when their contract bytes match.
+Completed Job removal for another operation is **manual**, only after preserving
+logs/UIDs and proving its pods/tasks have stopped. No toolkit command deletes a
+Job, checkpoint, PVC, topic or publication. Stateful updates are OnDelete;
+`apply` does not automatically roll the databases/workers.
+
+## Controlled acquisition, frozen epoch and serving
+
+This is a Stage A launcher for existing module CLIs, not an epoch planner.
+Stage B must provide a source selection and `m06-checkpoint-v1` contract using
+the **new** packaged artifact, exact Kafka topic IDs/managed epoch, frozen source
+versions/publications, coverage, clocks and endpoints. No old local contract or
+checkpoint is imported. Refer to [M06](../modules/) and existing
+[local E2E record](../verification/local_e2e_verification.md) for analytical and
+completion gates; cloud evidence must be newly generated.
+
+```bash
+# Manual bounded acquisition; durable paths are fixed under /work/acquisition.
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json ingestion --execute -- \
+  historical --start START_UTC --end END_UTC
+# After completion: register local landing bytes using existing Bronze checks.
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json prepare --execute -- promote
+# Further prepare invocations use the existing coverage-plan/freeze/publish verbs.
+# Archive and manually retire each completed fixed-name Job before its next use.
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json stage-contract \
+  --contract /PRIVATE/contract.json --execute
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json probe --execute
+# Wait for probe completion; preserve /work/worker-probe.json and actual pod/node mapping.
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json driver --execute
+# Only after M06 Job completion and independent completion/Gold inspection:
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json serving --execute -- publish
+```
+
+`prepare` permits only existing registration/coverage/freeze/publication commands;
+Kafka and landing paths are fixed to the deployment. It does not grant source
+resolution, canonical mutation or ownership release. The driver validates packaged
+artifact, bootstrap, selected topic prefix and native source/checkpoint binding,
+then runs existing M06 `availableNow`. **Job success is not an epoch-completion
+certificate**: separately verify all expected source completions, repair states,
+accepted Gold head/generation and independent reference results. In particular,
+late availability or missing sources must not be hidden by a drained Kafka source.
+The M06 30-minute claim remains unchanged: first use a bounded fixture and measure
+claim duration. An expired claim or incomplete plan is a failed/blocked execution,
+not permission to renew, steal ownership or mark the epoch complete.
+
+The serving Job pins the contract's Gold namespace and calls the existing M07
+publish/resume/refresh interface. M07 retains export verification, SQL authorization,
+activation and reader visibility checks. No direct activation insert or fabricated
+Gold is introduced. Inspect its durable evidence in `/work/serving` and query the
+active release using `m08_reader`; Grafana uses the existing read-only dashboard
+and provisioned datasource UID `gdelt-clickhouse`. The exact 4.10.0 ClickHouse
+plugin is downloaded on Grafana start; public HTTPS access and its availability
+must be qualified. Offline plugin baking is deferred until required.
+
+## Failure handling, evidence and ordinary recovery
+
+```bash
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json status
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json logs ACTUAL_POD --tail 200
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json recovery-assessment
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json collect \
+  --output .local-data/deployment/cloud-evidence-UNIQUE
+```
+
+`collect` captures configuration hash, actual image IDs, pod UIDs/node placement
+and restart counts into a new directory. It deliberately excludes Secret data,
+pod environments and arbitrary annotations. Preserve separately reviewed logs,
+SQL ownership/operations/completion snapshots, native offsets/topic IDs, artifact
+manifests, accepted head/export/activation evidence and PVC run/checkpoint files.
+The driver records contract/config/artifact/pod/node identity before native work;
+M06 and M07 retain their existing detailed per-run evidence. Export evidence using
+an owner-controlled PVC mount/CSI snapshot procedure only while no writer is active.
+Avoid public uploading of unreviewed logs; errors at the wrapper boundary report
+type only because database exceptions can contain credentials.
+
+For a failed driver or uncertain node: **stop submissions and preserve state**.
+Inspect pod UID/node, Master application/executor registrations, all involved node
+reachability and process/container termination. A Job status, missing pod, expired
+claim or PID on the control machine is insufficient proof. If a node is unreachable,
+fence that node/its access before considering any manual release; otherwise leave
+ownership unresolved. Archive evidence, then use existing reviewed ownership recovery
+interfaces only after positive stopped-task proof. Never use the fixture-only
+`recover-fixture` helper as a cloud proof. The toolkit offers no automatic owner
+release or restart. Resume must keep the same image, contract, topics and epoch PVC;
+if topic IDs/offset retention differ, stop and plan explicit Bronze replay.
+Worker replacement may allow Spark to retry tasks, but canonical commit reconciliation
+and absence of duplicate effects still require deployment evidence.
+
+For ordinary stateful pod replacement retain PVCs and Secret/config identities;
+do not reformat Kafka, replace the PostgreSQL catalog or clear checkpoints. The
+Kafka startup checks its existing cluster ID and refuses a nonempty unformatted
+data directory. For infrastructure loss, freeze all writers and restore PostgreSQL
+control+catalog, object data, epoch files and serving state from a **coordinated
+quiescent snapshot set**; independent volume snapshots are not a consistent backup.
+Single-broker retained transport can instead be reconstructed from frozen Bronze
+only through a reviewed new binding/replay. Proposed first-deployment recovery
+objective is lossless restore to the last validated quiescent snapshot; RTO and
+ongoing RPO are unmeasured and require actual restore qualification.
+
+No shutdown/delete/reset command is provided. Owner shutdown stops the driver and
+waits for task termination first, records the final states, then stops compute
+and stateful pods while retaining their PVCs/Secrets and backups. Never scale up
+a second canonical driver to work around failure.
+
+## Mandatory real-environment qualification gates
+
+| Gate | Procedure and required evidence |
+|---|---|
+| Placement/runtime | `probe --execute`; require two observed worker hostnames mapped to two distinct Kubernetes nodes, exact runtime/JAR/source fingerprints; not replicas alone |
+| Auth/transport | Real producer acknowledgement, metadata topic-ID and offset probes and Spark read over mTLS; wrong CA, untrusted certificate and unauthorized principal must fail; plaintext is blocked |
+| Spark/private routing | Driver/executor RPC both ways, AES/auth enabled, no public database listeners; verify NetworkPolicy enforcement and required DNS |
+| Initialization | Fresh disposable namespace succeeds; READY rerun only reads; foreign state and partial marker fail closed; observe roles/ACLs and admin separation |
+| Persistence | Stop all writers, capture canonical facts/control/catalog and hashes, ordinarily replace each relevant pod, verify same state/IDs/checkpoint lock behavior before resume |
+| Frozen recovery | Controlled driver failure retains owner/plans/evidence; no auto-replacement; explicit stopped-task proof, compatible resume and independent result comparison |
+| Publication | Actual M06 accepted Gold → M07 verified export → persisted authorization → activation → m08_reader generation/results; interrupted export preserves old complete release |
+| Grafana | Exact plugin loads, datasource query succeeds, dashboard panels reflect the same active publication/clock, not merely `/api/health` |
+| Backup | Quiesce, export coordinated state and restore into another fresh namespace; verify source/checkpoint/head/serving identities and compare logical results |
+
+These gates require target infrastructure and approval. They have **not** run in
+this task. Passing them would qualify a bounded first cloud deployment, not
+Phase 6, multi-node failure resilience or unattended continuous operation.
+
+## Upstream implementation references
+
+- [Spark 4.1.3 security](https://spark.apache.org/docs/4.1.3/security.html): authenticated encrypted RPC.
+- [Kafka 3.9 TLS](https://kafka.apache.org/39/security/encryption-and-authentication-using-ssl/): PEM/mTLS configuration.
+- [Kubernetes Job lifecycle](https://kubernetes.io/docs/concepts/workloads/controllers/job/): replacement/failure behavior and duplicate-execution caveats.
+- [ClickHouse pinned entrypoint](https://github.com/ClickHouse/ClickHouse/blob/v25.8.4.13-lts/docker/server/entrypoint.sh): password-file setup; no inline init scripts/native plaintext port needed here.
+- [Grafana ClickHouse datasource](https://grafana.com/docs/plugins/grafana-clickhouse-datasource/latest/configure/): HTTPS/CA settings. Native validation remains mandatory.
+
+## Owner-run local A4 transport qualification
+
+After the owner confirmed the existing local A1 and Kafka identities, a local
+registry is **not** required for this isolated test. BuildKit did not resolve the
+unpublished RepoDigest as a local `FROM`: the local recipe instead uses the existing
+dated tag as a locator, checks its exact qualified image ID before/after building,
+and verifies that the child retains every parent filesystem layer in order. The
+recorded immutable parent identity remains authoritative; the tag alone is not a pin. Keep A1 unchanged. The optional
+kit builds only a new Stage A source-overlay image using the already cached pinned
+parent. It never pushes images or invokes the A1 dependency/base-image recipe.
+
+```bash
+# Preparation only: no Docker, broker or Spark execution.
+.venv/bin/python -m deployment.qualify_kafka prepare \
+  --output .local-data/deployment/stage-a-native-UNIQUE
+# Owner reviews and executes the generated script, after permission/resource checks.
+bash .local-data/deployment/stage-a-native-UNIQUE/run-native.sh
+```
+
+The script requires **3 GiB host MemAvailable** on Linux for the full or native
+phase; `--build-only` requires 2 GiB for the single local build probe. These are
+conservative local-test prerequisites, not measured production sizing or a
+performance guarantee. `--native-only` reuses a successfully built overlay without
+rebuilding it; always use a fresh kit after a failed native run to retain evidence. It stops before Docker if memory is insufficient. The
+source overlay's local build probe runs first; then one disposable Kafka broker
+(1 GiB cap, 512 MiB JVM heap) and one application container (2 GiB cap, 768 MiB
+Spark driver) run on a new internal network, with no host ports or existing data.
+Names are unique; existing names are rejected. Its exit cleanup removes only its
+own client/broker/network, retaining the new image, test configuration, keys and
+logs. Test CA private keys remain outside container bind mounts; generated leaf
+keys are test-only and expire after three days. Regenerate a fresh kit after expiry
+or source changes. Never reuse these certificates for deployment.
+
+The kit reuses the actual renderer's `kafka_files` and initializer's `kafka_acls`,
+the real row parser/envelope/publisher, M06 native metadata/offset preflight and
+Spark Kafka source/checkpoint wrapper. It checks acknowledged byte preservation,
+actual topic IDs, checkpoint reprocessing without duplicate records, wrong CA,
+untrusted client, unauthorized principal and producer read denial. It ends with
+a positive preflight to distinguish a dead broker from successful rejection.
+This is **transport/security qualification only**: local Spark threads, no canonical
+Silver/Gold/SQL/S3 writes, no serving or distributed/cloud claim.
+
+Inspect `results/result.json` for PASS and each expected check, along with
+`input-images.txt`, `application-image-id.txt`, `build.log`, `broker.log`,
+`client.log` and `transport-contract.json`. A nonzero exit, missing result or
+`failure.json` is not a pass. The short failure record contains only error type;
+retain reviewed logs to establish root cause before changing behavior or retrying.
+The build uses verified local RepoDigest references; these are not evidence that
+images have been published to a registry usable by Kubernetes.
+
+The successful native reference is the v7 run recorded in the [foundation evidence](../verification/stage_a_foundation.md).
+Do not rerun its fixed output directory and overwrite evidence. Its result qualifies
+only the recorded local Kafka/reader boundary. Later cloud provisioning, SQL/S3/TLS
+bootstrap, Spark RPC on two nodes, persistence and recovery still require their own
+qualification. ACL initialization now waits for broker-visible bindings before READY;
+asynchronous admin helpers retain their client until request futures complete.
