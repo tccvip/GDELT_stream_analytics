@@ -257,6 +257,8 @@ completion gates; cloud evidence must be newly generated.
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json probe --execute
 # Wait for probe completion; preserve /work/worker-probe.json and actual pod/node mapping.
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json driver --execute
+# B3: independent reference rebuild, only after gdelt-driver SUCCEEDED (retire the driver Job first):
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json reference --execute
 # Only after M06 Job completion and independent completion/Gold inspection:
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json serving --execute -- publish
 ```
@@ -322,6 +324,38 @@ late availability or missing sources must not be hidden by a drained Kafka sourc
 The M06 30-minute claim remains unchanged: first use a bounded fixture and measure
 claim duration. An expired claim or incomplete plan is a failed/blocked execution,
 not permission to renew, steal ownership or mark the epoch complete.
+
+### B3 reference Job
+
+`reference` runs the canonical `processing.batch.reference.run` on the staged epoch.
+It re-ingests the frozen Bronze batch into isolated `p3_ref_<epoch>` (Silver) and
+`p3_refgold_<epoch>` (Gold) namespaces with the **same** Silver/Gold implementation,
+recomputes Gold for the M06-recorded scope endpoints, and compares exact canonical
+multisets and Gold within the approved tolerances. It is an independent *execution
+path* over the same frozen inputs, **not** an independently implemented analytics
+engine. Retain separate hand checks for that.
+
+Ordering and prerequisites:
+- `job()` creates it only if `gdelt-driver` has `completionTime`, a succeeded pod and
+  no failure, and no other epoch-volume Job (driver, ingestion, prepare, serving,
+  probe, reference, stage-contract) is unresolved. The RWO epoch PVC is therefore
+  used by one Job at a time; completed Jobs are retired manually after their logs
+  are preserved.
+- In the pod, `completed_execution()` requires the staged contract to be the exact
+  bytes of a COMPLETE B1 epoch, and the latest M06 run record for that epoch to show
+  exit 0 with Spark stopped. The canonical owner must not be RUNNING.
+  `reference.run` itself requires every batch version complete and repairs COMPLETE.
+- Existing `/work/reference/reference-result.json` is never overwritten.
+
+Access: component `gdelt-reference` reaches only PostgreSQL, SeaweedFS (HTTPS 8334)
+and the Spark-private ports. It mounts Spark, SQL canonical and catalog, and object
+OWNER credentials: no Kafka, ClickHouse or Grafana credentials. Executors reach it
+through the `spark-driver` Service, which now selects the dedicated
+`gdelt.io/spark-driver=true` label carried by every Spark-driving Job (driver,
+serving, probe, reference) instead of `component=driver`. Each Job therefore keeps
+its own NetworkPolicy scope. The Job prints one JSON line with the result, epoch and
+evidence path. Tests: `tests/test_deployment_reference.py`. Live execution is
+**PENDING STAGE A/B**.
 
 The serving Job pins the contract's Gold namespace and calls the existing M07
 publish/resume/refresh interface. M07 retains export verification, SQL authorization,

@@ -6,6 +6,9 @@ from pathlib import Path
 from .settings import ROOT, fingerprint, validate
 
 
+SPARK_DRIVER='gdelt.io/spark-driver'
+
+
 def kafka_files(c):
     """The same pinned broker settings for Kubernetes and isolated qualification."""
     domain=f'{c["namespace"]}.svc.{c["cluster_dns"]}'
@@ -208,7 +211,10 @@ def render(c):
     objects.append(resource('StatefulSet','spark-workers',{'serviceName':'spark-workers-headless','replicas':2,
         'selector':{'matchLabels':workers['metadata']['labels']},'updateStrategy':{'type':'OnDelete'},'template':workers}))
     svc('spark-workers-headless','spark-worker',[('worker',7078)],True)
-    svc('spark-driver','driver',[('rpc',7090),('blocks',7091)])
+    # Executors call back to whichever single Spark-driving Job runs (Jobs are serialized);
+    # a dedicated label keeps that reachability separate from each Job's own access policy.
+    objects.append(resource('Service','spark-driver',{'type':'ClusterIP','selector':{**labels,SPARK_DRIVER:'true'},
+        'ports':[{'name':n,'port':port,'targetPort':port} for n,port in (('rpc',7090),('blocks',7091))]}))
     driver,cont=application('driver','driver','canonical')
     # Replace disposable /work with authoritative RWO epoch state, never hostPath.
     driver['spec']['volumes']=[v for v in driver['spec']['volumes'] if v['name']!='scratch']
@@ -217,16 +223,18 @@ def render(c):
     driver_job=job('gdelt-driver',driver)
     # Service selector must match the actual Job pod component.
     driver_job['spec']['template']['metadata']['labels']['app.kubernetes.io/component']='driver'
+    driver_job['spec']['template']['metadata']['labels'][SPARK_DRIVER]='true'
     jobs={'driver':driver_job}
-    for mode,role in [('initialize','initializer'),('health','health'),('ingestion','ingestion'),('prepare','ingestion'),('serving','canonical'),('probe','canonical')]:
+    for mode,role in [('initialize','initializer'),('health','health'),('ingestion','ingestion'),('prepare','ingestion'),('serving','canonical'),('probe','canonical'),('reference','reference')]:
         template,cont=application('driver',mode,role)
-        if mode in ('ingestion','prepare','serving','probe'):
+        if mode in ('ingestion','prepare','serving','probe','reference'):
             template['spec']['volumes']=[v for v in template['spec']['volumes'] if v['name']!='scratch']
             cont['volumeMounts']=[v for v in cont['volumeMounts'] if v['name']!='scratch']
             persistent(template,cont,'epoch','/work')
         jobs[mode]=job('gdelt-'+mode,template)
         template['spec']['serviceAccountName']='gdelt-'+(mode if mode in ('initialize','health','ingestion') else 'driver')
         if mode in ('serving','probe'):template['metadata']['labels']['app.kubernetes.io/component']='driver'
+        if mode in ('serving','probe','reference'):template['metadata']['labels'][SPARK_DRIVER]='true'
     objects.extend(network_policies(resource,labels))
     return {'foundation':{'apiVersion':'v1','kind':'List','items':objects},'jobs':jobs,
             'config_sha256':fingerprint(c)}
@@ -234,6 +242,11 @@ def render(c):
 
 def role_secrets(role):
     base={}
+    if role=='reference':
+        # Independent reference rebuild: SQL/catalog/object OWNER and Spark only;
+        # no Kafka, ClickHouse or Grafana credentials.
+        return {'gdelt-spark':'/run/credentials/spark','gdelt-object-owner':'/run/credentials/object-owner',
+                'gdelt-canonical':'/run/credentials/canonical','gdelt-catalog':'/run/credentials/catalog'}
     if role in ('spark','worker','canonical'):base['gdelt-spark']='/run/credentials/spark'
     if role in ('worker','canonical','health'):
         base['gdelt-object-owner']='/run/credentials/object-owner'
@@ -260,14 +273,15 @@ def network_policies(resource,labels):
     clients=['driver','spark-worker','gdelt-initialize','gdelt-health','gdelt-ingestion','gdelt-prepare']
     def select(names):return {'podSelector':{'matchLabels':labels,'matchExpressions':[
         {'key':'app.kubernetes.io/component','operator':'In','values':names}]}}
-    for name,port,allowed in [('postgres',5432,[n for n in clients if n!='spark-worker']),('seaweedfs',8334,clients),
+    for name,port,allowed in [('postgres',5432,[n for n in clients if n!='spark-worker']+['gdelt-reference']),
+        ('seaweedfs',8334,clients+['gdelt-reference']),
         ('kafka',9093,[*clients,'kafka']),('clickhouse',8443,['driver','gdelt-initialize','gdelt-health','grafana']),
         ('grafana',3000,['gdelt-health'])]:
         policies.append(resource('NetworkPolicy','gdelt-'+name,{'podSelector':select([name])['podSelector'],'policyTypes':['Ingress'],
             'ingress':[{'from':[select(allowed)],'ports':[{'port':port,'protocol':'TCP'}]}]}))
         policies.append(resource('NetworkPolicy','gdelt-to-'+name,{'podSelector':select(allowed)['podSelector'],'policyTypes':['Egress'],
             'egress':[{'to':[select([name])],'ports':[{'port':port,'protocol':'TCP'}]}]}))
-    spark=['spark-master','spark-worker','driver']
+    spark=['spark-master','spark-worker','driver','gdelt-reference']
     ports=[{'port':p,'protocol':'TCP'} for p in (7077,7078,7090,7091,7092,8080,8081)]
     policies.append(resource('NetworkPolicy','gdelt-spark-private',{'podSelector':select(spark)['podSelector'],
         'policyTypes':['Ingress','Egress'],'ingress':[{'from':[select(spark)],'ports':ports}],

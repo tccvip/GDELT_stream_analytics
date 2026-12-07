@@ -434,3 +434,13 @@ required before any cluster use.
 
 Logs: `.local-data/deployment/b1-native-20261207/`. In-cluster mTLS execution of the
 prepare Job is **PENDING STAGE A/B**.
+
+### B3 — reference Job
+
+| Check | Command | Result |
+|---|---|---|
+| Rendering, least credentials, `spark-driver` label selection, NetworkPolicy reach, ordering after a successful driver, epoch-volume serialization, in-pod preflight, no evidence overwrite, canonical namespace isolation | `.venv/bin/python -B -m unittest discover -s tests -p test_deployment_reference.py -v` | PASS (9) |
+
+The canonical reference implementation has earlier native evidence (local E2E and
+real-sample tests). Its execution as a Kubernetes Job is **PENDING STAGE A/B**. No
+reference processing was executed on real-ingestion data in this work.

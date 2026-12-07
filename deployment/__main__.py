@@ -50,7 +50,7 @@ def preflight(c,cluster=False):
     for p in pods:
         if p.get('metadata',{}).get('namespace')!=c['namespace'] or p.get('metadata',{}).get('labels',{}).get('gdelt.io/deployment')!=c['deployment_id'] or p['status'].get('phase') in ('Succeeded','Failed'):continue
         role=p['metadata'].get('labels',{}).get('app.kubernetes.io/component')
-        if role in ('gdelt-initialize','gdelt-health','gdelt-ingestion','gdelt-prepare','gdelt-stage-contract'):role='driver'
+        if role in EPOCH_COMPONENTS:role='driver'
         if role in desired:
             existing[role]=existing.get(role,0)+1
             if existing[role]>desired[role]:raise ValueError('Unexpected overlapping owned pods: '+role)
@@ -76,7 +76,7 @@ def preflight(c,cluster=False):
             if p['spec'].get('nodeName')!=name or p['status'].get('phase') in ('Succeeded','Failed'):continue
             if p.get('metadata',{}).get('namespace')==c['namespace'] and p.get('metadata',{}).get('labels',{}).get('gdelt.io/deployment')==c['deployment_id']:
                 role=p['metadata']['labels'].get('app.kubernetes.io/component')
-                if role in desired or role in ('gdelt-initialize','gdelt-health','gdelt-ingestion','gdelt-prepare','gdelt-stage-contract'):continue
+                if role in desired or role in EPOCH_COMPONENTS:continue
             regular=[x.get('resources',{}).get('requests',{}) for x in p['spec'].get('containers',[])]
             init=[x.get('resources',{}).get('requests',{}) for x in p['spec'].get('initContainers',[])]
             # Conservative reserve: sum init and regular requests, including sidecars.
@@ -138,6 +138,18 @@ def secrets(c,directory,execute):
     return {'action':'CREATED_OR_MATCHED' if execute else 'VALIDATED_ONLY','secrets':{k:list(v) for k,v in values.items()}}
 
 
+EPOCH_JOBS=('driver','ingestion','prepare','serving','probe','reference')
+PREREQUISITES={'serving':('gdelt-driver',),'reference':('gdelt-driver',)}
+EPOCH_COMPONENTS=('gdelt-initialize','gdelt-health','gdelt-ingestion','gdelt-prepare','gdelt-stage-contract','gdelt-reference')
+
+
+def succeeded(c,name):
+    """A Job finished successfully: completionTime set (success only) and a succeeded pod."""
+    value=kube(c,['get','job',name,'--ignore-not-found','-o','json'])
+    status=(value or {}).get('status',{})
+    return bool(status.get('completionTime')) and status.get('succeeded',0)>=1 and not status.get('failed')
+
+
 def job(c,mode,args):
     spec=render(c)['jobs'][mode]
     if mode in ('ingestion','prepare','serving'):
@@ -154,14 +166,15 @@ def job(c,mode,args):
     if not args.execute:return {'action':'PLAN_ONLY','job':spec}
     owned(c)
     # CREATE, never apply/delete/retry: a retained old Job blocks a second launch.
-    if mode in ('driver','ingestion','prepare','serving','probe'):
-        for other in ('gdelt-driver','gdelt-ingestion','gdelt-prepare','gdelt-serving','gdelt-probe','gdelt-stage-contract'):
+    if mode in EPOCH_JOBS:
+        # One RWO epoch-volume operation at a time: no other epoch Job may be unresolved.
+        for other in [*('gdelt-'+m for m in EPOCH_JOBS),'gdelt-stage-contract']:
             if other=='gdelt-'+mode:continue
             old=kube(c,['get','job',other,'--ignore-not-found','-o','json'])
             if old and not old.get('status',{}).get('completionTime'):raise ValueError('Another epoch-volume operation is unresolved')
-        if mode=='serving':
-            prior=kube(c,['get','job','gdelt-driver','--ignore-not-found','-o','json'])
-            if not prior or not prior.get('status',{}).get('completionTime'):raise ValueError('M06 must complete before the serving Job')
+        for prerequisite in PREREQUISITES.get(mode,()):
+            if not succeeded(c,prerequisite):
+                raise ValueError(f'M06 must complete successfully ({prerequisite}) before the {mode} Job')
     return kube(c,['create','-f','-','-o','json'],body=spec)
 
 
@@ -193,7 +206,7 @@ def main(argv=None):
     r=sub.add_parser('render');r.add_argument('--output',type=Path,required=True)
     sub.add_parser('apply').add_argument('--execute',action='store_true')
     s=sub.add_parser('install-secrets');s.add_argument('--directory',required=True);s.add_argument('--execute',action='store_true')
-    for mode in ('initialize','health','driver','ingestion','prepare','serving','probe'):
+    for mode in ('initialize','health','driver','ingestion','prepare','serving','probe','reference'):
         j=sub.add_parser(mode);j.add_argument('--execute',action='store_true')
         if mode in ('ingestion','prepare','serving'):j.add_argument('arguments',nargs=argparse.REMAINDER)
     st=sub.add_parser('stage-contract');st.add_argument('--contract',type=Path,required=True);st.add_argument('--execute',action='store_true')
@@ -229,7 +242,7 @@ def main(argv=None):
                         if old and old['metadata'].get('labels',{}).get('gdelt.io/deployment')!=c['deployment_id']:
                             raise ValueError('Existing foreign resource: '+item['metadata']['name'])
                     result=kube(c,['apply','-f','-','-o','json'],body={'apiVersion':'v1','kind':'List','items':resources})
-            elif args.command in ('initialize','health','driver','ingestion','prepare','serving','probe'):result=job(c,args.command,args)
+            elif args.command in ('initialize','health','driver','ingestion','prepare','serving','probe','reference'):result=job(c,args.command,args)
             elif args.command=='stage-contract':
                 raw=args.contract.read_text();value=json.loads(raw)
                 from .contract import validate as validate_contract
@@ -243,7 +256,7 @@ def main(argv=None):
                 template['spec']['containers'][0]['volumeMounts'].append({'name':'contract','mountPath':'/run/contract','readOnly':True})
                 if args.execute:
                     owned(c)
-                    for name in ('gdelt-driver','gdelt-ingestion','gdelt-prepare','gdelt-serving','gdelt-probe'):
+                    for name in ('gdelt-'+m for m in EPOCH_JOBS):
                         existing=kube(c,['get','job',name,'--ignore-not-found','-o','json'])
                         if existing and (name=='gdelt-driver' or not existing.get('status',{}).get('completionTime')):raise ValueError('Driver or unresolved epoch-volume operation prevents staging')
                     existing=kube(c,['get','configmap','gdelt-epoch-contract','--ignore-not-found','-o','json'])

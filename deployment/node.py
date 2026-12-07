@@ -81,6 +81,48 @@ def prepared_contract(raw,value,root=None):
     return directory
 
 
+def completed_execution(work=Path('/work')):
+    """The staged epoch's M06 driver finished: exit 0, Spark stopped, contract bound to a COMPLETE epoch."""
+    contract=work/'contract.json'
+    if not contract.is_file():raise ValueError('No staged epoch contract')
+    raw=contract.read_bytes();value=json.loads(raw)
+    prepared_contract(raw,value,work/'prepared')
+    runs=[r for r in (work/'execution'/'runs').glob('*.json') if not r.name.endswith(('.stopped-proof.json','.recovered.json'))]
+    if not runs:raise ValueError('No M06 driver execution record on this volume')
+    last=max((json.loads(r.read_text()) for r in runs),key=lambda r:r['started_at'])
+    if last.get('exit_status')!=0 or not last.get('spark_stopped') or last.get('query_epoch')!=value['query_epoch']:
+        raise ValueError('The latest M06 execution for this epoch did not complete successfully')
+    return value,last
+
+
+def reference(c,work=Path('/work')):
+    """B3: the canonical independent reference rebuild for the staged epoch.
+
+    Re-ingests the epoch's frozen Bronze batch into isolated p3_ref_/p3_refgold_
+    namespaces with the SAME Silver/Gold implementation and compares against M06
+    output: an independent execution path, not an independent analytics engine.
+    processing.batch.reference.run itself requires every batch version complete,
+    repairs COMPLETE, and uses the M06-recorded scope endpoints.
+    """
+    from storage.control import Control
+    from storage.manifests import artifact
+    from processing.batch.reference import run
+    value,last=completed_execution(work)
+    if value['artifact']!=c['application_artifact'] or artifact()[1]!=c['application_artifact']:
+        raise ValueError('Execution/image artifact differs')
+    control=Control(os.environ['M04_CANONICAL_DSN'])
+    try:
+        owner=control.get('owners','canonical')
+        if owner and owner['state']=='RUNNING':raise ValueError('Canonical owner unresolved; reference must not compete with M06')
+    finally:control.close()
+    output=work/'reference'
+    if (output/'reference-result.json').exists():raise ValueError('Reference evidence exists; preserve it and use a new epoch volume')
+    run(work/'contract.json',output,'/opt/ivy')
+    result=json.loads((output/'reference-result.json').read_text())
+    print(json.dumps({'reference':result['result'],'query_epoch':value['query_epoch'],
+                      'evidence':str(output/'reference-result.json'),'m06_run':last['run_id']},sort_keys=True),flush=True)
+
+
 def driver(c):
     from storage.manifests import artifact
     from storage.local import atomic_json
@@ -110,7 +152,7 @@ def driver(c):
 
 
 def main(argv=None):
-    p=argparse.ArgumentParser();p.add_argument('mode',choices=['spark-master','spark-worker','initialize','health','driver','ingestion','stage-contract','probe','prepare','serving'])
+    p=argparse.ArgumentParser();p.add_argument('mode',choices=['spark-master','spark-worker','initialize','health','driver','ingestion','stage-contract','probe','prepare','serving','reference'])
     p.add_argument('arguments',nargs=argparse.REMAINDER);args=p.parse_args(argv)
     try:
         c=load(os.environ['GDELT_CONFIG'])
@@ -143,6 +185,7 @@ def main(argv=None):
             from deployment.runtime import probe
             probe(argparse.Namespace(master=os.environ['M04_SPARK_MASTER'],ivy=Path('/opt/ivy'),min_hosts=2,partitions=16,
                                      output=Path('/work/worker-probe.json')))
+        elif args.mode=='reference':reference(c)
         elif args.mode=='initialize':
             from .initialize import initialize
             initialize(c)
