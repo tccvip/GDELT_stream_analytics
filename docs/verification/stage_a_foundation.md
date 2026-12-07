@@ -418,14 +418,17 @@ not executed against a new PostgreSQL service here. No Silver/Gold/serving workf
 cloud deployment, full E2E or Phase 6 experiment ran in this continuation. Registry
 selection/publication remain deferred as instructed by the owner.
 
-## B1–B3 deployment integration — 2026-12-07
+## Roadmap B1, B3–B4 and A6 local implementation — 2026-12-07
 
-Implemented on top of the qualified C4/A1 baseline. The exported source was unchanged
+Implemented on top of the qualified A1 baseline. Label note: commits `26bcc90`, `0dc86dd`
+and `b07fee2` use earlier working labels; their "B2" (verify Job, Grafana isolation,
+`collect`) maps to roadmap **B3/B4** and **A6**, not roadmap B2 (pipeline execution).
+The earlier "C4 source integrity" work is part of roadmap **A1**, not roadmap C4. The exported source was unchanged
 between A1 run `f5d6df7` and `c9714d7` (documentation only), so A1 evidence applied at
 the start of this work. These changes alter exported source; a fresh overlay build is
 required before any cluster use.
 
-### B1 — deployment real-slot preparation
+### Roadmap B1 — real-slot preparation
 
 | Check | Command / evidence | Result |
 |---|---|---|
@@ -435,7 +438,7 @@ required before any cluster use.
 Logs: `.local-data/deployment/b1-native-20261207/`. In-cluster mTLS execution of the
 prepare Job is **PENDING STAGE A/B**.
 
-### B3 — reference Job
+### Roadmap B3 — reference Job
 
 | Check | Command | Result |
 |---|---|---|
@@ -445,7 +448,7 @@ The canonical reference implementation has earlier native evidence (local E2E an
 real-sample tests). Its execution as a Kubernetes Job is **PENDING STAGE A/B**. No
 reference processing was executed on real-ingestion data in this work.
 
-### B2 — verification, credential isolation and evidence
+### Roadmap B3/B4 verification Job and A6 evidence
 
 | Check | Command | Result |
 |---|---|---|
@@ -469,5 +472,5 @@ B1, B3 and B2 are implemented and locally tested. **Live Kubernetes execution of
 prepare, reference and verify Jobs, NetworkPolicy enforcement (including the 8333
 gate) and evidence persistence on a real CSI volume are PENDING STAGE A/B.** The
 application source changed after A1, so a fresh overlay must be built from the new
-committed revision (with the C4 checks) before any cluster use. Registry publication
+committed revision (with the A1 source-integrity checks) before any cluster use. Registry publication
 remains NOT DONE.

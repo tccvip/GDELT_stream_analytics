@@ -128,7 +128,7 @@ def reference(c,work=Path('/work')):
                       'evidence':str(output/'reference-result.json'),'m06_run':last['run_id']},sort_keys=True),flush=True)
 
 
-EVIDENCE=('prepared','evidence','execution','reference','serving','verification','worker-probe.json')
+EVIDENCE=('prepared','evidence','execution','reference','serving','verification','verification-retry','worker-probe.json')
 EXCLUDED=('acquisition','scratch','worker','spark','logs','run')
 
 
@@ -146,27 +146,46 @@ def evidence_manifest(work=Path('/work'),*,exclude=()):
     return files
 
 
-def verify(c,work=Path('/work')):
-    """B2: canonical real-slot verification after the driver, reference and serving Jobs."""
+def verify(c,work=Path('/work'),retry=False):
+    """Roadmap B3/B4 verification (fresh-process reader digests, Grafana panels) with A6 evidence.
+
+    Runs after the driver, reference and serving Jobs. `retry` verifies again after an
+    identical completed serving retry and requires unchanged logical facts and release.
+    """
     from storage.local import atomic_json
     from serving.real import run
     value,last=completed_execution(work)
+    placement=work/'evidence'/('executors-'+last['run_id']+'.json')
+    hosts=json.loads(placement.read_text()).get('distinct_hosts') or [] if placement.is_file() else []
+    if len(hosts)<2:raise ValueError('Roadmap B2 requires M06 executors observed on two distinct worker hosts')
     reference=work/'reference'/'reference-result.json'
     if not reference.is_file() or json.loads(reference.read_text()).get('result')!='PASS':
         raise ValueError('A PASSING reference result is required before verification')
     if not (work/'serving').is_dir() or not any((work/'serving').iterdir()):
         raise ValueError('No M07 serving evidence on this volume')
-    output=work/'verification'
+    output=work/('verification-retry' if retry else 'verification')
+    first=work/'verification'/'verification-result.json'
+    if retry and not first.is_file():raise ValueError('Retry verification needs the first verification result')
     if (output/'verification-result.json').exists():raise ValueError('Verification evidence exists; preserve it')
-    identities={'driver':[json.loads(p.read_text()) for p in sorted((work/'evidence').glob('*.json'))],
+    identities={'driver':[json.loads(p.read_text()) for p in sorted((work/'evidence').glob('*.json'))
+                          if not p.name.startswith('executors-')],
                 'm06_run':{k:last.get(k) for k in ('run_id','started_at','finished_at','duration_seconds','exit_status','pid')},
                 'reference':{k:json.loads(reference.read_text()).get(k) for k in ('result','reference_namespace','stream_generation','reference_generation','started_at','finished_at')},
                 'verification_pod':{k:os.environ.get(k) for k in ('POD_NAME','POD_UID','NODE_NAME')},
+                'executor_placement':json.loads(placement.read_text()),
                 'note':'Kubernetes Job/pod status, exit codes and timing are captured by deployment collect'}
     result=run(work,verify_only=True,identities=identities,paths={'contract':work/'contract.json',
         'input':work/'prepared'/value['query_epoch']/'input.json','runtime':work/'execution',
         'publication':work/'serving','output':output})
-    manifest=evidence_manifest(work,exclude=('verification/evidence-manifest.json',))
+    if retry:
+        original=json.loads(first.read_text())
+        keys=('publication_id','source_generation','counts','canonical_counts','scope')
+        changed=[k for k in keys if original.get(k)!=result.get(k)]
+        atomic_json(output/'retry-comparison.json',{'compared':list(keys),'changed':changed,
+                    'result':'UNCHANGED' if not changed else 'CHANGED'})
+        if changed:raise ValueError('Completed retry changed logical facts or the active release: '+','.join(changed))
+    own=str((output/'evidence-manifest.json').relative_to(work))
+    manifest=evidence_manifest(work,exclude=(own,))
     atomic_json(output/'evidence-manifest.json',{'files':manifest,'excluded':list(EXCLUDED)})
     digest=__import__('hashlib').sha256((output/'evidence-manifest.json').read_bytes()).hexdigest()
     print(json.dumps({'verification':result['result'],'query_epoch':value['query_epoch'],'publication_id':result['publication_id'],
@@ -199,6 +218,43 @@ def driver(c):
         'at':datetime.now(timezone.utc).isoformat(),'contract_sha256':__import__('hashlib').sha256(contract.read_bytes()).hexdigest()}
     atomic_json(Path('/work/evidence')/(uuid4().hex+'.json'),identity)
     run(contract,'/work/execution','/opt/ivy',available_now=True)
+    record_placement(c)
+
+
+def executor_placement(c,started,finished,fetch=None,application='gdelt-m04'):
+    """Roadmap B2 evidence: worker hosts that ran executors for the M06 application.
+
+    Reads the in-cluster Spark Standalone master and worker JSON status pages (no
+    credentials) and keeps executors of `gdelt-m04` applications that started within
+    the M06 run window. Executor allocation per worker host, not per-task placement.
+    """
+    from datetime import datetime
+    from urllib.request import urlopen
+    fetch=fetch or (lambda url:json.load(urlopen(url,timeout=10)))
+    master=fetch(f'http://spark-master.{c["namespace"]}.svc.{c["cluster_dns"]}:8080/json/')
+    low=datetime.fromisoformat(started).timestamp()*1000-60000;high=datetime.fromisoformat(finished).timestamp()*1000+60000
+    apps={a['id'] for a in master.get('completedapps',[])+master.get('activeapps',[])
+          if a.get('name')==application and low<=a.get('starttime',0)<=high}
+    executors=[]
+    for worker in master.get('workers',[]):
+        state=fetch(worker['webuiaddress'].rstrip('/')+'/json/')
+        for e in state.get('executors',[])+state.get('finishedexecutors',[]):
+            if e.get('appid') in apps:
+                executors.append({'worker_id':worker['id'],'host':worker['host'],'executor_id':e.get('id'),'appid':e['appid']})
+    return {'applications':sorted(apps),'executors':executors,'distinct_hosts':sorted({e['host'] for e in executors})}
+
+
+def record_placement(c,work=Path('/work')):
+    """Persist and print placement after a successful M06 run; never fail the run itself."""
+    from storage.local import atomic_json
+    value,last=completed_execution(work)
+    try:placement={'state':'RECORDED',**executor_placement(c,last['started_at'],last['finished_at'])}
+    except Exception as exc:placement={'state':'UNAVAILABLE','error_type':type(exc).__name__}
+    placement.update(run_id=last['run_id'],query_epoch=value['query_epoch'])
+    atomic_json(work/'evidence'/('executors-'+last['run_id']+'.json'),placement)
+    print(json.dumps({'executor_placement':placement['state'],'distinct_hosts':placement.get('distinct_hosts'),
+                      'run_id':last['run_id']},sort_keys=True),flush=True)
+    return placement
 
 
 def main(argv=None):
@@ -237,7 +293,9 @@ def main(argv=None):
             print(json.dumps(probe(argparse.Namespace(master=os.environ['M04_SPARK_MASTER'],ivy=Path('/opt/ivy'),min_hosts=2,
                 partitions=16,output=Path('/work/worker-probe.json'))),sort_keys=True),flush=True)
         elif args.mode=='reference':reference(c)
-        elif args.mode=='verify':verify(c)
+        elif args.mode=='verify':
+            if args.arguments not in ([],['retry']):raise ValueError('verify accepts only an optional retry argument')
+            verify(c,retry=args.arguments==['retry'])
         elif args.mode=='initialize':
             from .initialize import initialize
             initialize(c)

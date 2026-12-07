@@ -149,11 +149,12 @@ class EvidenceTests(unittest.TestCase):
         self.write('prepared/abcdef012345/contract.json').write_bytes(raw)
         self.write('prepared/abcdef012345/state.json', json.dumps({'state': 'COMPLETE'}))
         self.write('prepared/abcdef012345/input.json', '{}')
-        self.write('execution/runs/r.json', json.dumps({'run_id': 'r', 'started_at': 't', 'exit_status': 0,
+        self.write('execution/runs/r.json', json.dumps({'run_id': 'r', 'started_at': '2026-12-01T00:00:00+00:00', 'finished_at': '2026-12-01T00:05:00+00:00', 'exit_status': 0,
                                                        'spark_stopped': True, 'query_epoch': 'abcdef012345'}))
         self.write('reference/reference-result.json', json.dumps({'result': reference}))
         self.write('serving/receipt.json', '{}')
         self.write('evidence/driver.json', json.dumps({'pod': 'driver-pod', 'node': 'n1'}))
+        self.write('evidence/executors-r.json', json.dumps({'state': 'RECORDED', 'distinct_hosts': ['10.0.0.5', '10.0.0.6']}))
 
     def test_verify_uses_split_layout_actual_identities_and_writes_manifest(self):
         self.staged()
@@ -172,6 +173,7 @@ class EvidenceTests(unittest.TestCase):
                                  'output': self.work / 'verification'})
         self.assertEqual(identities['driver'], [{'pod': 'driver-pod', 'node': 'n1'}])
         self.assertEqual(identities['m06_run']['run_id'], 'r')
+        self.assertEqual(identities['executor_placement']['distinct_hosts'], ['10.0.0.5', '10.0.0.6'])
         self.assertEqual(identities['reference']['result'], 'PASS')
         manifest = json.loads((self.work / 'verification/evidence-manifest.json').read_text())
         self.assertIn('reference/reference-result.json', manifest['files'])
@@ -192,6 +194,77 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'No M07 serving evidence'):
                 node.verify(configuration(), self.work)
             run.assert_not_called()
+
+
+class PlacementAndRetryTests(EvidenceTests):
+    def test_verification_requires_m06_executors_on_two_hosts(self):
+        self.staged()
+        for placement in ({'state': 'UNAVAILABLE', 'error_type': 'URLError'}, {'state': 'RECORDED', 'distinct_hosts': ['10.0.0.5']}):
+            self.write('evidence/executors-r.json', json.dumps(placement))
+            with patch('serving.real.run') as run:
+                with self.assertRaisesRegex(ValueError, 'two distinct worker hosts'):
+                    node.verify(configuration(), self.work)
+                run.assert_not_called()
+
+    def test_placement_reads_master_and_workers_for_the_run_window_only(self):
+        c = configuration();master_url = f"http://spark-master.{c['namespace']}.svc.{c['cluster_dns']}:8080/json/"
+        start = 1796083200000  # 2026-12-01T00:00:00Z in ms
+        pages = {master_url: {'workers': [{'id': 'w0', 'host': '10.0.0.5', 'webuiaddress': 'http://10.0.0.5:8081'},
+                                          {'id': 'w1', 'host': '10.0.0.6', 'webuiaddress': 'http://10.0.0.6:8081/'}],
+                              'completedapps': [{'id': 'app-m06', 'name': 'gdelt-m04', 'starttime': start + 5000},
+                                                {'id': 'app-old', 'name': 'gdelt-m04', 'starttime': start - 3600000},
+                                                {'id': 'app-probe', 'name': 'gdelt-a1-runtime-probe', 'starttime': start + 6000}]},
+                 'http://10.0.0.5:8081/json/': {'finishedexecutors': [{'id': 0, 'appid': 'app-m06'}, {'id': 9, 'appid': 'app-old'}]},
+                 'http://10.0.0.6:8081/json/': {'executors': [], 'finishedexecutors': [{'id': 1, 'appid': 'app-m06'}, {'id': 2, 'appid': 'app-probe'}]}}
+        result = node.executor_placement(c, '2026-12-01T00:00:00+00:00', '2026-12-01T00:05:00+00:00', fetch=pages.__getitem__)
+        self.assertEqual(result['applications'], ['app-m06'])
+        self.assertEqual(result['distinct_hosts'], ['10.0.0.5', '10.0.0.6'])
+        self.assertEqual([e['executor_id'] for e in result['executors']], [0, 1])
+
+    def test_placement_failure_is_recorded_without_failing_the_completed_run(self):
+        self.staged()
+        with patch.object(node, 'executor_placement', side_effect=OSError('master unreachable')), \
+                patch('sys.stdout', new_callable=io.StringIO) as out:
+            placement = node.record_placement(configuration(), self.work)
+        self.assertEqual((placement['state'], placement['error_type'], placement['run_id']), ('UNAVAILABLE', 'OSError', 'r'))
+        self.assertEqual(json.loads((self.work / 'evidence/executors-r.json').read_text())['state'], 'UNAVAILABLE')
+        self.assertIn('"executor_placement": "UNAVAILABLE"', out.getvalue())
+
+    def first_verification(self, result):
+        def fake_run(root, *, verify_only, identities, paths):
+            Path(paths['output']).mkdir(parents=True, exist_ok=True)
+            (Path(paths['output']) / 'verification-result.json').write_text(json.dumps(result))
+            return result
+        return fake_run
+
+    def test_identical_completed_retry_must_leave_release_and_facts_unchanged(self):
+        self.staged()
+        original = {'result': 'PASS', 'publication_id': 'pub-1', 'source_generation': 'g', 'counts': {'windows': 3},
+                    'canonical_counts': {'events': 1}, 'scope': 's'}
+        with patch('sys.stdout', new_callable=io.StringIO):
+            with self.assertRaisesRegex(ValueError, 'needs the first verification'):
+                node.verify(configuration(), self.work, retry=True)
+            with patch('serving.real.run', side_effect=self.first_verification(original)):
+                node.verify(configuration(), self.work)
+            with patch('serving.real.run', side_effect=self.first_verification(original)) as run:
+                node.verify(configuration(), self.work, retry=True)
+                self.assertEqual(run.call_args.kwargs['paths']['output'], self.work / 'verification-retry')
+            comparison = json.loads((self.work / 'verification-retry/retry-comparison.json').read_text())
+            self.assertEqual(comparison['result'], 'UNCHANGED')
+            manifest = json.loads((self.work / 'verification-retry/evidence-manifest.json').read_text())['files']
+            self.assertIn('verification/verification-result.json', manifest)
+            self.assertNotIn('verification-retry/evidence-manifest.json', manifest)
+            (self.work / 'verification-retry/verification-result.json').unlink()
+            changed = dict(original, publication_id='pub-2')
+            with patch('serving.real.run', side_effect=self.first_verification(changed)):
+                with self.assertRaisesRegex(ValueError, 'changed logical facts or the active release: publication_id'):
+                    node.verify(configuration(), self.work, retry=True)
+
+    def test_verify_job_accepts_only_optional_retry(self):
+        spec = job(configuration(), 'verify', argparse.Namespace(execute=False, arguments=['--', 'retry']))['job']
+        self.assertEqual(spec['spec']['template']['spec']['containers'][0]['args'], ['retry'])
+        with self.assertRaisesRegex(ValueError, 'optional retry'):
+            job(configuration(), 'verify', argparse.Namespace(execute=False, arguments=['--', 'anything']))
 
 
 class RealVerificationLayoutTests(unittest.TestCase):
@@ -274,6 +347,8 @@ class CollectionTests(unittest.TestCase):
     def test_pod_and_job_records_include_exit_code_reason_and_timing(self):
         record = pod_record(self.POD)
         self.assertEqual((record['job'], record['node'], record['component']), ('gdelt-verify', 'node-a', 'gdelt-verify'))
+        self.assertIsNone(record['podIP'])
+        self.assertEqual(pod_record({**self.POD, 'status': {**self.POD['status'], 'podIP': '10.0.0.5'}})['podIP'], '10.0.0.5')
         self.assertEqual(record['images'][0], {'name': 'driver', 'image': 'img', 'imageID': 'sha', 'restartCount': 0,
                                                'state': 'terminated', 'startedAt': 's1', 'finishedAt': 'f1',
                                                'exitCode': 0, 'reason': 'Completed'})

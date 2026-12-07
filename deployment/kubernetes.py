@@ -243,7 +243,7 @@ def render(c):
 def role_secrets(role):
     base={}
     if role=='verifier':
-        # B2 verification: control-state reads, serving reader and the dedicated Grafana
+        # Roadmap B3/B4 verification: control-state reads, serving reader and the dedicated Grafana
         # verifier only; no admin, object, Kafka or Spark credentials.
         return {'gdelt-canonical':'/run/credentials/canonical','gdelt-clickhouse-reader':'/run/credentials/clickhouse-reader',
                 'gdelt-grafana-verifier':'/run/credentials/grafana-verifier'}

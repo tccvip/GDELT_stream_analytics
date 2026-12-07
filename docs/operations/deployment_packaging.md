@@ -9,13 +9,13 @@ See the [roadmap](../planning/minimum_cloud_implementation.md) for scope and
 [D01](../architecture/deployment_design.md) for design proposals. A2–A6 were subsequently approved; see the [foundation guide](deployment_foundation.md).
 Cloud execution and Stages B–E remain separate approval gates. The image is built and qualified locally; it is not deployed.
 
-**2026-12-07 (C4/A1 continuation):** source-integrity export, digest-pinned overlay
+**2026-12-07 (A1 continuation):** source-integrity export, digest-pinned overlay
 frontend, shared storage bootstrap helpers and the native storage qualification kit
 are implemented and offline-tested. The clean committed overlay build and the native
 Silver/Gold storage gate **PASSED** locally at `f5d6df7` (run `gdelt-a1s-df5436c550ef`,
-after one recorded kit defect was fixed); registry publication is **NOT DONE**. See [§ Source integrity](#source-integrity-exported-bytes-must-be-exactly-head-c4-2026-12-07),
+after one recorded kit defect was fixed); registry publication is **NOT DONE**. See [§ Source integrity](#source-integrity-exported-bytes-must-be-exactly-head-a1-2026-12-07),
 [§5](#5-native-canonical-storage-qualification-owner-executed) and the
-[qualification record](../verification/a1_image_qualification.md#c4-source-integrity-and-native-storage-qualification--2026-12-07).
+[qualification record](../verification/a1_image_qualification.md#a1-source-integrity-and-native-storage-qualification--2026-12-07).
 
 Qualified aliases `gdelt-driver:a1-qualification-20261204` and
 `gdelt-worker:a1-qualification-20261204` share immutable image/index ID
@@ -59,7 +59,7 @@ files, host Git configuration, hooks, remotes and history. It retains only the
 HEAD commit object. The minimal `.git` is for provenance checks, not a development
 checkout with complete history.
 
-### Source integrity: exported bytes must be exactly HEAD (C4, 2026-12-07)
+### Source integrity: exported bytes must be exactly HEAD (A1, 2026-12-07)
 
 The recorded revision is bound into Bronze `freeze` and serving identities, so it
 must identify the code that is actually packaged. `deployment.package.export_source()`
@@ -378,6 +378,32 @@ volumes (`$run-postgres-data`, `$run-seaweedfs-data`, three secret volumes and
 `$run-work`) and evidence are **retained**; the exact `docker volume rm …` command is
 printed for the owner to run after review. No prune or broad cleanup is ever run.
 
+## 6. Local Spark Standalone qualification (same image)
+
+`deployment.qualify_spark` checks, on one host, the Standalone mechanics the cluster
+relies on, using the **same image** already built by §5. It does not rebuild.
+
+- It runs `deployment.node spark-master` and two `spark-worker` containers with the
+  rendered `spark.json`: authenticated RPC with AES-GCM encryption and no SASL
+  fallback, the deployment ports, and the `spark-master` / `spark-driver`
+  service-name aliases. The only deviations are 1g driver and executor memory.
+- It runs the existing probe Job entry point (`deployment.node probe`,
+  `min_hosts=2`).
+- It reads executor placement from the real master and worker JSON pages using the
+  same `executor_placement` code as the driver Job.
+- It requires a driver holding a **wrong** Spark secret to be refused.
+
+```bash
+.venv/bin/python -B -m deployment.qualify_spark prepare --output .local-data/deployment/stage-a-spark-<id> \
+  --expected-revision <committed HEAD> --artifact <processing artifact>
+bash .local-data/deployment/stage-a-spark-<id>/run-native.sh <application image ID>
+```
+
+Before starting containers it checks the image's recorded revision and artifact
+against the committed HEAD. It uses the same 3.5 GiB memory guard and an internal
+network, publishes no ports and never pulls. Containers are separate hostnames on one
+host, **not** separate nodes: two-node placement remains a cluster gate.
+
 ## Verification record and remaining gates
 
 Repository checks executed during A1 preparation:
@@ -409,9 +435,9 @@ Qualification continuation: **13 packaging tests passed; 7 runtime tests passed,
 Fresh fingerprint and host isolation checks passed without host mounts or service
 credentials. The bridge and all 302 fingerprinted JARs have retained hashes.
 
-C4/A1 continuation (2026-12-07): **71 deployment tests passed, 1 opt-in skipped**;
+A1 continuation (2026-12-07): **71 deployment tests passed, 1 opt-in skipped**;
 the opt-in M05 fixture check (`RUN_M05_SPARK=1`) passed. Exact commands and logs are
-in the [qualification record](../verification/a1_image_qualification.md#c4-source-integrity-and-native-storage-qualification--2026-12-07).
+in the [qualification record](../verification/a1_image_qualification.md#a1-source-integrity-and-native-storage-qualification--2026-12-07).
 
 **A1 is QUALIFIED WITH LIMITATIONS** for this local image/runtime scope. No owner
 action remains for that gate. Registry publication, actual remote worker placement,

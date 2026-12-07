@@ -78,7 +78,7 @@ This writes a source inventory and the existing qualified local parent identitie
 It does not invoke Docker, create an image or produce a buildable Dockerfile.
 It explicitly reports `SOURCE_FROZEN_IMAGE_BUILD_PENDING`. Like every export, it
 refuses a dirty, untracked or ignored allowlisted source tree: commit first
-([source integrity](deployment_packaging.md#source-integrity-exported-bytes-must-be-exactly-head-c4-2026-12-07)).
+([source integrity](deployment_packaging.md#source-integrity-exported-bytes-must-be-exactly-head-a1-2026-12-07)).
 
 **Later, after registry selection/authorization:** publish the existing A1 image,
 resolve its registry digest, and prepare one source-only derivative with the
@@ -325,6 +325,20 @@ The M06 30-minute claim remains unchanged: first use a bounded fixture and measu
 claim duration. An expired claim or incomplete plan is a failed/blocked execution,
 not permission to renew, steal ownership or mark the epoch complete.
 
+### B2 executor placement evidence
+
+After a successful M06 run the driver Job records which worker hosts ran executors
+for that run's Spark application. It reads the in-cluster Spark Standalone master
+(`spark-master:8080/json/`) and each worker's status page (8081; Spark-private ports
+already allowed between Spark components), keeping executors of `gdelt-m04`
+applications that started within the run window. The result is written to
+`/work/evidence/executors-<run_id>.json` and printed. A read failure is recorded as
+`UNAVAILABLE` without failing the completed run, but the verify Job then refuses: the
+roadmap B2 acceptance needs executors observed on **two distinct worker hosts**.
+`collect` now records each pod's IP, so worker hosts map to pods and nodes. This
+proves executor allocation per worker host, not per-task placement; the probe Job
+separately proves Python tasks ran on both workers.
+
 ### B3 reference Job
 
 `reference` runs the canonical `processing.batch.reference.run` on the staged epoch.
@@ -366,7 +380,7 @@ and provisioned datasource UID `gdelt-clickhouse`. The exact 4.10.0 ClickHouse
 plugin is downloaded on Grafana start; public HTTPS access and its availability
 must be qualified. Offline plugin baking is deferred until required.
 
-### B2 verification Job, credential isolation and evidence
+### B3/B4 verification Job, credential isolation and A6 evidence
 
 ```bash
 # After gdelt-driver, gdelt-reference and gdelt-serving all SUCCEEDED (and are retired):
@@ -399,6 +413,16 @@ with the Viewer role and these credentials after Grafana starts. No other Job mo
 Grafana credentials. NetworkPolicy lets `gdelt-verify` reach PostgreSQL, ClickHouse
 and Grafana, but not Kafka or SeaweedFS. Grafana accepts only `gdelt-health` and
 `gdelt-verify` on port 3000.
+
+B4 completed-retry check: after the first verification, `collect`, then retire
+`gdelt-serving` and `gdelt-verify`. Repeat the identical serving step (`serving --execute
+-- publish`, or `resume`), then run `verify --execute -- retry`. The retry verification
+writes `/work/verification-retry/`, compares `publication_id`, `source_generation`,
+serving counts, canonical counts and scope with the first result
+(`retry-comparison.json`), and fails if anything changed. The partial-staging and
+lost-activation boundaries remain covered by the isolated M07 fixtures
+(`serving/tests/test_publication.py` and the M06/M07 local requalification), as the
+roadmap's Stage B exit specifies.
 
 Evidence durability: Job pods and logs disappear when a Job is retired. The epoch PVC
 is a separate resource with a **Retain** StorageClass, so `/work` evidence survives Job
@@ -487,7 +511,7 @@ a second canonical driver to work around failure.
 | Grafana | Exact plugin loads, datasource query succeeds, dashboard panels reflect the same active publication/clock, not merely `/api/health` |
 | Plaintext S3 isolation | `health --execute` reports `seaweedfs_plaintext_8333: BLOCKED` (every pod-IP connection to 8333 fails under the enforcing CNI); application S3 traffic uses HTTPS 8334 |
 | B1 preparation | `prepare -- real-slot` reaches COMPLETE under the producer principal without creating topics; `input.json` exclusivity EXCLUSIVE; contract staged from `contract-from-logs` matches the prepared bytes |
-| B3 reference / B2 verification | Reference Job PASS after a succeeded driver; verify Job PASS with Grafana through the dedicated verifier account; evidence manifest digest in the log matches the PVC file; `collect` captured exit codes and timing before Jobs were retired |
+| B3 reference / B3–B4 verification | Reference Job PASS after a succeeded driver; verify Job PASS with Grafana through the dedicated verifier account; evidence manifest digest in the log matches the PVC file; `collect` captured exit codes and timing before Jobs were retired |
 | Backup | Quiesce, export coordinated state and restore into another fresh namespace; verify source/checkpoint/head/serving identities and compare logical results |
 
 These gates require target infrastructure and approval. They have **not** run in

@@ -182,7 +182,7 @@ is not authorized; local image identity and any registry identity must remain
 distinct. Build outputs are reproducible by frozen inputs, not claimed bit-for-bit
 deterministic OCI images.
 
-## C4 source integrity and native storage qualification — 2026-12-07
+## A1 source integrity and native storage qualification — 2026-12-07
 
 This section extends A1; the record above is unchanged. Procedure and
 interpretation: [packaging guide §§ Source integrity, 5](../operations/deployment_packaging.md).

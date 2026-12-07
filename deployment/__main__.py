@@ -156,6 +156,10 @@ def succeeded(c,name):
 
 def job(c,mode,args):
     spec=render(c)['jobs'][mode]
+    if mode=='verify':
+        extra=[x for x in (getattr(args,'arguments',None) or []) if x!='--']
+        if extra not in ([],['retry']):raise ValueError('verify accepts only an optional retry argument')
+        spec['spec']['template']['spec']['containers'][0]['args']=extra
     if mode in ('ingestion','prepare','serving'):
         extra=args.arguments or []
         if extra and extra[0]=='--':extra=extra[1:]
@@ -191,7 +195,7 @@ def pod_record(x):
         containers.append({'name':v.get('name'),'image':v.get('image'),'imageID':v.get('imageID'),'restartCount':v.get('restartCount'),
             'state':next(iter(state),None),'startedAt':terminated.get('startedAt') or (state.get('running') or {}).get('startedAt'),
             'finishedAt':terminated.get('finishedAt'),'exitCode':terminated.get('exitCode'),'reason':terminated.get('reason')})
-    return {'name':x['metadata']['name'],'uid':x['metadata']['uid'],'job':owners[0] if owners else None,
+    return {'name':x['metadata']['name'],'uid':x['metadata']['uid'],'job':owners[0] if owners else None,'podIP':x['status'].get('podIP'),
             'component':x['metadata'].get('labels',{}).get('app.kubernetes.io/component'),'node':x['spec'].get('nodeName'),
             'phase':x['status'].get('phase'),'startTime':x['status'].get('startTime'),'images':containers}
 
@@ -233,7 +237,7 @@ def main(argv=None):
     s=sub.add_parser('install-secrets');s.add_argument('--directory',required=True);s.add_argument('--execute',action='store_true')
     for mode in ('initialize','health','driver','ingestion','prepare','serving','probe','reference','verify'):
         j=sub.add_parser(mode);j.add_argument('--execute',action='store_true')
-        if mode in ('ingestion','prepare','serving'):j.add_argument('arguments',nargs=argparse.REMAINDER)
+        if mode in ('ingestion','prepare','serving','verify'):j.add_argument('arguments',nargs=argparse.REMAINDER)
     st=sub.add_parser('stage-contract');st.add_argument('--contract',type=Path,required=True);st.add_argument('--execute',action='store_true')
     for name in ('status','recovery-assessment'):sub.add_parser(name)
     logs=sub.add_parser('logs');logs.add_argument('pod');logs.add_argument('--tail',type=int,default=200)
