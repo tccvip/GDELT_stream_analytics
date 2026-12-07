@@ -57,6 +57,174 @@ delete permission. An owner binds that Role to an existing trusted operator
 identity; namespace creation and read-only nodes/StorageClass/all-namespace pod
 inspection need owner-granted permissions outside that Role.
 
+## GKE Free Trial two-node profile (candidate, offline-validated, not provisioned)
+
+The owner keeps the Google Cloud Free Trial **without paid billing**. Its documented
+limit of 8 concurrent Compute Engine vCPUs (verify the current terms at sign-up) rules
+out the three-node estimate above. This profile is **configuration only**: no code
+change was needed. The private candidate (placeholders for context, exact GKE version,
+registry digests and Kafka cluster ID) and its offline evidence are in
+`.local-data/deployment/free-trial-profile-20261207/`.
+
+**Profile.** One zonal GKE Standard cluster with Dataplane V2, VPC-native networking,
+private nodes and Private Google Access. Exactly one node pool of **2 × e2-standard-4**
+(8 vCPU, 32 GB). Both nodes carry `gdelt.io/services=true` and `gdelt.io/compute=true`;
+the config uses those two keys as its `services` and `compute` selectors. Required
+worker anti-affinity places one Spark worker per node. There is no third node, bastion
+or load balancer.
+
+| Component | Requests (CPU / memory) | Limits | Basis |
+|---|---|---|---|
+| spark-worker ×2 | 2 / 6Gi | 2 / 8Gi | Validator minimum; worker registers 2 cores / 4g; executor 3g |
+| driver (and every Job) | 500m / 4Gi | 2 / 6Gi | Validator minimum memory; driver heap 3g |
+| kafka | 250m / 1536Mi | 1 / 2Gi | Rendered heap is fixed at 1g |
+| clickhouse | 250m / 1536Mi | 2 / 3Gi | Local real-slot export needed about 1.5 GiB |
+| postgres, seaweedfs | 100m and 200m / 512Mi | 1 / 1Gi | Native qualification ran within 512m / 768m caps |
+| spark-master | 100m / 768Mi | 500m / 1Gi | 512m daemon heap |
+| grafana | 100m / 256Mi | 500m / 512Mi | — |
+
+**Offline placement.** The unmodified `preflight`, run over a simulated two-node cluster,
+fits all of these.
+
+- **Assumptions:** allocatable 3.92 CPU / 12.9 GiB per node from GKE's reservation
+  formula, plus about 0.53–0.56 CPU and 0.63–0.72 GiB of assumed kube-system requests
+  per node.
+- **node A:** worker, master, PostgreSQL, SeaweedFS, Kafka, ClickHouse. Requests 3.46
+  CPU / 11.45 GiB; free 0.46 CPU / 1.45 GiB.
+- **node B:** worker, driver/Job slot, Grafana. Requests 3.13 CPU / 10.87 GiB; free
+  0.79 CPU / 2.03 GiB.
+- No pod has init containers or sidecars. kubeconform 1.34.1: 71/71 valid. Live
+  `preflight --cluster` re-does this accounting with the real kube-system pods at
+  Stage A.
+
+Operating rules this profile imposes:
+- **One driver-sized Job at a time, including `health` and `initialize`.** A second
+  4Gi Job does not fit. The epoch Jobs are already serialized, but health and
+  initialize are not, so the operator must not start them while any epoch Job runs.
+- **Limits are overcommitted** (node A: 16.7 GiB of limits on 12.9 GiB allocatable).
+  That is acceptable because expected working sets are about 9 GiB in total. Watch
+  for memory pressure or evictions in `collect`.
+- **Kafka retention** is set to 720 h in the candidate. With intermittent operation,
+  a pause longer than the 168 h default would expire frozen transport records (M06
+  then refuses and requires a Bronze replay).
+
+**Upgrades and scaling.** GKE does not set these by default; set them explicitly when
+creating the pool.
+- Node pool `--num-nodes 2`, with autoscaling **disabled**.
+- Node auto-provisioning **not enabled**.
+- `--max-surge-upgrade 0 --max-unavailable-upgrade 1`. A default surge upgrade would
+  try to create a third 4-vCPU node, beyond the trial limit.
+- Consequence of `maxUnavailable=1`: draining node A cannot fit its services on node B,
+  so **a node upgrade is a full outage until the node returns**.
+- Use a release channel with a weekend maintenance window. For the Stage A/B window,
+  add a **`no_upgrades` maintenance exclusion** (at most 30 days).
+- Why `no_upgrades` and not just node upgrades: `kubernetes_version` is part of the
+  configuration fingerprint stored on the namespace. Even a control-plane **patch**
+  upgrade makes `preflight` refuse, and changing the config then makes the toolkit
+  refuse the namespace. A reviewed version-update procedure is a repeated-use (D4)
+  follow-up.
+- Auto-repair recreates a node in place rather than adding one; it can still disrupt
+  one node.
+
+```bash
+# Owner-run at provisioning time (NOT executed). Replace PROJECT/ZONE/REGION; review costs first.
+gcloud compute networks subnets update default --region REGION --enable-private-ip-google-access
+gcloud container clusters create gdelt-trial --zone ZONE --release-channel stable \
+  --enable-dataplane-v2 --enable-ip-alias --enable-private-nodes --master-ipv4-cidr 172.16.0.16/28 \
+  --enable-master-authorized-networks --master-authorized-networks OPERATOR_IP/32 \
+  --num-nodes 2 --machine-type e2-standard-4 --disk-type pd-balanced --disk-size 50 \
+  --node-labels gdelt.io/services=true,gdelt.io/compute=true \
+  --max-surge-upgrade 0 --max-unavailable-upgrade 1 --no-enable-autoscaling \
+  --maintenance-window-start 2026-12-12T01:00:00Z --maintenance-window-end 2026-12-12T05:00:00Z \
+  --maintenance-window-recurrence 'FREQ=WEEKLY;BYDAY=SA'
+gcloud container clusters update gdelt-trial --zone ZONE --add-maintenance-exclusion-name stage-ab \
+  --add-maintenance-exclusion-start START_UTC --add-maintenance-exclusion-end END_UTC_WITHIN_30_DAYS \
+  --add-maintenance-exclusion-scope no_upgrades
+```
+
+**Storage.** One Retain StorageClass named `gdelt-retain`: provisioner
+`pd.csi.storage.gke.io`, `reclaimPolicy: Retain`, `volumeBindingMode:
+WaitForFirstConsumer`, `allowVolumeExpansion: true`. Data PVCs total **80 GiB**:
+
+| Component | PVC | Disk type | Access | Retain | Sizing basis |
+|---|---:|---|---|---|---|
+| seaweedfs (Bronze archives, Iceberg data/metadata, staging) | 30Gi | pd-balanced (recommended) | RWO | Retain | Six-archive slot ≈ 12 MB ZIP; Silver/Gold and Iceberg snapshots are MB-scale; room for repeated epochs |
+| postgres (control + Iceberg JDBC catalog) | 10Gi | same | RWO | Retain | Small metadata; 10 GiB is the practical PD minimum |
+| kafka (log, 720 h retention) | 10Gi | same | RWO | Retain | 8,559 records per epoch, a few MB |
+| clickhouse (serving data and logs) | 10Gi | same | RWO | Retain | About 100k serving rows locally |
+| grafana | 10Gi | same | RWO | Retain | Minimum size; dashboards are provisioned from config |
+| epoch (contract, checkpoints, evidence, acquisition landing) | 10Gi | same | RWO | Retain | Single-slot acquisition and evidence; expand before larger windows |
+
+- **Limitations:** Phase 6 volume work (E04) and multi-day acquisitions need expansion,
+  which `allowVolumeExpansion` permits without recreating volumes. No backup volume
+  exists; D3 is out of scope.
+- **Disk type:** recalled Google documentation (verify at sign-up) scales `pd-standard`
+  performance with size: roughly 0.75 read IOPS and 0.12 MB/s per GB. A 10 GB volume
+  gets only a few IOPS, which is too slow for PostgreSQL, Kafka and ClickHouse.
+  `pd-balanced` keeps a per-VM baseline (about 3,000 IOPS / 140 MB/s) and costs about
+  $0.06/GB-month more. **Recommendation: pd-balanced** for data, if the trial project's
+  SSD quota allows; fall back to `pd-standard` only as an explicit, slower choice.
+- **Boot disks: 50 GB each.** A 30 GB boot disk leaves roughly 20 GB after the OS for:
+  the 4.3 GB application image (compressed layers plus unpacked snapshot), about 2 GB of
+  service images, logs, and up to 8 GiB of `emptyDir` scratch per Spark pod. Kubelet
+  disk-pressure eviction would be likely; 50 GB leaves workable headroom.
+- **SSD quota:** all pd-balanced is about 180 GB of SSD quota (80 data + 2 × 50 boot);
+  check it at sign-up.
+
+**Network and NAT.** Nodes have no external IPs. Image pulls from Artifact Registry and
+Google API calls use Private Google Access and need no NAT. Cloud NAT (one Cloud
+Router, one NAT gateway, one auto-allocated IP, covering the subnet primary and pod
+ranges) is needed only for:
+- HTTPS GDELT acquisition (`data.gdeltproject.org`);
+- Grafana's start-up download of the ClickHouse plugin;
+- Docker Hub service images, unless they are mirrored by digest into Artifact Registry.
+  **Mirroring is recommended**: it avoids Docker Hub rate limits and NAT traffic.
+
+The pod NetworkPolicy already limits public egress to the ingestion and Grafana pods.
+Operators reach the control plane through its authorized-network public endpoint, and
+Grafana through `kubectl port-forward`; there is no LoadBalancer.
+
+**Indicative cost.** us-central1, estimates to verify in the pricing calculator.
+- **Prices used:** e2-standard-4 about $0.134/h (third-party calculators); pd-balanced
+  about $0.10/GB-month and pd-standard about $0.04 (recalled); Cloud NAT
+  $0.0014/VM-hour, $0.005/IP-hour and $0.045/GiB (official page read); Artifact
+  Registry about $0.10/GB-month beyond 0.5 GB.
+- **GKE cluster fee:** the zonal Standard fee of $0.10/h is expected to be covered by
+  GKE's $74.40/month free-tier credit. Confirm that it applies to a trial billing
+  account; otherwise add about $2.40/day.
+- **Running** (2 nodes, 2 × 50 GB pd-balanced boot, NAT per-VM fee): about **$0.284/h**.
+  Boot disks are deleted with the nodes when the pool is resized to 0.
+- **Always on:** 80 GiB data PVCs about $8.00/month, NAT IP about $3.65/month, Artifact
+  Registry about $0.45/month. That is about **$0.40/day** even while scaled to zero.
+- **Egress and NAT data** for the bounded workload: under $1.
+
+| Nodes running | Per day | 30 days | 90 days | $300 credit lasts |
+|---|---:|---:|---:|---|
+| 8 h/day | ≈ $2.67 | ≈ $80 | ≈ $240 | the 90-day trial |
+| 12 h/day | ≈ $3.81 | ≈ $114 | ≈ $343 | about 79 days |
+| 24 h/day | ≈ $7.22 | ≈ $217 | ≈ $650 | about 41 days |
+
+The $300 does **not** cover 90 days of continuous operation. Scale to zero whenever
+idle.
+
+**Shutdown (keeps PVC data and evidence):**
+1. `status`: no epoch Job may be unresolved.
+2. `collect --output …`: keep the Job logs.
+3. `kubectl scale statefulset/postgres statefulset/seaweedfs statefulset/kafka
+   statefulset/clickhouse statefulset/grafana statefulset/spark-workers
+   deployment/spark-master --replicas 0 -n gdelt-cloud`, then wait until no pods
+   remain.
+4. `gcloud container clusters resize gdelt-trial --node-pool default-pool --num-nodes 0
+   --zone ZONE`.
+
+**Resume:**
+1. Resize the pool back to 2 and wait for both nodes to be Ready.
+2. Scale the StatefulSets back to 1, `spark-workers` to 2 and `spark-master` to 1.
+3. Run `health --execute` before any Job.
+
+Never delete the PVCs or the cluster while evidence is needed. With Retain, deleting
+the cluster leaves billable PDs that must be removed deliberately.
+
 ## Prepare immutable images and configuration — control machine
 
 Commands below are **instructions, not evidence of execution**. Run from the
