@@ -12,8 +12,8 @@ Cloud execution and Stages B–E remain separate approval gates. The image is bu
 **2026-12-07 (C4/A1 continuation):** source-integrity export, digest-pinned overlay
 frontend, shared storage bootstrap helpers and the native storage qualification kit
 are implemented and offline-tested. The clean committed overlay build and the native
-Silver/Gold storage gate are **PENDING OWNER EXECUTION**; registry publication is
-**NOT DONE**. See [§ Source integrity](#source-integrity-exported-bytes-must-be-exactly-head-c4-2026-12-07),
+Silver/Gold storage gate **PASSED** locally at `f5d6df7` (run `gdelt-a1s-df5436c550ef`,
+after one recorded kit defect was fixed); registry publication is **NOT DONE**. See [§ Source integrity](#source-integrity-exported-bytes-must-be-exactly-head-c4-2026-12-07),
 [§5](#5-native-canonical-storage-qualification-owner-executed) and the
 [qualification record](../verification/a1_image_qualification.md#c4-source-integrity-and-native-storage-qualification--2026-12-07).
 

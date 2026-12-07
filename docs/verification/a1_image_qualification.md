@@ -226,22 +226,66 @@ skipped), Gold 8 (1 skipped), coverage 9, repairs 8, storage 20, serving 17
 (2 skipped). Compilation, generated-script `bash -n` and diff checks passed.
 None of these is native image or storage evidence.
 
-### Native storage gate — **PENDING OWNER EXECUTION**
+### Native storage gate — executed 2026-12-07
 
-Requires a clean committed HEAD, then `deployment.qualify_storage prepare` and the
-owner-run `run-native.sh`. **No image was built, no container was started, and no
-native result exists.** Acceptance (all required for PASS; reported separately
-from the clean image build and registry publication):
+Executed by the assistant under the owner's local-only authorization (no cloud,
+registry push or Compose stack). Each run used a fresh kit prepared from a clean
+committed HEAD; memory was checked against the unchanged 3.5 GiB guard before every
+Docker phase. The pinned frontend was pulled by digest; the PostgreSQL, SeaweedFS and
+A1 parent images were already cached.
 
-| Criterion | Required evidence in `result.json` |
+| Run | Revision | Outcome |
+|---|---|---|
+| `gdelt-a1s-020e2a4a7622` (`.local-data/deployment/stage-a-storage-20261207T141041Z/`) | `d58d791` | Overlay build and lineage PASS. **FAIL at bootstrap** (S3 wait `TimeoutError`): SeaweedFS exited with `mkdir /data/m9333: permission denied`; its `/data` was root `0755`. Cause: Docker volume **copy-up** copied the image directory's ownership onto the empty volume, discarding the fsGroup-style ownership applied by setup. A kit defect, not an application defect; PostgreSQL had already initialized and accepted the root-owned `0440` TLS key. Fixed in `f5d6df7` by mounting data volumes with `volume-nocopy=true` (Kubernetes PVCs have no copy-up) plus a regression assertion. Evidence and volumes retained |
+| `gdelt-a1s-df5436c550ef` (`.local-data/deployment/stage-a-storage-20261207T141557Z/`) | `f5d6df7` | **PASS**: setup, bootstrap, register, write, verify |
+
+Commands (repository root):
+
+```bash
+.venv/bin/python -B -m deployment.qualify_storage prepare --output .local-data/deployment/stage-a-storage-20261207T141557Z
+bash .local-data/deployment/stage-a-storage-20261207T141557Z/run-native.sh --all   # exit 0
+```
+
+**Identities (passing run)**
+
+| Item | Value |
 |---|---|
-| Clean image build | Overlay built from the committed HEAD; image revision = `expected_revision`; `lineage.json` PASS (parent ID and layer prefix unchanged); `reseal`/probe in `build.log` |
-| Deployment-equivalent TLS | `pg_stat_ssl` true; PostgreSQL plaintext, untrusted-CA and hostname-mismatch refused; S3 untrusted CA refused; JDBC catalog URI `verify-full` |
-| Canonical operations in the image | `bootstrap` via the shared initializer helpers; `register` (6 archives, freeze with the image artifact); `write` (`Silver.ingest` COMPLETE, Gold `ACCEPTED`) |
-| Live implementation | Catalog class `org.apache.iceberg.jdbc.JdbcCatalog`; table FileIO `org.apache.iceberg.aws.s3.S3FileIO`; required classes loaded from fingerprinted image JARs (`/opt/ivy/jars`, Spark JARs, `/opt/gdelt` bridge); Python modules under `/opt/python` or `/opt/gdelt`; no mounts over `/opt` |
-| Persistence across restart | Restart timestamps changed; new container/session re-read gives identical Silver/Gold counts, logical digests and generation |
-| Analytics | Silver counts and Gold values equal the hand-calculated table in the guide |
-| Catalog and objects | Pinned tables present in `iceberg_tables`; every metadata file, manifest list and data file exists in SeaweedFS |
-| Identity | Revision and processing artifact equal the prepared expectations; runtime fingerprint recorded |
+| Source revision / processing artifact | `f5d6df7315d631781c89907b71eefb45357b7f5a` / `8ed97716ff36188a8f74e946a8b4bf8f2f50399bc792ef16f347eddd66314575` (verified inside the image and bound to the frozen batch) |
+| Application overlay (local image/index ID) | `sha256:9afa7ae6359baf3a804f1991179b3d7c766eca41df30f40e9d92d0100cd0e3f4`, tag `gdelt-a1s-df5436c550ef:source-overlay`; local identity only, no registry digest |
+| Lineage | Parent `sha256:b81f6334…bc3e8` unchanged before/after; its 10 layers are an exact prefix of the child |
+| Runtime | Python 3.14.4; Java `17.0.21.0.3+1-1-26.04.1-Ubuntu`, binary SHA-256 `bb70208200cb…99196` |
+| Dependencies | `postgres:16.10-bookworm` `sha256:38471f33…1c74`; `chrislusf/seaweedfs:4.53` `sha256:ccad23e1…94a0`; frontend `docker/dockerfile@sha256:a57df69d…a33e` |
+
+**Checks (all from `results/result.json`)**
+
+| Criterion | Observed |
+|---|---|
+| Clean image build | Overlay built from committed `f5d6df7`; network-disabled verify, `reseal` and 16-partition probe in `build.log`; image revision equals expected |
+| TLS | `pg_stat_ssl` true, TLSv1.3; PostgreSQL plaintext, untrusted CA and hostname mismatch REFUSED; S3 untrusted CA REFUSED; S3 handshake verified; catalog JDBC URI `verify-full` |
+| Bootstrap | Shared `check_fresh_storage` / `initialize_storage` / `storage_health`; buckets `gdelt-bronze`, `gdelt-curated`, `gdelt-staging`; catalog role `m04_catalog` |
+| Bronze | Six archives REGISTERED via `promote_fixture`; batch `a1q_df5436c550ef` frozen with the image artifact |
+| Silver | observations 12, quarantine 0, events 3, mentions 4, gkg 5 (= hand-calculated) |
+| Gold | Generation accepted; windows 39, baselines 3, bursts 3 rows; all hand-calculated A01–A05 values match at 15/60/1440 m; theme X `INSUFFICIENT_HISTORY` (15 m), `INCOMPLETE_OR_DEGRADED` (60/1440 m), support 0 |
+| Live implementation | `org.apache.iceberg.jdbc.JdbcCatalog` with `org.apache.iceberg.aws.s3.S3FileIO`, in both write and verify sessions |
+| Restart and read-back | Both services restarted (new start timestamps); a new container and Spark session reproduced identical Silver/Gold counts, logical digests and generation |
+| Catalog and objects | 8 tables in `iceberg_tables`; 8 metadata files, 8 manifest lists and 7 data files confirmed with `head_object` (empty `quarantine` has none) |
+| Classes | `JdbcCatalog`, `S3FileIO` → `/opt/ivy/jars/org.apache.iceberg_iceberg-spark-runtime-4.1_2.13-1.12.0.jar`; `S3Client` → `…iceberg-aws-bundle-1.12.0.jar`; `Driver` → `…postgresql-42.7.8.jar`; `Commit` → `/opt/gdelt/.local-data/m04-build/…/m04-commit.jar`; each SHA-256 equals `/opt/a1/runtime.json` |
+| Host independence | All Python modules under `/opt/python` or `/opt/gdelt`; no mount over `/opt`; only fixture/config/secret/evidence/work mounts |
+| Evidence hygiene | None of the 25 generated test secret values appears in `results/` |
+
+**Observation:** SeaweedFS plaintext S3 port 8333 is LISTENING with the rendered
+arguments. Kubernetes exposure relies on the Service (8334 only) and NetworkPolicy;
+removing `-s3.port` exposure is a separate deployment-hardening decision, not changed here.
+
+**Deviations (isolated to this gate):** `local[2]` instead of the Standalone master;
+driver memory 1g; role-separated containers share one isolated service pair. This is
+storage/image qualification, not distributed, Kafka, serving or recovery evidence.
+
+**Retained volumes** (not removed; remove only after review):
+
+```bash
+docker volume rm gdelt-a1s-020e2a4a7622-postgres-data gdelt-a1s-020e2a4a7622-seaweedfs-data gdelt-a1s-020e2a4a7622-postgres-secrets gdelt-a1s-020e2a4a7622-seaweedfs-secrets gdelt-a1s-020e2a4a7622-app-secrets gdelt-a1s-020e2a4a7622-work
+docker volume rm gdelt-a1s-df5436c550ef-postgres-data gdelt-a1s-df5436c550ef-seaweedfs-data gdelt-a1s-df5436c550ef-postgres-secrets gdelt-a1s-df5436c550ef-seaweedfs-secrets gdelt-a1s-df5436c550ef-app-secrets gdelt-a1s-df5436c550ef-work
+```
 
 Registry publication: **NOT DONE** (no registry selected or authorized).
