@@ -444,3 +444,30 @@ prepare Job is **PENDING STAGE A/B**.
 The canonical reference implementation has earlier native evidence (local E2E and
 real-sample tests). Its execution as a Kubernetes Job is **PENDING STAGE A/B**. No
 reference processing was executed on real-ingestion data in this work.
+
+### B2 — verification, credential isolation and evidence
+
+| Check | Command | Result |
+|---|---|---|
+| Verify Job rendering, verifier-only Grafana credentials, admin refused as verifier, NetworkPolicy reach (Grafana ingress only health/verify), ordering after driver+reference+serving, split-path `serving.real.run` with explicit identities (refuses without them), local layout unchanged, evidence manifest inclusion/exclusion, no overwrite, collect exit codes/timing/Job logs, plaintext 8333 gate logic, no Service/NetworkPolicy port 8333 | `.venv/bin/python -B -m unittest discover -s tests -p test_deployment_verification.py -v` | PASS (16) |
+
+### Combined checks
+
+```bash
+env -u RUN_M05_SPARK -u RUN_B1_KAFKA PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B -m unittest discover -s tests -p 'test_deployment*.py' -v
+kubeconform -strict -summary -output json -kubernetes-version 1.34.1 .local-data/deployment/b1-b3-integration-20261207/resources.json
+```
+
+Deployment suites: **96 passed, 1 opt-in skipped**; B1 suite 10 (1 opt-in skipped,
+which passed natively). kubeconform v0.7.0 (archive SHA-256 re-verified):
+**71 valid, 0 invalid/errors/skipped** for the 62 foundation objects plus 9 Job
+templates, including `reference` and `verify`.
+
+### Status
+
+B1, B3 and B2 are implemented and locally tested. **Live Kubernetes execution of the
+prepare, reference and verify Jobs, NetworkPolicy enforcement (including the 8333
+gate) and evidence persistence on a real CSI volume are PENDING STAGE A/B.** The
+application source changed after A1, so a fresh overlay must be built from the new
+committed revision (with the C4 checks) before any cluster use. Registry publication
+remains NOT DONE.

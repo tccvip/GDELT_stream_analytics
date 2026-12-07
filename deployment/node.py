@@ -46,6 +46,11 @@ def configure(c):
             M04_CATALOG_PASSWORD=read('/run/credentials/catalog/password'))
     for role,var in [('clickhouse-admin','CLICKHOUSE_PASSWORD'),('clickhouse-publisher','M07_PUBLISHER_PASSWORD'),('clickhouse-reader','M07_READER_PASSWORD')]:
         if Path('/run/credentials/'+role).is_dir():os.environ[var]=read('/run/credentials/'+role+'/password')
+    if Path('/run/credentials/grafana-verifier').is_dir():
+        # Only the verification Job mounts this; the internal HTTPS service name, CA-verified.
+        os.environ.update(M08_GRAFANA_URL=f'https://grafana.{domain}:3000',
+            M08_GRAFANA_USER=read('/run/credentials/grafana-verifier/username'),
+            GRAFANA_PASSWORD=read('/run/credentials/grafana-verifier/password'))
     if Path('/run/kafka').is_dir():
         pem=private/'kafka.pem'
         fd=os.open(pem,os.O_CREAT|os.O_TRUNC|os.O_WRONLY,0o600)
@@ -123,6 +128,51 @@ def reference(c,work=Path('/work')):
                       'evidence':str(output/'reference-result.json'),'m06_run':last['run_id']},sort_keys=True),flush=True)
 
 
+EVIDENCE=('prepared','evidence','execution','reference','serving','verification','worker-probe.json')
+EXCLUDED=('acquisition','scratch','worker','spark','logs','run')
+
+
+def evidence_manifest(work=Path('/work'),*,exclude=()):
+    """SHA-256 of retained epoch evidence. Acquisition archives, scratch/worker/spill and
+    lock/pending files are excluded; the volume holds no credentials (they live in /run)."""
+    files={}
+    for name in EVIDENCE:
+        base=work/name
+        for path in sorted([base] if base.is_file() else base.rglob('*') if base.is_dir() else []):
+            relative=str(path.relative_to(work))
+            if (not path.is_file() or path.is_symlink() or path.name=='.lock' or path.name.startswith('.pending-')
+                    or relative in exclude or set(Path(relative).parts)&set(EXCLUDED)):continue
+            files[relative]=__import__('hashlib').sha256(path.read_bytes()).hexdigest()
+    return files
+
+
+def verify(c,work=Path('/work')):
+    """B2: canonical real-slot verification after the driver, reference and serving Jobs."""
+    from storage.local import atomic_json
+    from serving.real import run
+    value,last=completed_execution(work)
+    reference=work/'reference'/'reference-result.json'
+    if not reference.is_file() or json.loads(reference.read_text()).get('result')!='PASS':
+        raise ValueError('A PASSING reference result is required before verification')
+    if not (work/'serving').is_dir() or not any((work/'serving').iterdir()):
+        raise ValueError('No M07 serving evidence on this volume')
+    output=work/'verification'
+    if (output/'verification-result.json').exists():raise ValueError('Verification evidence exists; preserve it')
+    identities={'driver':[json.loads(p.read_text()) for p in sorted((work/'evidence').glob('*.json'))],
+                'm06_run':{k:last.get(k) for k in ('run_id','started_at','finished_at','duration_seconds','exit_status','pid')},
+                'reference':{k:json.loads(reference.read_text()).get(k) for k in ('result','reference_namespace','stream_generation','reference_generation','started_at','finished_at')},
+                'verification_pod':{k:os.environ.get(k) for k in ('POD_NAME','POD_UID','NODE_NAME')},
+                'note':'Kubernetes Job/pod status, exit codes and timing are captured by deployment collect'}
+    result=run(work,verify_only=True,identities=identities,paths={'contract':work/'contract.json',
+        'input':work/'prepared'/value['query_epoch']/'input.json','runtime':work/'execution',
+        'publication':work/'serving','output':output})
+    manifest=evidence_manifest(work,exclude=('verification/evidence-manifest.json',))
+    atomic_json(output/'evidence-manifest.json',{'files':manifest,'excluded':list(EXCLUDED)})
+    digest=__import__('hashlib').sha256((output/'evidence-manifest.json').read_bytes()).hexdigest()
+    print(json.dumps({'verification':result['result'],'query_epoch':value['query_epoch'],'publication_id':result['publication_id'],
+                      'evidence_manifest_sha256':digest,'evidence_files':len(manifest)},sort_keys=True),flush=True)
+
+
 def driver(c):
     from storage.manifests import artifact
     from storage.local import atomic_json
@@ -152,7 +202,7 @@ def driver(c):
 
 
 def main(argv=None):
-    p=argparse.ArgumentParser();p.add_argument('mode',choices=['spark-master','spark-worker','initialize','health','driver','ingestion','stage-contract','probe','prepare','serving','reference'])
+    p=argparse.ArgumentParser();p.add_argument('mode',choices=['spark-master','spark-worker','initialize','health','driver','ingestion','stage-contract','probe','prepare','serving','reference','verify'])
     p.add_argument('arguments',nargs=argparse.REMAINDER);args=p.parse_args(argv)
     try:
         c=load(os.environ['GDELT_CONFIG'])
@@ -183,9 +233,11 @@ def main(argv=None):
                 print(json.dumps({'staged_sha256':__import__('hashlib').sha256(raw).hexdigest()}))
         elif args.mode=='probe':
             from deployment.runtime import probe
-            probe(argparse.Namespace(master=os.environ['M04_SPARK_MASTER'],ivy=Path('/opt/ivy'),min_hosts=2,partitions=16,
-                                     output=Path('/work/worker-probe.json')))
+            # Machine-readable result in the Job log as well as on the epoch volume.
+            print(json.dumps(probe(argparse.Namespace(master=os.environ['M04_SPARK_MASTER'],ivy=Path('/opt/ivy'),min_hosts=2,
+                partitions=16,output=Path('/work/worker-probe.json'))),sort_keys=True),flush=True)
         elif args.mode=='reference':reference(c)
+        elif args.mode=='verify':verify(c)
         elif args.mode=='initialize':
             from .initialize import initialize
             initialize(c)

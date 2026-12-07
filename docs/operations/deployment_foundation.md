@@ -366,6 +366,63 @@ and provisioned datasource UID `gdelt-clickhouse`. The exact 4.10.0 ClickHouse
 plugin is downloaded on Grafana start; public HTTPS access and its availability
 must be qualified. Offline plugin baking is deferred until required.
 
+### B2 verification Job, credential isolation and evidence
+
+```bash
+# After gdelt-driver, gdelt-reference and gdelt-serving all SUCCEEDED (and are retired):
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json verify --execute
+# Before retiring any Job: capture Job/pod status, timing, exit codes and Job logs.
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json collect \
+  --output .local-data/deployment/cloud-evidence-UNIQUE
+```
+
+`verify` runs the canonical `serving.real.run(verify_only=True)` with explicit split
+paths: contract `/work/contract.json`, input `/work/prepared/<epoch>/input.json`,
+runtime `/work/execution`, publication `/work/serving`, output `/work/verification`.
+Split Jobs have no `commands.json`. The pod passes execution identities read from the
+actual evidence instead: driver identity records, the latest M06 run record and the
+reference summary. Verification without either refuses; nothing is synthesized. It
+requires a PASS `reference-result.json` and M07 serving evidence, never overwrites
+`verification-result.json`, and writes `evidence-manifest.json`, the SHA-256 of
+`prepared/`, `evidence/`, `execution/`, `reference/`, `serving/`, `verification/` and
+`worker-probe.json`. Acquisition archives, scratch, locks and pending files are
+excluded. The volume holds no credentials; they are mounted under `/run`. The Job
+prints the result, publication ID and manifest digest. The probe Job now also prints
+its result JSON.
+
+Grafana: the verifier reaches `https://grafana.<namespace>.svc.<cluster_dns>:3000`
+with the CA bundle. Credentials come only from the new **`gdelt-grafana-verifier`**
+Secret (`username`, `password`), mounted only by the `verifier` role. That role also
+holds SQL canonical (control reads) and the ClickHouse reader, and nothing else.
+`install-secrets` refuses `admin` as the verifier. Create a dedicated Grafana account
+with the Viewer role and these credentials after Grafana starts. No other Job mounts
+Grafana credentials. NetworkPolicy lets `gdelt-verify` reach PostgreSQL, ClickHouse
+and Grafana, but not Kafka or SeaweedFS. Grafana accepts only `gdelt-health` and
+`gdelt-verify` on port 3000.
+
+Evidence durability: Job pods and logs disappear when a Job is retired. The epoch PVC
+is a separate resource with a **Retain** StorageClass, so `/work` evidence survives Job
+and PVC deletion. `collect` records each pod's Job, component, node, start time and,
+per container, image ID, state, start/finish times, exit code and termination reason;
+it also records every Job's start, completion, success/failure counts and conditions.
+It saves each Job pod's logs (which carry the prepare/probe/reference/verify result
+lines and digests) under `logs/`, with SHA-256 values in `logs.json`. Environments and
+Secret data are never collected. Copying PVC files off the volume remains an
+owner-controlled mount/snapshot step.
+
+### Plaintext S3 port 8333 (open hardening item)
+
+The rendered SeaweedFS arguments open plaintext S3 on 8333 inside the pod (observed
+LISTENING in the A1 storage run). No Service exposes it: `seaweedfs` and
+`seaweedfs-headless` expose only 8334. No NetworkPolicy permits 8333, and the
+namespace default-denies ingress and egress (rendering tests assert this). That is
+enforcement only if the CNI enforces NetworkPolicy; a missing Service port does not
+protect the pod IP. The semantic `health` Job (non-admin) therefore resolves the
+SeaweedFS pod IPs through the headless Service and **fails** unless every connection
+to 8333 fails (`seaweedfs_plaintext_8333: BLOCKED`). Application endpoints use HTTPS
+8334 (`M04_S3_ENDPOINT`). Removing the plaintext listener itself is a separate
+hardening decision, not made here.
+
 ## Failure handling, evidence and ordinary recovery
 
 ```bash
@@ -428,6 +485,9 @@ a second canonical driver to work around failure.
 | Frozen recovery | Controlled driver failure retains owner/plans/evidence; no auto-replacement; explicit stopped-task proof, compatible resume and independent result comparison |
 | Publication | Actual M06 accepted Gold → M07 verified export → persisted authorization → activation → m08_reader generation/results; interrupted export preserves old complete release |
 | Grafana | Exact plugin loads, datasource query succeeds, dashboard panels reflect the same active publication/clock, not merely `/api/health` |
+| Plaintext S3 isolation | `health --execute` reports `seaweedfs_plaintext_8333: BLOCKED` (every pod-IP connection to 8333 fails under the enforcing CNI); application S3 traffic uses HTTPS 8334 |
+| B1 preparation | `prepare -- real-slot` reaches COMPLETE under the producer principal without creating topics; `input.json` exclusivity EXCLUSIVE; contract staged from `contract-from-logs` matches the prepared bytes |
+| B3 reference / B2 verification | Reference Job PASS after a succeeded driver; verify Job PASS with Grafana through the dedicated verifier account; evidence manifest digest in the log matches the PVC file; `collect` captured exit codes and timing before Jobs were retired |
 | Backup | Quiesce, export coordinated state and restore into another fresh namespace; verify source/checkpoint/head/serving identities and compare logical results |
 
 These gates require target infrastructure and approval. They have **not** run in

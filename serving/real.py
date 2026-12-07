@@ -222,8 +222,25 @@ def prepare(root,slot):
     finally:c.close()
 
 
-def run(root,*,verify_only=False):
-    root=Path(root).resolve();contract=json.loads((root/'contract.json').read_text());commands=[];started=now();begun=time.monotonic()
+def layout(root,paths=None):
+    """Local single-directory defaults; a deployment passes its split Job layout explicitly."""
+    root=Path(root).resolve()
+    value={'contract':root/'contract.json','input':root/'input.json','runtime':root/'runtime',
+           'publication':root/'publication','output':root}
+    value.update({k:Path(v) for k,v in (paths or {}).items()})
+    if set(value)!={'contract','input','runtime','publication','output'}:raise ValueError('Unknown verification path')
+    return value
+
+
+def run(root,*,verify_only=False,paths=None,identities=None):
+    """Run (local) or verify the real-slot M06/M07/M08 result.
+
+    Verify-only uses the local harness's commands.json when present. Split deployment
+    Jobs have no subprocess record: they pass `identities` gathered from the actual
+    execution evidence instead; nothing is synthesized when neither exists.
+    """
+    path=layout(root,paths);root=path['output'];root.mkdir(parents=True,exist_ok=True)
+    contract=json.loads(path['contract'].read_text());commands=[];started=now();begun=time.monotonic()
     def execute(label,args):
         cmd=[sys.executable,'-B','-m',*args];stamp=now();start=time.monotonic()
         with (root/(label+'.log')).open('x') as log:status=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT,timeout=1800).returncode
@@ -232,10 +249,11 @@ def run(root,*,verify_only=False):
         atomic_json(root/'commands.json',{'commands':commands})
         if status!=0:raise AssertionError(label+' failed; see retained log')
     if not verify_only:
-        execute('m06-real',['processing','run','--contract',str(root/'contract.json'),'--directory',str(root/'runtime'),'--available-now'])
-        execute('m07-real',['serving','publish','--gold-namespace',contract['gold_namespace'],'--directory',str(root/'publication')])
-    else:
-        commands=json.loads((root/'commands.json').read_text())['commands']
+        execute('m06-real',['processing','run','--contract',str(path['contract']),'--directory',str(path['runtime']),'--available-now'])
+        execute('m07-real',['serving','publish','--gold-namespace',contract['gold_namespace'],'--directory',str(path['publication'])])
+    elif identities is not None:commands=None
+    elif (root/'commands.json').is_file():commands=json.loads((root/'commands.json').read_text())['commands']
+    else:raise ValueError('No commands.json: split-Job verification must pass the actual execution identities')
     c=Control(StorageSettings.environment('CANONICAL').control_dsn);ch=Client(Settings.environment('reader'))
     try:
         scope={'scope':contract['gold_namespace']};release=ch.query('SELECT * FROM active_releases WHERE scope={scope:String}',scope)[0]
@@ -250,18 +268,20 @@ def run(root,*,verify_only=False):
         bursts=ch.query("SELECT eligibility,count() AS rows,max(support) AS max_support FROM active_bursts WHERE scope={scope:String} GROUP BY eligibility ORDER BY eligibility",scope)
         assert not any(row['eligibility']=='RANKED' for row in bursts),'One quarter-hour must not qualify a historical burst'
         from serving.dashboard.verify import run as verify_dashboard
-        endpoint=(timestamp(json.loads((root/'input.json').read_text())['source_manifests'][0]['source_slot_utc'])+timedelta(minutes=15)).strftime('%Y-%m-%d %H:%M:%S.000000')
+        endpoint=(timestamp(json.loads(path['input'].read_text())['source_manifests'][0]['source_slot_utc'])+timedelta(minutes=15)).strftime('%Y-%m-%d %H:%M:%S.000000')
         dashboard=verify_dashboard(contract['gold_namespace'],release['publication_id'],endpoint,expect_ranked=False)
         atomic_json(root/'dashboard-result.json',dashboard)
         result={'result':'PASS','started_at':started,'finished_at':now(),'command':sys.argv,'commands':commands,
+                **({'execution_identities':identities} if identities is not None else {}),
                 'duration_seconds':time.monotonic()-begun,'verification_only':verify_only,'scope':contract['gold_namespace'],
                 'publication_id':release['publication_id'],'source_generation':release['source_generation'],
-                'topic_inventory':contract['destination'],'checkpoint':str(root/'runtime/checkpoint'),
-                'micro_batches':len(list((root/'runtime/checkpoint.batches').glob('*.complete.json'))),
-                'counts':counts,'canonical_counts':silver['canonical_counts'],'input':str(root/'input.json'),
+                'topic_inventory':contract['destination'],'checkpoint':str(path['runtime']/'checkpoint'),
+                'micro_batches':len(list((path['runtime']/'checkpoint.batches').glob('*.complete.json'))),
+                'counts':counts,'canonical_counts':silver['canonical_counts'],'input':str(path['input']),
                 'baseline_eligibility':bursts,'dashboard':dashboard,'endpoint':endpoint,
                 'historical_qualification':'Real single-slot replay; 15-minute source scope complete, 1h/24h and historical training incomplete; no live-news or eligible burst claim'}
         atomic_json(root/('verification-result.json' if verify_only else 'result.json'),result);print('Real-data M06/M07/M08 PASS',root,flush=True)
+        return result
     finally:c.close()
 
 

@@ -71,6 +71,25 @@ def storage_health(c,result,*,admin=False):
     return result
 
 
+def plaintext_s3_blocked(c,timeout=5):
+    """Stage A gate: an application workload must NOT reach SeaweedFS's in-pod plaintext S3.
+
+    The rendered server also listens on 8333; the Service omits it, but only an
+    enforcing NetworkPolicy blocks direct pod-IP access. Resolve the headless name
+    to pod IPs and require every connection attempt to fail.
+    """
+    import socket
+    name=f'seaweedfs-headless.{c["namespace"]}.svc.{c["cluster_dns"]}'
+    addresses=sorted({x[4][0] for x in socket.getaddrinfo(name,8333,type=socket.SOCK_STREAM)})
+    if not addresses:raise ValueError('Cannot resolve SeaweedFS pod addresses; plaintext isolation unproven')
+    for address in addresses:
+        try:
+            with socket.create_connection((address,8333),timeout=timeout):
+                raise ValueError('Plaintext S3 port 8333 is reachable from an application workload')
+        except OSError:continue
+    return 'BLOCKED'
+
+
 def health(c,*,admin=False):
     from serving.config import Settings as Serving
     from serving.clickhouse.client import Client
@@ -85,6 +104,7 @@ def health(c,*,admin=False):
     for role in ('publisher','reader'):
         Client(Serving.environment(role)).query('SELECT 1 AS ok')
     if not admin:
+        result['seaweedfs_plaintext_8333']=plaintext_s3_blocked(c)
         from urllib.request import urlopen
         with urlopen(f'https://grafana.{c["namespace"]}.svc.{c["cluster_dns"]}:3000/api/health',timeout=10) as response:
             result['grafana']=json.load(response)['database']

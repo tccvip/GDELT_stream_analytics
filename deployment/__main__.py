@@ -119,6 +119,9 @@ def secrets(c,directory,execute):
         values[name]=data
     from .certificates import validate as validate_certificates
     validate_certificates(root,c)
+    verifier=base64.b64decode(values['gdelt-grafana-verifier']['username']).decode().strip()
+    if verifier.lower()=='admin' or not verifier:
+        raise ValueError('gdelt-grafana-verifier must be a dedicated least-privilege Grafana account, not admin')
     # Reuse the existing object-service role policy exactly; no new authorization scheme.
     from .settings import s3_identities
     keys={role:tuple(base64.b64decode(values['gdelt-object-'+role.lower()][k]).decode().removesuffix('\n')
@@ -138,9 +141,10 @@ def secrets(c,directory,execute):
     return {'action':'CREATED_OR_MATCHED' if execute else 'VALIDATED_ONLY','secrets':{k:list(v) for k,v in values.items()}}
 
 
-EPOCH_JOBS=('driver','ingestion','prepare','serving','probe','reference')
-PREREQUISITES={'serving':('gdelt-driver',),'reference':('gdelt-driver',)}
-EPOCH_COMPONENTS=('gdelt-initialize','gdelt-health','gdelt-ingestion','gdelt-prepare','gdelt-stage-contract','gdelt-reference')
+EPOCH_JOBS=('driver','ingestion','prepare','serving','probe','reference','verify')
+PREREQUISITES={'serving':('gdelt-driver',),'reference':('gdelt-driver',),
+               'verify':('gdelt-driver','gdelt-reference','gdelt-serving')}
+EPOCH_COMPONENTS=('gdelt-initialize','gdelt-health','gdelt-ingestion','gdelt-prepare','gdelt-stage-contract','gdelt-reference','gdelt-verify')
 
 
 def succeeded(c,name):
@@ -178,6 +182,27 @@ def job(c,mode,args):
     return kube(c,['create','-f','-','-o','json'],body=spec)
 
 
+def pod_record(x):
+    """Pod and per-container identity, status and timing; never environments or Secret data."""
+    owners=[o['name'] for o in x['metadata'].get('ownerReferences',[]) if o.get('kind')=='Job']
+    containers=[]
+    for v in x['status'].get('containerStatuses',[])+x['status'].get('initContainerStatuses',[]):
+        state=v.get('state',{});terminated=state.get('terminated') or v.get('lastState',{}).get('terminated') or {}
+        containers.append({'name':v.get('name'),'image':v.get('image'),'imageID':v.get('imageID'),'restartCount':v.get('restartCount'),
+            'state':next(iter(state),None),'startedAt':terminated.get('startedAt') or (state.get('running') or {}).get('startedAt'),
+            'finishedAt':terminated.get('finishedAt'),'exitCode':terminated.get('exitCode'),'reason':terminated.get('reason')})
+    return {'name':x['metadata']['name'],'uid':x['metadata']['uid'],'job':owners[0] if owners else None,
+            'component':x['metadata'].get('labels',{}).get('app.kubernetes.io/component'),'node':x['spec'].get('nodeName'),
+            'phase':x['status'].get('phase'),'startTime':x['status'].get('startTime'),'images':containers}
+
+
+def job_record(x):
+    status=x.get('status',{})
+    return {'name':x['metadata']['name'],'uid':x['metadata']['uid'],'startTime':status.get('startTime'),
+            'completionTime':status.get('completionTime'),'succeeded':status.get('succeeded',0),'failed':status.get('failed',0),
+            'conditions':[{k:v.get(k) for k in ('type','status','reason','lastTransitionTime')} for v in status.get('conditions',[])]}
+
+
 def contract_from_logs(c,text,output):
     """Recover the exact prepared contract bytes from a B1 prepare Job log; verify before writing."""
     import hashlib
@@ -206,7 +231,7 @@ def main(argv=None):
     r=sub.add_parser('render');r.add_argument('--output',type=Path,required=True)
     sub.add_parser('apply').add_argument('--execute',action='store_true')
     s=sub.add_parser('install-secrets');s.add_argument('--directory',required=True);s.add_argument('--execute',action='store_true')
-    for mode in ('initialize','health','driver','ingestion','prepare','serving','probe','reference'):
+    for mode in ('initialize','health','driver','ingestion','prepare','serving','probe','reference','verify'):
         j=sub.add_parser(mode);j.add_argument('--execute',action='store_true')
         if mode in ('ingestion','prepare','serving'):j.add_argument('arguments',nargs=argparse.REMAINDER)
     st=sub.add_parser('stage-contract');st.add_argument('--contract',type=Path,required=True);st.add_argument('--execute',action='store_true')
@@ -242,7 +267,7 @@ def main(argv=None):
                         if old and old['metadata'].get('labels',{}).get('gdelt.io/deployment')!=c['deployment_id']:
                             raise ValueError('Existing foreign resource: '+item['metadata']['name'])
                     result=kube(c,['apply','-f','-','-o','json'],body={'apiVersion':'v1','kind':'List','items':resources})
-            elif args.command in ('initialize','health','driver','ingestion','prepare','serving','probe','reference'):result=job(c,args.command,args)
+            elif args.command in ('initialize','health','driver','ingestion','prepare','serving','probe','reference','verify'):result=job(c,args.command,args)
             elif args.command=='stage-contract':
                 raw=args.contract.read_text();value=json.loads(raw)
                 from .contract import validate as validate_contract
@@ -279,15 +304,26 @@ def main(argv=None):
                     if r.returncode:raise RuntimeError('Log request failed')
                     sys.stdout.buffer.write(r.stdout);return 0
                 pods=kube(c,['get','pods','-o','json'])['items']
-                result={'deployment_id':c['deployment_id'],'config_sha256':fingerprint(c),'pods':[
-                    {'name':x['metadata']['name'],'uid':x['metadata']['uid'],'node':x['spec'].get('nodeName'),
-                     'phase':x['status'].get('phase'),'images':[{k:v.get(k) for k in ('name','image','imageID','restartCount')} for v in x['status'].get('containerStatuses',[])]} for x in pods]}
+                result={'deployment_id':c['deployment_id'],'config_sha256':fingerprint(c),'pods':[pod_record(x) for x in pods]}
                 if args.command=='recovery-assessment':result.update(state='MANUAL_FENCING_REVIEW_REQUIRED',owner_release='NEVER_AUTOMATIC',warning='Pod phase and expired claims do not prove remote executors stopped')
                 if args.command=='collect':
                     args.output.mkdir(parents=True,exist_ok=False)
+                    result['jobs']=[job_record(x) for x in kube(c,['get','jobs','-o','json'])['items']]
                     (args.output/'cluster-identities.json').write_bytes(canonical(result)+b'\n')
                     (args.output/'configuration.json').write_bytes(canonical(c)+b'\n')
-                    result={'output':str(args.output),'scope':'pod/node/image identities only; archive PVC evidence and reviewed logs separately'}
+                    # Job pod logs carry the prepare/probe/reference/verify result lines and
+                    # evidence digests; keep them before any Job is retired.
+                    logs=args.output/'logs';logs.mkdir()
+                    saved={}
+                    for pod in result['pods']:
+                        if not pod['job']:continue
+                        r=subprocess.run(['kubectl','--context',c['context'],'-n',c['namespace'],'logs',pod['name'],'--all-containers'],capture_output=True)
+                        if r.returncode:saved[pod['name']]='UNAVAILABLE';continue
+                        (logs/(pod['name']+'.log')).write_bytes(r.stdout)
+                        saved[pod['name']]=__import__('hashlib').sha256(r.stdout).hexdigest()
+                    (args.output/'logs.json').write_bytes(canonical(saved)+b'\n')
+                    result={'output':str(args.output),'pods':len(result['pods']),'jobs':len(result['jobs']),'job_logs':saved,
+                            'scope':'pod/container/job identities, status, timing and Job logs; epoch-volume evidence stays on the retained PVC'}
         print(json.dumps(result,sort_keys=True,indent=2));return 0
     except (ValueError,OSError,RuntimeError) as exc:
         p.exit(2,str(exc)+'\n')

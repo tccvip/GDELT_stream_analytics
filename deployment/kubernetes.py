@@ -225,9 +225,9 @@ def render(c):
     driver_job['spec']['template']['metadata']['labels']['app.kubernetes.io/component']='driver'
     driver_job['spec']['template']['metadata']['labels'][SPARK_DRIVER]='true'
     jobs={'driver':driver_job}
-    for mode,role in [('initialize','initializer'),('health','health'),('ingestion','ingestion'),('prepare','ingestion'),('serving','canonical'),('probe','canonical'),('reference','reference')]:
+    for mode,role in [('initialize','initializer'),('health','health'),('ingestion','ingestion'),('prepare','ingestion'),('serving','canonical'),('probe','canonical'),('reference','reference'),('verify','verifier')]:
         template,cont=application('driver',mode,role)
-        if mode in ('ingestion','prepare','serving','probe','reference'):
+        if mode in ('ingestion','prepare','serving','probe','reference','verify'):
             template['spec']['volumes']=[v for v in template['spec']['volumes'] if v['name']!='scratch']
             cont['volumeMounts']=[v for v in cont['volumeMounts'] if v['name']!='scratch']
             persistent(template,cont,'epoch','/work')
@@ -242,6 +242,11 @@ def render(c):
 
 def role_secrets(role):
     base={}
+    if role=='verifier':
+        # B2 verification: control-state reads, serving reader and the dedicated Grafana
+        # verifier only; no admin, object, Kafka or Spark credentials.
+        return {'gdelt-canonical':'/run/credentials/canonical','gdelt-clickhouse-reader':'/run/credentials/clickhouse-reader',
+                'gdelt-grafana-verifier':'/run/credentials/grafana-verifier'}
     if role=='reference':
         # Independent reference rebuild: SQL/catalog/object OWNER and Spark only;
         # no Kafka, ClickHouse or Grafana credentials.
@@ -273,10 +278,10 @@ def network_policies(resource,labels):
     clients=['driver','spark-worker','gdelt-initialize','gdelt-health','gdelt-ingestion','gdelt-prepare']
     def select(names):return {'podSelector':{'matchLabels':labels,'matchExpressions':[
         {'key':'app.kubernetes.io/component','operator':'In','values':names}]}}
-    for name,port,allowed in [('postgres',5432,[n for n in clients if n!='spark-worker']+['gdelt-reference']),
+    for name,port,allowed in [('postgres',5432,[n for n in clients if n!='spark-worker']+['gdelt-reference','gdelt-verify']),
         ('seaweedfs',8334,clients+['gdelt-reference']),
-        ('kafka',9093,[*clients,'kafka']),('clickhouse',8443,['driver','gdelt-initialize','gdelt-health','grafana']),
-        ('grafana',3000,['gdelt-health'])]:
+        ('kafka',9093,[*clients,'kafka']),('clickhouse',8443,['driver','gdelt-initialize','gdelt-health','grafana','gdelt-verify']),
+        ('grafana',3000,['gdelt-health','gdelt-verify'])]:
         policies.append(resource('NetworkPolicy','gdelt-'+name,{'podSelector':select([name])['podSelector'],'policyTypes':['Ingress'],
             'ingress':[{'from':[select(allowed)],'ports':[{'port':port,'protocol':'TCP'}]}]}))
         policies.append(resource('NetworkPolicy','gdelt-to-'+name,{'podSelector':select(allowed)['podSelector'],'policyTypes':['Egress'],
