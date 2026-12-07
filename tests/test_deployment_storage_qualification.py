@@ -81,6 +81,10 @@ class StorageKitTests(unittest.TestCase):
             self.assertIn(shlex.quote(image) + ' ' + ' '.join(shlex.quote(a) for a in spec['args']), self.script)
             self.assertIn(f"--user {spec['user']}:{spec['fs_group']}", self.script)
         self.assertIn('-e PGDATA=/var/lib/postgresql/data/pgdata', self.script)
+        # Docker copy-up must not replace fsGroup-style data-volume ownership (observed:
+        # SeaweedFS /data became root 0755 and the master could not start).
+        for target in ('/var/lib/postgresql/data', '/data', '/work'):
+            self.assertIn(f'dst={target},volume-nocopy=true"', self.script)
         self.assertIn('--entrypoint /usr/bin/weed', self.script)
         self.assertIn('-s3.port.https=8334', self.script)
         hba = (self.output / 'fixture/public/config/postgres/pg_hba.conf').read_text()

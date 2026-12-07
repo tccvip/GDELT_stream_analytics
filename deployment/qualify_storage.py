@@ -219,7 +219,7 @@ def script(output,root,run,plan,context):
   {subpath('app-secrets','trust','/run/trust')} \\
   {subpath('app-secrets','credentials-'+role,'/run/credentials')} \\
   --tmpfs /run/gdelt:uid=10001,gid=10001,mode=0700,size=16m \\
-  --mount "type=volume,src=$run-work,dst=/work" \\
+  --mount "type=volume,src=$run-work,dst=/work,volume-nocopy=true" \\
   --mount "type=bind,src=$root/results,dst=/evidence" \\
   "$application_id" python -m deployment.qualify_storage native --step {step} \\
   --fixture /qualification --output /evidence > "$root/results/{step}.log" 2>&1'''
@@ -288,6 +288,8 @@ cleanup() {{
 trap cleanup EXIT
 for volume in {volume_names}; do docker volume create --label gdelt.io/qualification="$run" "$volume" >/dev/null; done
 # Reproduce Kubernetes Secret ownership (root:fsGroup, 0440) and fsGroup data volumes.
+# Data volumes are later mounted with volume-nocopy: Docker's copy-up would otherwise
+# replace the volume root's ownership with the image directory's (PVCs have no copy-up).
 docker run --rm --pull never --name "$run-setup" --label gdelt.io/qualification="$run" --network none --user 0 \\
   --mount "type=bind,src=$root/fixture,dst=/qualification,readonly" \\
   --mount "type=volume,src=$run-postgres-secrets,dst=/target/postgres" \\
@@ -301,7 +303,7 @@ docker network create --internal --label gdelt.io/qualification="$run" "$run" > 
 docker run -d --pull never --name "$run-postgres" --label gdelt.io/qualification="$run" \\
   --network "$run" --network-alias {q(aliases['postgres'])} --network-alias {q(aliases['postgres_mismatch'])} \\
   --user {pg['user']}:{pg['fs_group']} --cap-drop ALL --security-opt no-new-privileges --memory 512m --cpus 1 \\
-  --mount "type=volume,src=$run-postgres-data,dst=/var/lib/postgresql/data" \\
+  --mount "type=volume,src=$run-postgres-data,dst=/var/lib/postgresql/data,volume-nocopy=true" \\
   {subpath('postgres-secrets','admin','/run/admin')} \\
   {subpath('postgres-secrets','tls','/run/tls')} \\
   --mount "type=bind,src=$root/fixture/public/config/postgres,dst=/run/pg-config,readonly" \\
@@ -311,7 +313,7 @@ docker run -d --pull never --name "$run-seaweedfs" --label gdelt.io/qualificatio
   --network "$run" --network-alias {q(aliases['seaweedfs'])} \\
   --user {sw['user']}:{sw['fs_group']} --cap-drop ALL --security-opt no-new-privileges --memory 768m --cpus 1 \\
   --workdir {q(sw['working_dir'])} --entrypoint {q(sw['command'][0])} \\
-  --mount "type=volume,src=$run-seaweedfs-data,dst=/data" \\
+  --mount "type=volume,src=$run-seaweedfs-data,dst=/data,volume-nocopy=true" \\
   {subpath('seaweedfs-secrets','s3','/run/s3')} \\
   {subpath('seaweedfs-secrets','tls','/run/tls')} \\
   --mount "type=bind,src=$root/fixture/public/config/seaweedfs,dst=/etc/seaweedfs,readonly" \\
