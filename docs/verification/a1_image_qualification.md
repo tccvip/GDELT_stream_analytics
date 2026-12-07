@@ -328,3 +328,70 @@ docker volume rm gdelt-a1k-289e9d79ec8f-secrets gdelt-a1k-289e9d79ec8f-master gd
 ```
 
 Registry publication: **NOT DONE**.
+
+## Final image with full initializer and Stage A material — 2026-12-07
+
+This supersedes `4421bb4` / `sha256:1cb8a0fe…` as the Stage A candidate. Packaged
+changes: `deployment/material.py`, `deployment/qualify_initializer.py`, and the
+`cloud.xml` hardening in `deployment/kubernetes.py`. `ingestion/`, `storage/`,
+`processing/`, the dependency and runtime pins and the bridge are unchanged
+(artifact `8ed97716…6575`). Even so, all three native qualifications were repeated on
+the new image identity.
+
+| Item | Value |
+|---|---|
+| Source revision | `2135e4bf34d3cb187ea9be409960ba9e4239c6be` |
+| Image (local ID) | `sha256:f5e289838a5f58b530fe45118670a8900471c1f024e836342da13efecec735d6`; lineage PASS (A1 parent, 10-layer prefix) |
+| Storage | `gdelt-a1s-dbee64d61a54` (`stage-a-storage-20261207T151236Z`): **PASS**. Same checks and values as before; revision `2135e4b` in the image |
+| Full initializer | `gdelt-a1i-8cdaeb001271` (`stage-a-initializer-20261207T151316Z`): **PASS**, detailed below |
+| Spark Standalone | `gdelt-a1k-09b66dc3fde6` (`stage-a-spark-20261207T151557Z`): **PASS**. Two workers registered; probe on two hostnames; executors on 172.18.0.3 and 172.18.0.4; wrong secret `Authentication failed` |
+
+**Full initializer results** (real `deployment.node initialize`; services
+PostgreSQL 16.10, SeaweedFS 4.53, Kafka 3.9.1 `sha256:4ceccc57…`, ClickHouse 25.8.4.13
+`sha256:c48c1ed0…`):
+
+- **initialize:** READY.
+- **PostgreSQL:** TLSv1.3. Roles `m04_{control,catalog,ingestion,canonical}` (login) and
+  `m04_{worker,readonly}` (no login). Databases `control`/`iceberg` with the expected
+  owners. 10 control tables. The `grants.sql` privilege matrix matched. Four role logins
+  passed. Marker READY with this configuration's fingerprint.
+- **SeaweedFS:** three buckets over HTTPS. BRONZE→curated and READER→bronze both
+  refused with `AccessDenied`.
+- **Kafka:** three topics × 3 partitions, retention 604800000 ms. ACLs exactly the 14
+  `kafka_acls()` bindings. Producer write and consumer read passed. Producer topic
+  creation and consumer write both refused with `TOPIC_AUTHORIZATION_FAILED`.
+- **ClickHouse:** `gdelt_serving` with 14 tables/views; users `m07_publisher` and
+  `m08_reader` (sha256_password). Reader insert refused with `497 ACCESS_DENIED`. Ports
+  8123, 9000, 9004, 9005 and 9009 CLOSED.
+- **READY rerun:** read-only health (`HEALTHY_DEPENDENCIES_ONLY`).
+- **Changed configuration** (retention changed): refused (`ValueError`, exit 1).
+- **After both reruns:** all 11 fingerprints unchanged (role verifiers, database and
+  table OIDs, buckets, probe ETag, topic IDs, ACLs, configs, end offsets, ClickHouse
+  tables, grants).
+
+**First full-initializer run, retained as evidence:** `gdelt-a1i-b1380391a3d8` at
+`93c9f22` (`stage-a-initializer-20261207T151044Z`). It reported PASS, but inspection
+found three **false negative checks** and one **real hardening gap**:
+- A destroyed temporary AdminClient (`_DESTROY`) was counted as a topic-creation denial.
+- A READER denial was really an unmapped credential (`ValueError`).
+- An unclassified ClickHouse error was counted as a permission denial.
+- ClickHouse MySQL (9004), PostgreSQL (9005) and interserver HTTP (9009) listeners were
+  open in plaintext.
+
+`2135e4b` closed those listeners in the rendered `cloud.xml` and made every negative
+check require the specific denial. That first run is not evidence of authorization
+behaviour.
+
+**Stage A material:** `deployment.material` generated and validated a stage-a profile
+rehearsal: 25 generated Secrets, 144 public roots, truststore alias
+`gdelt-internal-ca`, install-time validation PASS, `install-secrets` plan
+`VALIDATED_ONLY`, owner-only permissions. Only value-free evidence is retained, in
+`.local-data/deployment/stage-a-material-rehearsal-20261207/`. Incident: during the
+rehearsal's leak scan, an unsafe `grep` invocation echoed the rehearsal private keys into
+the session's tool output. That throwaway material was deleted immediately, was never
+installed, and must not be reused. Real Stage A material must be generated fresh by the
+owner.
+
+Limitations: one host (container hostnames, not nodes); no Kubernetes scheduling,
+NetworkPolicy, CSI or in-cluster DNS. SeaweedFS plaintext 8333 is still LISTENING in the
+pod (open hardening item). Registry publication: **NOT DONE**.

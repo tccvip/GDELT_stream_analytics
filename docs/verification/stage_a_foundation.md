@@ -496,3 +496,13 @@ passed. kubeconform: **71/71 valid**. The final image qualifications are in the
 [A1 record](a1_image_qualification.md#final-local-image-for-stage-a--2026-12-07).
 Live Kubernetes behaviour remains **PENDING CLOUD VERIFICATION**; see the roadmap's
 [status section](../planning/minimum_cloud_implementation.md#8-implementation-status--2026-12-07).
+
+### Full initializer and Stage A material — 2026-12-07
+
+Commits `93c9f22` (material generator, initializer kit) and `2135e4b` (ClickHouse
+HTTPS-only listeners, specific-denial checks). Deployment suites at `2135e4b`:
+**128 passed, 1 opt-in skipped**, including `test_deployment_material.py` (11) and
+`test_deployment_initializer_qualification.py` (7). kubeconform 1.34.1: **71/71 valid**.
+Native results for the final image `sha256:f5e28983…`, including the retained first
+initializer run and its false-pass findings, are in the
+[A1 record](a1_image_qualification.md#final-image-with-full-initializer-and-stage-a-material--2026-12-07).

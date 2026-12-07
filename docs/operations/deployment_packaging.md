@@ -14,8 +14,8 @@ frontend, shared storage bootstrap helpers and the native storage qualification 
 are implemented and offline-tested. The clean committed overlay build and the native
 Silver/Gold storage gate **PASSED** locally at `f5d6df7` (run `gdelt-a1s-df5436c550ef`,
 after one recorded kit defect was fixed). The **final Stage A candidate** is
-`sha256:1cb8a0fe…8b03` from `4421bb4`, which passed both the storage and Spark Standalone
-qualifications ([record](../verification/a1_image_qualification.md#final-local-image-for-stage-a--2026-12-07)).
+`sha256:f5e28983…35d6` from `2135e4b`, which passed the storage, full-initializer and
+Spark Standalone qualifications ([record](../verification/a1_image_qualification.md#final-image-with-full-initializer-and-stage-a-material--2026-12-07)).
 Registry publication is **NOT DONE**. See [§ Source integrity](#source-integrity-exported-bytes-must-be-exactly-head-a1-2026-12-07),
 [§5](#5-native-canonical-storage-qualification-owner-executed) and the
 [qualification record](../verification/a1_image_qualification.md#a1-source-integrity-and-native-storage-qualification--2026-12-07).
@@ -406,6 +406,44 @@ Before starting containers it checks the image's recorded revision and artifact
 against the committed HEAD. It uses the same 3.5 GiB memory guard and an internal
 network, publishes no ports and never pulls. Containers are separate hostnames on one
 host, **not** separate nodes: two-node placement remains a cluster gate.
+
+## 7. Full deployment initializer qualification (same image)
+
+`deployment.qualify_initializer` runs the **real** `python -m deployment.node initialize`
+(`deployment.initialize.initialize`), exactly as the Kubernetes initialize Job does,
+against isolated PostgreSQL, SeaweedFS, Kafka 3.9.1 (mTLS, StandardAuthorizer ACLs) and
+ClickHouse 25.8.4.13 (HTTPS only). It uses the rendered arguments and configuration and
+test-profile material from the shared `deployment.material` generator.
+
+```bash
+.venv/bin/python -B -m deployment.qualify_initializer prepare --output .local-data/deployment/stage-a-initializer-<id> \
+  --expected-revision <committed HEAD> --artifact <processing artifact>
+bash .local-data/deployment/stage-a-initializer-<id>/run-native.sh <application image ID>
+```
+
+Sequence:
+1. A readiness wait.
+2. **initialize** (must report READY).
+3. **check-initial**: PostgreSQL TLS, roles, databases and owners, control tables, the
+   grant matrix from `grants.sql`, role logins and the READY marker; S3 buckets, the
+   BRONZE→curated and READER→bronze writes refused with `AccessDenied`; the three topics
+   with configured partitions and retention, ACLs equal to `kafka_acls()`, producer write,
+   consumer read, producer topic creation and consumer write refused with
+   `TOPIC_AUTHORIZATION_FAILED`; ClickHouse schema, users and grants, reader insert
+   refused with `ACCESS_DENIED`, every plaintext listener (8123/9000/9004/9005/9009)
+   closed. It records value-free fingerprints (password verifier hashes, database/table
+   OIDs, bucket creation times, a probe object's ETag, topic IDs, ACLs, configs, end
+   offsets, ClickHouse table UUIDs and modification times, grants).
+4. **initialize again**: must take the READY path and report read-only health.
+5. **initialize with a changed configuration** (one valid field changed): must be
+   refused.
+6. **check-after**: all fingerprints must be identical.
+
+Negative checks pass only on the specific denial: a local client error such as
+`_DESTROY` or a missing credential never counts. Same 3.5 GiB guard, internal network,
+no published ports, no pulls; every image-declared volume path is mounted, so no
+anonymous volumes are left. Kafka heap is 512m instead of the rendered 1g (recorded
+deviation).
 
 ## Verification record and remaining gates
 
