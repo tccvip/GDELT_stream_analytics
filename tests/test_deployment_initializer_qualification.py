@@ -110,3 +110,28 @@ class InitializerSummaryTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class DenialSemanticsTests(unittest.TestCase):
+    """A negative check passes only on the specific authorization denial (lesson: _DESTROY is not a denial)."""
+
+    def test_only_broker_authorization_errors_count(self):
+        from confluent_kafka import KafkaError, KafkaException
+        def fail(code):
+            def call():raise KafkaException(KafkaError(code))
+            return call
+        self.assertEqual(kit.authorization_error(fail(KafkaError.TOPIC_AUTHORIZATION_FAILED))['name'], 'TOPIC_AUTHORIZATION_FAILED')
+        self.assertEqual(kit.authorization_error(fail(KafkaError.CLUSTER_AUTHORIZATION_FAILED))['name'], 'CLUSTER_AUTHORIZATION_FAILED')
+        for code in (KafkaError._DESTROY, KafkaError._TIMED_OUT, KafkaError._TRANSPORT):
+            with self.assertRaisesRegex(AssertionError, 'Expected an authorization denial'):
+                kit.authorization_error(fail(code))
+        with self.assertRaisesRegex(AssertionError, 'unexpectedly succeeded'):
+            kit.authorization_error(lambda: None)
+
+    def test_rendered_clickhouse_exposes_only_https(self):
+        from test_deployment_foundation import configuration
+        from deployment.qualify_storage import configmap
+        xml = configmap(render(configuration())['foundation']['items'], 'gdelt-clickhouse')['cloud.xml']
+        for listener in ('http_port', 'tcp_port', 'mysql_port', 'postgresql_port', 'interserver_http_port'):
+            self.assertIn(f'<{listener} remove="1"/>', xml)
+        self.assertIn('<https_port>8443</https_port>', xml)

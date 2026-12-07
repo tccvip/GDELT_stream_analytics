@@ -170,7 +170,10 @@ def render(c):
     ch=container('clickhouse','clickhouse',101);p=pod('clickhouse',ch,101);persistent(p,ch,'clickhouse','/var/lib/clickhouse')
     mount_secret(p['spec'],ch,'gdelt-clickhouse-tls','/run/tls')
     mount_secret(p['spec'],ch,'gdelt-clickhouse-admin','/run/admin')
-    xml='''<clickhouse><http_port remove="1"/><tcp_port remove="1"/><https_port>8443</https_port>
+    # Only HTTPS 8443: the default MySQL/PostgreSQL wire and interserver HTTP listeners are
+    # plaintext (observed open in native qualification) and unused by this single node.
+    xml='''<clickhouse><http_port remove="1"/><tcp_port remove="1"/><mysql_port remove="1"/>
+<postgresql_port remove="1"/><interserver_http_port remove="1"/><https_port>8443</https_port>
 <listen_host>0.0.0.0</listen_host><openSSL><server><certificateFile>/run/tls/tls.crt</certificateFile>
 <privateKeyFile>/run/tls/tls.key</privateKeyFile><disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols></server></openSSL>
 <logger><level>warning</level><console>true</console></logger></clickhouse>'''

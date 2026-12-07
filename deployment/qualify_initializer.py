@@ -249,11 +249,17 @@ def kafka_clients(c):
     return config('producer'),config('consumer')
 
 
-def authorization_error(call):
+DENIED=('TOPIC_AUTHORIZATION_FAILED','CLUSTER_AUTHORIZATION_FAILED')
+
+
+def authorization_error(call,expected=DENIED):
+    """Only a broker authorization denial counts; local client errors such as _DESTROY do not."""
     from confluent_kafka import KafkaException
     try:call()
     except KafkaException as exc:
-        error=exc.args[0];return {'code':error.code(),'name':error.name()}
+        error=exc.args[0]
+        if error.name() not in expected:raise AssertionError('Expected an authorization denial, got '+error.name())
+        return {'code':error.code(),'name':error.name()}
     raise AssertionError('Operation unexpectedly succeeded')
 
 
@@ -304,7 +310,15 @@ def inspect(c,phase,output):
     fingerprints={'postgres_role_verifiers':digest([(r[0],r[2]) for r in roles]),'postgres_database_oids':digest(databases),
                   'postgres_table_oids':digest(tables)}
     # ------------------------------------------------------------------ SeaweedFS
-    def objects(role):return Objects(Settings.environment(),role=role).client
+    def objects(role):
+        if role=='READER':  # configure() maps only ADMIN/BRONZE/OWNER; read the mounted reader identity directly
+            import boto3
+            from botocore.config import Config
+            folder=Path('/run/credentials/object-reader');settings=Settings.environment()
+            return boto3.client('s3',endpoint_url=settings.endpoint,region_name=settings.region,
+                                aws_access_key_id=(folder/'access-key').read_text(),aws_secret_access_key=(folder/'secret-key').read_text(),
+                                config=Config(s3={'addressing_style':'path'},retries={'max_attempts':1}))
+        return Objects(Settings.environment(),role=role).client
     buckets=objects('ADMIN').list_buckets()['Buckets']
     if sorted(b['Name'] for b in buckets)!=sorted(BUCKETS):raise AssertionError('Buckets differ')
     probe='qualification/initializer-probe'
@@ -314,6 +328,7 @@ def inspect(c,phase,output):
         try:objects(role).put_object(Bucket=bucket,Key=probe+'-denied',Body=b'x')
         except Exception as exc:denied[f'{role}->{bucket}']=getattr(exc,'response',{}).get('Error',{}).get('Code',type(exc).__name__)
         else:raise AssertionError(f'{role} unexpectedly wrote {bucket}')
+        if denied[f'{role}->{bucket}']!='AccessDenied':raise AssertionError(f'{role}->{bucket} failed without an S3 AccessDenied')
     head=objects('OWNER').head_object(Bucket='gdelt-bronze',Key=probe)
     result['seaweedfs']={'endpoint':Settings.environment().endpoint,'buckets':sorted(b['Name'] for b in buckets),'denied_writes':denied}
     fingerprints['s3_buckets']=digest(sorted((b['Name'],b['CreationDate']) for b in buckets));fingerprints['s3_probe_etag']=head['ETag']
@@ -350,11 +365,15 @@ def inspect(c,phase,output):
         if message is None or message.value()!=b'probe':raise AssertionError('Consumer principal could not read the probe record')
     finally:consumer.close()
     from confluent_kafka.admin import AdminClient
-    denials={'producer_create_topic':authorization_error(lambda:AdminClient(producer_config).create_topics(
-                 [NewTopic(c['topic_prefix']+'.unauthorized',1,1)])[c['topic_prefix']+'.unauthorized'].result(30))}
+    producer_admin=AdminClient(producer_config)  # kept alive until its future resolves
+    unauthorized=c['topic_prefix']+'.unauthorized'
+    denials={'producer_create_topic':authorization_error(
+        lambda:producer_admin.create_topics([NewTopic(unauthorized,1,1)])[unauthorized].result(30))}
+    if unauthorized in admin.list_topics(timeout=15).topics:raise AssertionError('Producer created a topic')
     blocked=Producer({**consumer_config,'acks':'all'});failures=[]
     blocked.produce(names[0],value=b'denied',callback=lambda e,m:failures.append(e));blocked.flush(30)
     if not failures or failures[0] is None:raise AssertionError('Consumer principal unexpectedly wrote a topic')
+    if failures[0].name()!='TOPIC_AUTHORIZATION_FAILED':raise AssertionError('Consumer write failed without an authorization denial')
     denials['consumer_produce']={'code':failures[0].code(),'name':failures[0].name()}
     result['kafka']={'cluster_id':meta.cluster_id,'topics':partitions,'retention_ms':configs,'acls':len(actual),
                      'topic_ids':ids,'end_offsets':end,'denials':denials,'tls':'mTLS principals'}
@@ -369,16 +388,18 @@ def inspect(c,phase,output):
     if [u['name'] for u in users]!=['m07_publisher','m08_reader']:raise AssertionError('ClickHouse serving users missing')
     reader=Client(Serving.environment('reader'));reader.query('SELECT count() AS n FROM active_releases')
     try:reader.execute("INSERT INTO status VALUES ('x',1,'g',false,'t','s')")
-    except Exception as exc:reader_insert=type(exc).__name__
+    except Exception as exc:reader_insert=str(exc)
     else:raise AssertionError('Read-only reader unexpectedly inserted')
+    if not any(x in reader_insert for x in ('READONLY','ACCESS_DENIED',' 164 ',' 497 ')):
+        raise AssertionError('Reader insert failed without a ClickHouse permission denial')
     Client(Serving.environment('publisher')).query('SELECT count() AS n FROM status')
     import socket
     plaintext={}
-    # 8123/9000 are removed by the rendered cloud.xml (required closed); other protocol ports are observed only.
+    # The rendered cloud.xml removes every plaintext listener: HTTP, native, MySQL, PostgreSQL, interserver.
     for port in (8123,9000,9004,9005,9009):
         try:socket.create_connection((f'clickhouse.{c["namespace"]}.svc.{c["cluster_dns"]}',port),timeout=5).close();plaintext[port]='OPEN'
         except OSError:plaintext[port]='CLOSED'
-    if 'OPEN' in (plaintext[8123],plaintext[9000]):raise AssertionError('ClickHouse HTTP/native plaintext listener is open')
+    if 'OPEN' in plaintext.values():raise AssertionError('A ClickHouse plaintext listener is open')
     result['clickhouse']={'url':admin_ch.settings.url,'database':admin_ch.settings.database,'tables':[t['name'] for t in tables],
                           'users':users,'reader_insert_refused':reader_insert,'plaintext_ports':plaintext}
     fingerprints.update(clickhouse_tables=digest([(t['name'],t['uuid'],t['metadata_modification_time']) for t in tables]),
