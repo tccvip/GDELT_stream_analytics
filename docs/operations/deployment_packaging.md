@@ -13,7 +13,10 @@ Cloud execution and Stages B–E remain separate approval gates. The image is bu
 frontend, shared storage bootstrap helpers and the native storage qualification kit
 are implemented and offline-tested. The clean committed overlay build and the native
 Silver/Gold storage gate **PASSED** locally at `f5d6df7` (run `gdelt-a1s-df5436c550ef`,
-after one recorded kit defect was fixed); registry publication is **NOT DONE**. See [§ Source integrity](#source-integrity-exported-bytes-must-be-exactly-head-a1-2026-12-07),
+after one recorded kit defect was fixed). The **final Stage A candidate** is
+`sha256:1cb8a0fe…8b03` from `4421bb4`, which passed both the storage and Spark Standalone
+qualifications ([record](../verification/a1_image_qualification.md#final-local-image-for-stage-a--2026-12-07)).
+Registry publication is **NOT DONE**. See [§ Source integrity](#source-integrity-exported-bytes-must-be-exactly-head-a1-2026-12-07),
 [§5](#5-native-canonical-storage-qualification-owner-executed) and the
 [qualification record](../verification/a1_image_qualification.md#a1-source-integrity-and-native-storage-qualification--2026-12-07).
 

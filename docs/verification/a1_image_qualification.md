@@ -289,3 +289,42 @@ docker volume rm gdelt-a1s-df5436c550ef-postgres-data gdelt-a1s-df5436c550ef-sea
 ```
 
 Registry publication: **NOT DONE** (no registry selected or authorized).
+
+## Final local image for Stage A — 2026-12-07
+
+Built once, after the local roadmap work was complete and committed. It supersedes
+`f5d6df7` / `sha256:9afa7ae6…` as the deployment candidate, because packaged source
+changed in `deployment/*.py` and `serving/real.py`. `ingestion/`, `storage/`,
+`processing/`, the requirements, the runtime pins and the JVM bridge are unchanged, so
+the processing artifact is identical. An earlier build attempt at `b07fee2`
+(`stage-a-storage-20261207T144000Z`) was interrupted by the owner, was `CANCELED`
+during the probe and produced no image; it is retained but is not evidence.
+
+| Item | Value |
+|---|---|
+| Source revision / artifact | `4421bb4b2eddb6c70bc258f50f8d8947818fecb0` / `8ed97716ff36188a8f74e946a8b4bf8f2f50399bc792ef16f347eddd66314575` |
+| Image (local ID) | `sha256:1cb8a0fe8d621d31c6af8ffe6572213e6b40fc364e2e15a53c0fb456da2c8b03`, tag `gdelt-a1s-d78467194370:source-overlay`; parent unchanged, 10-layer prefix (lineage PASS) |
+| Storage qualification | `.local-data/deployment/stage-a-storage-20261207T144941Z/results/result.json`: **PASS** (setup, bootstrap, register, write, verify). Same checks as the earlier run: TLSv1.3 and the five refusals, Silver 12/0/3/4/5, all hand-calculated Gold values, JdbcCatalog plus S3FileIO, identical read-back after restart, 8 tables, 8 metadata files, 8 manifest lists, 7 data files, fingerprinted class locations, revision `4421bb4` inside the image |
+| Spark Standalone qualification | `.local-data/deployment/stage-a-spark-20261207T145220Z/results/result.json`: **PASS**. Image identity; two workers registered with the rendered auth settings (`SecurityManager: authentication enabled`); probe tasks on two worker hostnames; executors 0 and 1 on two worker IPs read from the real master/worker JSON pages; a driver with a wrong secret failed with `Authentication failed` |
+
+Commands:
+
+```bash
+.venv/bin/python -B -m deployment.qualify_storage prepare --output .local-data/deployment/stage-a-storage-20261207T144941Z
+bash .local-data/deployment/stage-a-storage-20261207T144941Z/run-native.sh --all     # exit 0
+.venv/bin/python -B -m deployment.qualify_spark prepare --output .local-data/deployment/stage-a-spark-20261207T145220Z \
+  --expected-revision 4421bb4b2eddb6c70bc258f50f8d8947818fecb0 --artifact 8ed97716ff36188a8f74e946a8b4bf8f2f50399bc792ef16f347eddd66314575
+bash .local-data/deployment/stage-a-spark-20261207T145220Z/run-native.sh sha256:1cb8a0fe8d621d31c6af8ffe6572213e6b40fc364e2e15a53c0fb456da2c8b03   # exit 0
+```
+
+Limitations: all containers ran on one host, so these are distinct hostnames, not
+nodes. AES-GCM RPC encryption is configured but was not separately observed in the
+logs. Driver and executor memory were 1g. Plaintext S3 port 8333 is LISTENING in the
+pod (open hardening item). Retained volumes can be removed after review with:
+
+```bash
+docker volume rm gdelt-a1s-d78467194370-postgres-data gdelt-a1s-d78467194370-seaweedfs-data gdelt-a1s-d78467194370-postgres-secrets gdelt-a1s-d78467194370-seaweedfs-secrets gdelt-a1s-d78467194370-app-secrets gdelt-a1s-d78467194370-work
+docker volume rm gdelt-a1k-289e9d79ec8f-secrets gdelt-a1k-289e9d79ec8f-master gdelt-a1k-289e9d79ec8f-worker-0 gdelt-a1k-289e9d79ec8f-worker-1 gdelt-a1k-289e9d79ec8f-driver gdelt-a1k-289e9d79ec8f-denied
+```
+
+Registry publication: **NOT DONE**.

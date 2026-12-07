@@ -415,3 +415,49 @@ successor and recovery recommendations remain review references, while the first
 bounded execution deliberately stops short of adopting a permanent successor
 strategy or claiming operational/restore qualification. This plan is ready for
 **A1 implementation approval**, not authorization to implement or deploy now.
+
+## 8. Implementation status — 2026-12-07
+
+Status record only; the task definitions and acceptance criteria above are unchanged.
+Vocabulary: NOT STARTED, IMPLEMENTED, LOCALLY VERIFIED, PENDING CLOUD VERIFICATION,
+ACCEPTED, BLOCKED, DEFERRED. **No task is ACCEPTED**: every Stage A/B acceptance
+criterion above names cluster evidence. Earlier working labels map to these tasks:
+"C4 source integrity" is part of **A1**; the earlier "B2" verify/Grafana/collect work is
+**B3/B4** and **A6**.
+
+**Final local image:** `sha256:1cb8a0fe8d621d31c6af8ffe6572213e6b40fc364e2e15a53c0fb456da2c8b03`,
+built from committed `4421bb4`, processing artifact `8ed97716…6575`. Not pushed: there
+is no registry digest yet.
+
+| Task | Status | Implementation | Local evidence | Remaining for acceptance |
+|---|---|---|---|---|
+| A1 Pinned runtime package | LOCALLY VERIFIED; PENDING CLOUD VERIFICATION | `deployment/package.py`, `stage_image.py` (exact-HEAD export, digest-pinned frontend), `runtime.py` | Final image: storage run `gdelt-a1s-d78467194370` PASS, Spark Standalone run `gdelt-a1k-289e9d79ec8f` PASS ([record](../verification/a1_image_qualification.md)); packaging tests | Registry digest; same digest on two independent nodes |
+| A2 Minimal cluster resources | IMPLEMENTED; static only | `deployment/kubernetes.py` | kubeconform 1.34.1: 71/71 valid at `4421bb4`; rendering tests | Live scheduling, anti-affinity on two nodes, CSI/PVC, CNI policy enforcement |
+| A3 Deployment configuration | LOCALLY VERIFIED; PENDING CLOUD VERIFICATION | `storage/spark_config.py`, `deployment/node.py` | Option tests; Spark kit ran the rendered `spark.json` (auth, ports, driver alias) | Pod-IP binding and RPC across nodes |
+| A4 Private authenticated connectivity | LOCALLY VERIFIED; PENDING CLOUD VERIFICATION | `ingestion/publisher/security.py`, Kafka call sites, `deployment/node.py` | Native Kafka mTLS/ACL kit v7; PostgreSQL verify-full and S3 HTTPS positive/negative in the storage runs; Spark wrong-secret `Authentication failed` | In-cluster mTLS/TLS, role denials, NetworkPolicy enforcement |
+| A5 Guarded initialize/preflight/health | IMPLEMENTED; storage part LOCALLY VERIFIED | `deployment/initialize.py`, `__main__.py` preflight | Shared `check_fresh_storage`/`initialize_storage`/`storage_health` ran natively in the storage runs; guard tests | Full initializer (Kafka topics/ACLs, ClickHouse) against fresh services; preflight on a real context; READY rerun; plaintext-8333 health gate |
+| A6 Basic failure/evidence procedure | IMPLEMENTED; unit-tested | `collect` (Job/pod/container status, exit codes, timing, pod IPs, Job logs), evidence manifests, `recovery-assessment` | `tests/test_deployment_verification.py` | Live collection before Job retirement; PVC evidence export |
+| B1 Freeze bounded cloud inputs | IMPLEMENTED; LOCALLY VERIFIED | `serving/real.py` `prepare_deployment`, `prepare -- real-slot`, `contract-from-logs`, prepared-contract staging | `tests/test_real_prepare.py`; native broker offset check | Real-slot acquisition, prepare and staging in the cluster |
+| B2 Execute existing pipeline | IMPLEMENTED; PENDING CLOUD VERIFICATION | Driver Job (existing M06) plus executor-placement evidence | Canonical M06 path: earlier local E2E and real-slot evidence; placement reader validated on real Spark JSON in the Spark kit | Completed driver; all sources complete; executors on two distinct nodes |
+| B3 Independent correctness and publication | IMPLEMENTED; PENDING CLOUD VERIFICATION | `reference` Job (canonical `processing.batch.reference`), M07 `serving` Job, verify Job reader digests | Reference/M07 local evidence; Job ordering and access tests | Reference PASS and verified publication in the cluster |
+| B4 Grafana and repeated read/retry | IMPLEMENTED; PENDING CLOUD VERIFICATION | Verify Job (Grafana API panels via verifier account), `verify -- retry` comparison | M07 partial-staging/resume fixtures (`serving/tests/test_publication.py`); retry-comparison tests | Deployed Grafana panels, browser check via port-forward, retry UNCHANGED |
+| C1 Supervised acquisition | NOT STARTED | — | — | Note: the deployment `ingestion` Job's `incremental`/`replay` publish directly to the topics, outside Bronze/B1; do not use them for Stage B (B1 exclusivity would fail closed) |
+| C2 Frozen planner/admission | NOT STARTED | B1 is single-slot only | — | — |
+| C3 Successor continuity qualification | NOT STARTED | — | — | — |
+| C4 Serialized completion/publication | NOT STARTED | Epoch-volume Job serialization exists for one epoch only | — | — |
+| C5 Deployment-aware recovery | NOT STARTED | `recovery-assessment` only (manual fencing); `recover-fixture` is not cloud recovery | — | — |
+| D1 Progress/health evidence | NOT STARTED | Groundwork: run records, batch evidence, `collect` | — | — |
+| D2 Resource and storage observation | NOT STARTED | — | — | — |
+| D3 Backup/restore | NOT STARTED | — | — | — |
+| D4 Run/restart procedures | NOT STARTED | Partial operator commands (`status`, `logs`, `collect`) | — | — |
+| E1–E5 Phase 6 readiness | NOT STARTED | Specifications only (`docs/planning/phase6/`) | — | Separate readiness decision after Stage B–D |
+
+Open hardening item, not a Stage B blocker unless the live gate fails: the rendered
+SeaweedFS arguments open plaintext S3 port 8333 in the pod (observed LISTENING
+locally). No Service or NetworkPolicy exposes it, but that is protection only under
+an enforcing CNI, which the `health` Job's `seaweedfs_plaintext_8333: BLOCKED` gate
+must show in the cluster.
+
+**Readiness:** local preparation for Stage A and the first Stage B execution is
+complete. Remaining work is cloud-only: provisioning (separate approval), registry
+publication of this image, then the Stage A gates and Stage B tasks in their order.

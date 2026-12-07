@@ -474,3 +474,25 @@ gate) and evidence persistence on a real CSI volume are PENDING STAGE A/B.** The
 application source changed after A1, so a fresh overlay must be built from the new
 committed revision (with the A1 source-integrity checks) before any cluster use. Registry publication
 remains NOT DONE.
+
+### Roadmap reconciliation additions — 2026-12-07
+
+- **B2:** the driver Job records executor placement; `verify` requires executors on two distinct worker hosts; `collect` records pod IPs.
+- **B4:** `verify -- retry` compares a post-retry verification with the first.
+- **A1/A3:** `deployment.qualify_spark` adds a local same-image Standalone check.
+
+Commands at `4421bb4`, with logs in `.local-data/deployment/roadmap-reconciliation-20261207/`:
+
+```bash
+env -u RUN_M05_SPARK -u RUN_B1_KAFKA PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B -m unittest discover -s tests -p 'test_deployment*.py' -v
+kubeconform -strict -summary -output json -kubernetes-version 1.34.1 .local-data/deployment/roadmap-reconciliation-20261207/resources.json
+```
+
+Results: deployment suites **109 passed, 1 opt-in skipped**. `test_real_prepare` 10
+(1 opt-in skipped), ingestion 20, publication 6, topic IDs 3, checkpoints 3, envelopes 3,
+control 2, storage runtime 8 (1 skipped), Gold 8 (1 skipped), coverage 9, repairs 8,
+storage 20, Kafka 4 (opt-in skipped), serving 17 (2 skipped): all pass. Compilation
+passed. kubeconform: **71/71 valid**. The final image qualifications are in the
+[A1 record](a1_image_qualification.md#final-local-image-for-stage-a--2026-12-07).
+Live Kubernetes behaviour remains **PENDING CLOUD VERIFICATION**; see the roadmap's
+[status section](../planning/minimum_cloud_implementation.md#8-implementation-status--2026-12-07).
