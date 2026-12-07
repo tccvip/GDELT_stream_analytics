@@ -4,10 +4,12 @@ from datetime import datetime
 from email.parser import BytesParser
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import zipfile
 import zlib
 
@@ -32,56 +34,149 @@ def write_json(path, value):
     path.write_text(json.dumps(value, sort_keys=True, indent=2) + '\n')
 
 
+SOURCE_DIRECTORIES = ('ingestion', 'storage', 'processing', 'serving', 'deployment')
+
+
+def allowlisted(relative):
+    """The single runtime-source allowlist predicate, for working files and Git trees alike."""
+    path = Path(relative)
+    if str(path) == 'requirements.txt':
+        return True
+    if not path.parts or path.parts[0] not in SOURCE_DIRECTORIES:
+        return False
+    if path.suffix in ('.py', '.java', '.sql') or path.name in ('requirements.txt', 'runtime-versions.json'):
+        return True
+    if path.parent == Path('serving/dashboard') and path.suffix == '.json':
+        return True
+    if str(path) == 'deployment/images/a1-qualified-inputs.json':
+        return True
+    return path.is_relative_to('serving/dashboard/provisioning') and path.suffix == '.yaml'
+
+
 def source_paths(root):
     """Explicit runtime allowlist; never copy .env, host Git config or local data."""
+    root = Path(root)
     paths = [root / 'requirements.txt']
-    for directory in ('ingestion', 'storage', 'processing', 'serving', 'deployment'):
-        paths += [p for p in (root / directory).rglob('*') if p.is_file() and
-                  (p.suffix in ('.py', '.java', '.sql') or
-                   p.name in ('requirements.txt', 'runtime-versions.json'))]
-    paths += list((root / 'serving/dashboard').glob('*.json'))
-    qualification=root / 'deployment/images/a1-qualified-inputs.json'
-    if qualification.is_file():paths.append(qualification)
-    paths += list((root / 'serving/dashboard/provisioning').rglob('*.yaml'))
+    for directory in SOURCE_DIRECTORIES:
+        paths += [p for p in (root / directory).rglob('*')
+                  if (p.is_file() or p.is_symlink()) and allowlisted(p.relative_to(root))]
     for path in paths:
         if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
             raise ValueError('Source symlinks/external paths are not supported: ' + str(path))
     return sorted(set(paths))
 
 
-def export_source(root, output):
-    """Retain the real HEAD commit object only, with no remotes, hooks or history."""
-    from storage.manifests import artifact
-    if root.resolve() != ROOT.resolve():
-        raise ValueError('Export must use this repository')
-    destination = output.resolve()
-    if destination == root.resolve() or any(destination.is_relative_to(root / d)
-            for d in ('ingestion', 'storage', 'processing', 'serving', 'deployment', '.git')):
-        raise ValueError('Generated output must be outside runtime source and Git directories')
-    revision, expected = artifact()
+def git(root, *args):
+    """Read-only Git query; optional index refresh locks are disabled."""
+    result = subprocess.run(['git', '--no-optional-locks', '-C', str(root), *args], capture_output=True)
+    if result.returncode:
+        raise ValueError('Git query failed: git ' + ' '.join(args[:2]))
+    return result.stdout
+
+
+def git_blob(data):
+    return hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
+
+
+def head_revision(root):
+    revision = git(root, 'rev-parse', '--verify', 'HEAD^{commit}').decode().strip()
     if not re.fullmatch('[0-9a-f]{40}', revision):
         raise ValueError('A1 currently supports SHA-1 Git repositories only')
-    raw = subprocess.check_output(['git', 'cat-file', 'commit', revision], cwd=root)
+    return revision
+
+
+def committed_source(root, revision):
+    """HEAD path -> blob ID for every allowlisted path, rejecting non-regular entries."""
+    tree = {}
+    for entry in git(root, 'ls-tree', '-r', '-z', revision, '--', *SOURCE_DIRECTORIES, 'requirements.txt').split(b'\0'):
+        if not entry:
+            continue
+        meta, name = entry.split(b'\t', 1)
+        mode, kind, obj = meta.decode().split()
+        relative = name.decode()
+        if not allowlisted(relative):
+            continue
+        if kind != 'blob' or mode not in ('100644', '100755'):
+            raise ValueError('Exported source must be regular committed files: ' + relative)
+        tree[relative] = obj
+    return tree
+
+
+def require_clean_source(root, revision):
+    """Refuse any working-tree state that could make exported bytes differ from HEAD."""
+    status = git(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=no',
+                 '--', *SOURCE_DIRECTORIES, 'requirements.txt')
+    entries = [x.decode(errors='replace') for x in status.split(b'\0') if x]
+    if entries:
+        raise ValueError('Exported source is not clean at HEAD (commit or remove these first): ' + ', '.join(entries[:10]))
+    tree = committed_source(root, revision)
+    working = {str(p.relative_to(root)) for p in source_paths(root)}
+    # Ignored files are invisible to status, but the allowlist would still copy them.
+    extra, missing = sorted(working - set(tree)), sorted(set(tree) - working)
+    if extra:
+        raise ValueError('Allowlisted source files are untracked or ignored: ' + ', '.join(extra[:10]))
+    if missing:
+        raise ValueError('Tracked source files are missing from the working tree: ' + ', '.join(missing[:10]))
+    return tree
+
+
+def exported_artifact(output):
+    """Execute the EXPORTED artifact implementation against the exported bytes."""
+    environment = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'PYTHONPATH': str(output),
+                   'PYTHONDONTWRITEBYTECODE': '1', 'HOME': os.environ.get('HOME', str(output))}
+    observed = subprocess.run(
+        [sys.executable, '-B', '-c', 'import json; from storage.manifests import artifact; print(json.dumps(artifact()))'],
+        cwd=output, env=environment, capture_output=True, text=True)
+    if observed.returncode:
+        raise ValueError('Exported artifact implementation failed')
+    revision, value = json.loads(observed.stdout)
+    return revision, value
+
+
+def export_source(root, output):
+    """Export exactly the HEAD blobs of the allowlist, with only the HEAD commit object.
+
+    The revision is recorded only after every copied byte is proved equal to its HEAD
+    blob and HEAD itself is unchanged; the artifact is computed from the export.
+    """
+    root = Path(root).resolve()
+    if Path(git(root, 'rev-parse', '--show-toplevel').decode().strip()).resolve() != root:
+        raise ValueError('Export root must be a Git work-tree top level')
+    destination = output.resolve()
+    if destination == root or any(destination.is_relative_to(root / d)
+            for d in (*SOURCE_DIRECTORIES, '.git')):
+        raise ValueError('Generated output must be outside runtime source and Git directories')
+    revision = head_revision(root)
+    tree = require_clean_source(root, revision)
+    raw = git(root, 'cat-file', 'commit', revision)
     obj = b'commit ' + str(len(raw)).encode() + b'\0' + raw
     if hashlib.sha1(obj).hexdigest() != revision:
         raise ValueError('Git commit object does not match HEAD')
-    paths = source_paths(root)
     output.mkdir(parents=True, exist_ok=False)
-    for path in paths:
-        target = output / path.relative_to(root)
+    for relative in sorted(tree):
+        target = output / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(path, target)
-    git = output / '.git'
-    (git / 'objects' / revision[:2]).mkdir(parents=True)
-    (git / 'refs').mkdir()
-    (git / 'HEAD').write_text(revision + '\n')
-    (git / 'config').write_text('[core]\nrepositoryformatversion = 0\nbare = false\n')
-    (git / 'objects' / revision[:2] / revision[2:]).write_bytes(zlib.compress(obj))
+        shutil.copyfile(root / relative, target)
+    # Verify what was actually written, so a concurrent edit cannot pass unnoticed.
+    changed = sorted(r for r, blob in tree.items() if git_blob((output / r).read_bytes()) != blob)
+    if changed:
+        raise ValueError('Source changed during export; exported bytes differ from HEAD: ' + ', '.join(changed[:10]))
+    if head_revision(root) != revision:
+        raise ValueError('HEAD moved during export')
+    git_directory = output / '.git'
+    (git_directory / 'objects' / revision[:2]).mkdir(parents=True)
+    (git_directory / 'refs').mkdir()
+    (git_directory / 'HEAD').write_text(revision + '\n')
+    (git_directory / 'config').write_text('[core]\nrepositoryformatversion = 0\nbare = false\n')
+    (git_directory / 'objects' / revision[:2] / revision[2:]).write_bytes(zlib.compress(obj))
     observed = subprocess.check_output(
         ['git', 'rev-parse', 'HEAD'], cwd=output, text=True).strip()
     if observed != revision:
         raise ValueError('Exported Git revision differs')
-    return {'revision': revision, 'processing_artifact': expected,
+    exported_revision, expected = exported_artifact(output)
+    if exported_revision != revision:
+        raise ValueError('Exported artifact revision differs')
+    return {'revision': revision, 'processing_artifact': expected, 'git_blobs': tree,
             'files': {str(p.relative_to(output)): digest(p)
                       for p in sorted(output.rglob('*')) if p.is_file()}}
 

@@ -11,6 +11,7 @@ import zipfile
 
 from deployment import package
 from deployment.runtime import compare_workers, verify_files
+from git_fixtures import clean_clone, commit, git
 
 
 class PackagingTests(unittest.TestCase):
@@ -28,7 +29,8 @@ class PackagingTests(unittest.TestCase):
 
     def test_source_export_has_actual_artifact_and_no_host_config(self):
         output = self.root / 'source'
-        result = package.export_source(package.ROOT, output)
+        repository = clean_clone(self.root)
+        result = package.export_source(repository, output)
         observed = subprocess.check_output(
             [sys.executable, '-B', '-c',
              'import json; from storage.manifests import artifact; print(json.dumps(artifact()))'],
@@ -45,7 +47,116 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Packaged file differs'):
             verify_files(output, result['files'])
         with self.assertRaises(FileExistsError):
-            package.export_source(package.ROOT, output)
+            package.export_source(repository, output)
+
+    def test_clean_export_bytes_revision_and_artifact_equal_head(self):
+        repository = clean_clone(self.root)
+        output = self.root / 'export'
+        result = package.export_source(repository, output)
+        head = git(repository, 'rev-parse', 'HEAD')
+        self.assertEqual(result['revision'], head)
+        listing = {}
+        for line in git(repository, 'ls-tree', '-r', 'HEAD').splitlines():
+            meta, name = line.split('\t', 1)
+            if package.allowlisted(name):
+                listing[name] = meta.split()[2]
+        self.assertEqual(result['git_blobs'], listing)
+        exported = {str(p.relative_to(output)) for p in output.rglob('*') if p.is_file() and '.git' not in p.parts}
+        self.assertEqual(exported, set(listing))
+        for relative, blob in listing.items():
+            self.assertEqual(package.git_blob((output / relative).read_bytes()), blob, relative)
+        # The artifact equals the HEAD implementation run against the clean clone itself.
+        observed = subprocess.check_output(
+            [sys.executable, '-B', '-c', 'import json; from storage.manifests import artifact; print(json.dumps(artifact()))'],
+            cwd=repository, text=True, env={'PYTHONPATH': str(repository), 'PATH': '/usr/bin:/bin'})
+        self.assertEqual(json.loads(observed), [head, result['processing_artifact']])
+
+    def assert_refused(self, repository, pattern):
+        output = self.root / 'refused'
+        with self.assertRaisesRegex(ValueError, pattern):
+            package.export_source(repository, output)
+        return output
+
+    def test_modified_tracked_source_is_refused(self):
+        repository = clean_clone(self.root)
+        with (repository / 'storage/spark.py').open('a') as f:
+            f.write('\n# uncommitted\n')
+        output = self.assert_refused(repository, 'not clean at HEAD.*storage/spark.py')
+        self.assertFalse(output.exists(), 'refusal must precede any output')
+
+    def test_staged_change_is_refused(self):
+        repository = clean_clone(self.root)
+        with (repository / 'processing/evidence.py').open('a') as f:
+            f.write('\n# staged\n')
+        git(repository, 'add', 'processing/evidence.py')
+        self.assert_refused(repository, 'not clean at HEAD.*processing/evidence.py')
+
+    def test_untracked_source_and_untracked_file_in_exported_directory_are_refused(self):
+        repository = clean_clone(self.root)
+        (repository / 'storage/untracked_module.py').write_text('VALUE = 1\n')
+        self.assert_refused(repository, 'untracked_module.py')
+        (repository / 'storage/untracked_module.py').unlink()
+        (repository / 'deployment/notes.txt').write_text('not allowlisted, but inside an exported directory\n')
+        self.assert_refused(repository, 'deployment/notes.txt')
+
+    def test_ignored_allowlisted_source_is_refused(self):
+        repository = clean_clone(self.root)
+        (repository / '.git/info/exclude').write_text('storage/ignored_module.py\n')
+        (repository / 'storage/ignored_module.py').write_text('VALUE = 1\n')
+        self.assertEqual(git(repository, 'status', '--porcelain', '--', 'storage'), '')
+        self.assert_refused(repository, 'untracked or ignored: storage/ignored_module.py')
+
+    def test_deleted_tracked_source_is_refused(self):
+        repository = clean_clone(self.root)
+        (repository / 'storage/objects.py').unlink()
+        self.assert_refused(repository, 'storage/objects.py')
+
+    def test_unrelated_untracked_file_outside_allowlist_is_allowed(self):
+        repository = clean_clone(self.root)
+        (repository / 'docs/planning/untracked-notes.md').write_text('planning only\n')
+        result = package.export_source(repository, self.root / 'export')
+        self.assertFalse((self.root / 'export/docs').exists())
+        self.assertEqual(result['revision'], git(repository, 'rev-parse', 'HEAD'))
+
+    def test_source_changed_during_copy_is_refused(self):
+        repository = clean_clone(self.root)
+        original = package.shutil.copyfile
+        state = {'done': False}
+
+        def concurrent_edit(source, target):
+            if not state['done']:
+                state['done'] = True
+                with (repository / 'storage/spark.py').open('a') as f:
+                    f.write('\n# concurrent edit\n')
+            return original(source, target)
+        with patch.object(package.shutil, 'copyfile', concurrent_edit):
+            self.assert_refused(repository, 'changed during export.*storage/spark.py')
+
+    def test_head_moving_during_export_is_refused(self):
+        repository = clean_clone(self.root)
+        original = package.shutil.copyfile
+        state = {'done': False}
+
+        def concurrent_commit(source, target):
+            if not state['done']:
+                state['done'] = True
+                commit(repository, 'concurrent empty commit')
+            return original(source, target)
+        with patch.object(package.shutil, 'copyfile', concurrent_commit):
+            self.assert_refused(repository, 'HEAD moved during export')
+
+    def test_export_root_must_be_work_tree_top_level(self):
+        repository = clean_clone(self.root)
+        self.assert_refused(repository / 'storage', 'top level')
+
+    def test_allowlist_predicate_matches_working_tree_selection(self):
+        repository = clean_clone(self.root)
+        selected = {str(p.relative_to(repository)) for p in package.source_paths(repository)}
+        tracked = {name for name in git(repository, 'ls-files').splitlines() if package.allowlisted(name)}
+        self.assertEqual(selected, tracked)
+        for excluded in ('storage/compose.yaml', 'storage/env.example', 'serving/.env.example',
+                         'deployment/kubernetes/config.example.json', 'docs/operations/deployment_packaging.md'):
+            self.assertFalse(package.allowlisted(excluded), excluded)
 
     def test_wheel_metadata_and_complete_inventory_are_required(self):
         self.wheel('example-1.0-py3-none-any.whl')
@@ -132,7 +243,9 @@ class PackagingTests(unittest.TestCase):
                                   apt_snapshot='20261129T000000Z', dry_run=False,
                                   ca_certificates_sha256='b' * 64)
         missing = self.root / 'missing.whl'
-        with patch.object(package, 'inputs', return_value=([(missing, 'inputs/missing.whl')], {})):
+        # A clean committed checkout; the developer tree may legitimately be dirty here.
+        with patch.object(package, 'inputs', return_value=([(missing, 'inputs/missing.whl')], {})), \
+                patch.object(package, 'ROOT', clean_clone(self.root)):
             with self.assertRaises(FileNotFoundError):
                 package.prepare(args)
         self.assertTrue((args.output / 'INCOMPLETE').is_file())
@@ -172,7 +285,8 @@ class PackagingTests(unittest.TestCase):
         args = argparse.Namespace(output=self.root / 'context', base_image='ubuntu@sha256:' + 'a' * 64,
                                   apt_snapshot='20261129T000000Z', dry_run=True,
                                   ca_certificates_sha256='b' * 64)
-        with patch.object(package, 'inputs', return_value=(selected, wheelset)):
+        with patch.object(package, 'inputs', return_value=(selected, wheelset)), \
+                patch.object(package, 'ROOT', clean_clone(self.root)):
             self.assertEqual(package.prepare(args)['result'], 'VALIDATED_INPUTS')
             self.assertFalse(args.output.exists())
             args.dry_run = False

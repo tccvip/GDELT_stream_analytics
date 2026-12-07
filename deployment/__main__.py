@@ -120,14 +120,10 @@ def secrets(c,directory,execute):
     from .certificates import validate as validate_certificates
     validate_certificates(root,c)
     # Reuse the existing object-service role policy exactly; no new authorization scheme.
-    from storage.prepare import SCOPES
-    identities=[]
-    for role,actions in SCOPES.items():
-        data=values['gdelt-object-'+role.lower()]
-        identities.append({'name':role.lower(),'credentials':[{
-            'accessKey':base64.b64decode(data['access-key']).decode().removesuffix('\n'),
-            'secretKey':base64.b64decode(data['secret-key']).decode().removesuffix('\n')}],'actions':actions})
-    values['gdelt-s3-server']={'s3.json':base64.b64encode(canonical({'identities':identities})).decode()}
+    from .settings import s3_identities
+    keys={role:tuple(base64.b64decode(values['gdelt-object-'+role.lower()][k]).decode().removesuffix('\n')
+                     for k in ('access-key','secret-key')) for role in ('ADMIN','BRONZE','OWNER','WORKER','READER')}
+    values['gdelt-s3-server']={'s3.json':base64.b64encode(canonical(s3_identities(keys))).decode()}
     if execute:
         owned(c)
         for name,data in values.items():

@@ -9,6 +9,14 @@ See the [roadmap](../planning/minimum_cloud_implementation.md) for scope and
 [D01](../architecture/deployment_design.md) for design proposals. A2–A6 were subsequently approved; see the [foundation guide](deployment_foundation.md).
 Cloud execution and Stages B–E remain separate approval gates. The image is built and qualified locally; it is not deployed.
 
+**2026-12-07 (C4/A1 continuation):** source-integrity export, digest-pinned overlay
+frontend, shared storage bootstrap helpers and the native storage qualification kit
+are implemented and offline-tested. The clean committed overlay build and the native
+Silver/Gold storage gate are **PENDING OWNER EXECUTION**; registry publication is
+**NOT DONE**. See [§ Source integrity](#source-integrity-exported-bytes-must-be-exactly-head-c4-2026-12-07),
+[§5](#5-native-canonical-storage-qualification-owner-executed) and the
+[qualification record](../verification/a1_image_qualification.md#c4-source-integrity-and-native-storage-qualification--2026-12-07).
+
 Qualified aliases `gdelt-driver:a1-qualification-20261204` and
 `gdelt-worker:a1-qualification-20261204` share immutable image/index ID
 `sha256:b81f6334839c1c6adee7a69217d1174483548acf57c2bfbf40e42a1d959bc3e8`.
@@ -47,10 +55,34 @@ for authoritative epoch/checkpoint state; `/work` alone is not durable storage.
 The source export uses an allowlist, not a recursive repository copy. It includes
 application Python/Java/SQL, requirements, runtime pins and dashboard provisioning.
 It excludes `.venv`, `.local-data`, datasets, checkpoints, `.env`, local Compose
-files, host Git configuration, hooks, remotes and history. It retains the actual
-HEAD commit object and source bytes, including reviewed uncommitted changes.
-Existing `artifact()` runs unchanged inside the export. The minimal `.git` is for
-provenance checks, not a development checkout with complete history.
+files, host Git configuration, hooks, remotes and history. It retains only the
+HEAD commit object. The minimal `.git` is for provenance checks, not a development
+checkout with complete history.
+
+### Source integrity: exported bytes must be exactly HEAD (C4, 2026-12-07)
+
+The recorded revision is bound into Bronze `freeze` and serving identities, so it
+must identify the code that is actually packaged. `deployment.package.export_source()`
+(used by `package prepare`, `stage_image snapshot/prepare/prepare-local` and both
+native kits) therefore **refuses to export** unless all of the following hold:
+
+| Check | Refusal condition |
+|---|---|
+| Clean exported paths | `git status --porcelain --untracked-files=all` reports any modified, staged or untracked entry under `ingestion/`, `storage/`, `processing/`, `serving/`, `deployment/` or `requirements.txt` |
+| Tracked allowlist | An allowlisted working file is not in HEAD (including **ignored** files, which status does not show) or a tracked allowlisted file is missing |
+| Regular committed files | A HEAD entry is a symlink/submodule rather than a regular blob |
+| Bytes written | Any **copied** file's Git blob hash differs from its HEAD blob (detects edits made during the copy) |
+| Revision | HEAD moved during the export, or the exported `.git` resolves a different revision |
+| Artifact | Computed by **executing the exported** `storage.manifests.artifact()` on the exported bytes, not trusted from the working tree |
+
+Refusal happens before any output is created. Untracked files outside the
+allowlisted directories (for example notes under `docs/`) do not block export.
+Consequence: **commit first, then package or build.** Images built before this
+rule (including the 2026-12-05 v7 overlay, which recorded `d6d092d` for bytes
+identical to `e8da1dc`) do not satisfy it and must not be used as deployment
+evidence. Tests: `tests/test_deployment_packaging.py` (clean, modified, staged,
+untracked, ignored, deleted, concurrent edit, HEAD move, artifact equality) using
+temporary clones from `tests/git_fixtures.py`, never the developer tree.
 
 ## 1. Prepare immutable inputs on the control machine
 
@@ -207,6 +239,28 @@ ID and, when later publishing is authorized, its immutable registry digest, alon
 with `build-manifest.json`, `/opt/a1/runtime.json`, OS inventory and build logs.
 No image push is authorized by A1.
 
+### Source-only overlay and Dockerfile frontend pin
+
+Stage A application changes are packaged as a source-only overlay of the qualified
+A1 image (`deployment.stage_image`); A1's runtime/dependency build is not repeated.
+The overlay recipe's frontend is pinned by digest:
+
+```text
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+```
+
+Resolved read-only on 2026-12-07 from `registry-1.docker.io` (anonymous pull token,
+`GET /v2/docker/dockerfile/manifests/1.7`, OCI index media type). The
+`Docker-Content-Digest` header equals the SHA-256 of the returned index bytes;
+linux/amd64 manifest `sha256:b5f3b260a9678e1d83d2fce86eeddf79420b79147eaba2a25986f47133d73720`.
+Evidence: `.local-data/deployment/frontend-resolution-20261207/`. The overlay
+recipe contains only `FROM <pinned parent>`, a network-disabled runtime verify,
+`COPY source/` and `COPY stage-source.json`, a network-disabled `reseal` that
+refuses changed runtime pins/JVM bridge/installed runtime files, and a
+network-disabled probe: no `pip`, package manager, host paths or undeclared inputs.
+BuildKit still needs the pinned frontend image; the native kits require it to be
+cached and never pull it implicitly.
+
 ## 4. Remote worker check after A2 approval
 
 Use the same image digest for driver/workers. Inside the future driver container:
@@ -227,6 +281,102 @@ The probe validates the driver's live Spark/Scala/JVM and frozen image artifacts
 it does not independently query each running executor JVM's properties or qualify
 Kafka/S3/persistence/recovery. Those are separate deployed gates. Local `[2]`
 success never satisfies the two-node requirement.
+
+## 5. Native canonical storage qualification (owner-executed)
+
+Class loading is not storage qualification. This gate runs the **actual application
+image** through canonical Bronze → Silver → Gold against isolated,
+deployment-equivalent PostgreSQL (JDBC catalog, `sslmode=verify-full`) and
+SeaweedFS (HTTPS S3FileIO), restarts both services, and re-reads everything from a
+new container and Spark session. No Kafka, ClickHouse, Grafana, Compose stack,
+cloud resource or existing project data is involved.
+
+**Automated (no Docker):** preparation and its tests. **Owner-executed:** the
+generated script, which builds the overlay and starts containers.
+
+### Prerequisites
+
+- A **clean committed** HEAD (preparation refuses otherwise, before writing output).
+- Docker Engine ≥ 26 (volume-subpath mounts) with BuildKit; `openssl` on the host.
+- Locally cached images; the script stops with an explicit `docker pull` hint
+  instead of pulling: the qualified A1 parent
+  `gdelt-driver@sha256:b81f6334839c1c6adee7a69217d1174483548acf57c2bfbf40e42a1d959bc3e8`,
+  `postgres:16.10-bookworm`, `chrislusf/seaweedfs:4.53` and the pinned frontend above.
+- **MemAvailable ≥ 3.5 GiB** (`--build-only`: 2 GiB). Rationale: application JVM
+  1 GiB heap plus Python/off-heap (~2 GiB cap), PostgreSQL 512 MiB and SeaweedFS
+  768 MiB caps, plus page-cache headroom on a ~6.6 GiB host. The script stops
+  before any Docker action if the guard fails; never bypass it.
+
+### Prepare and execute
+
+```bash
+.venv/bin/python -B -m deployment.qualify_storage prepare \
+  --output .local-data/deployment/stage-a-storage-$(date -u +%Y%m%dT%H%M%SZ)
+# Review the printed directory's run-native.sh, then (owner):
+bash .local-data/deployment/stage-a-storage-<id>/run-native.sh
+```
+
+Preparation creates, under the new ignored directory: the overlay build context
+(exported from HEAD), a test-only CA plus PostgreSQL/SeaweedFS server certificates
+whose SANs are the Kubernetes service names, an untrusted CA for negative checks,
+random role passwords/S3 keys/Spark auth secret (directories `0700`, files `0600`),
+a schema-valid synthetic deployment configuration, the **rendered** ConfigMaps
+(`pg_hba.conf`, `filer.toml`, `spark.json`) and `fixture/public/fixture.json`
+(expected revision/artifact, namespaces, hand-calculated values, deviations).
+
+The script: memory guard → refuse existing names → check cached inputs → build
+overlay (`--pull=false --network=none`) with the existing parent-ID and
+layer-ancestry checks → create labelled volumes → a network-less root **setup**
+container reproduces Kubernetes Secret volumes (`root:<fsGroup>`, mode `0440`),
+builds the JKS truststore with the image's `keytool` and sets fsGroup data-volume
+ownership → new **internal** network (no published ports) → PostgreSQL and SeaweedFS
+with the exact rendered user/args/env/mounts and DNS aliases equal to the
+Kubernetes service names (so the unchanged `deployment.node.configure()` applies) →
+four application containers, each with only its role's credentials:
+
+| Step | Role credentials | Work |
+|---|---|---|
+| `bootstrap` | initializer (PostgreSQL admin, role passwords, object ADMIN) | `runtime.verify()`; TLS positive and negative checks; the shared `check_fresh_storage()` + `initialize_storage()` + `storage_health()` used by the deployment initializer |
+| `register` | ingestion (SQL ingestion, object BRONZE) | Six synthetic archives via `processing.fixtures.promote_fixture`; `Bronze.freeze` with the image's artifact |
+| `write` | canonical (SQL canonical, catalog, object OWNER, Spark secret) | `Silver.ingest` → `read_head`; `Gold.run` → `Gold.read`; counts, logical digests, hand-calculated checks, live catalog identity |
+| — | — | `docker restart` PostgreSQL and SeaweedFS on their retained volumes |
+| `verify` | canonical | New container and Spark session: re-read and compare digests; JDBC `iceberg_tables`; `head_object` for every metadata file, manifest list and `all_data_files` entry; class/JAR locations against `/opt/a1/runtime.json`; Python module and mount locations; revision/artifact |
+
+**Fixture and expected values** (slot 2026-11-01 00:00Z, window end T=00:15Z).
+Main feed: 3 Events (US, root 14), 4 Mentions of one event in 4 distinct WEB
+documents, 5 GKG WEB documents with theme `X`; translingual feeds are valid empty
+archives. Expected Silver: observations 12, quarantine 0, events 3, mentions 4,
+gkg 5. Expected Gold at T for **every** width: A01 total/US 3/3, A02 root 14 3/3,
+A03 total 5/5, theme X 5/5, A04 pairs 4/4, documents 4/4, A05 concentration 3/3 with
+HHI 1.0. Theme-X burst support 0: `INSUFFICIENT_HISTORY` at 15 m (complete two-feed
+coverage, no history), `INCOMPLETE_OR_DEGRADED` at 60/1440 m (earlier slots absent).
+These values were checked offline against the real `normalize`, `coverage_rows` and
+`Gold.compute` with local Spark (opt-in `RUN_M05_SPARK=1` test in
+`tests/test_deployment_storage_qualification.py`); persistence is what the native run adds.
+
+**Documented, isolated deviations:** `local[2]` instead of the Standalone master
+(storage gate, not distribution); `spark.driver.memory=1g` instead of the rendered
+`3g`; one image and isolated service pair shared by role-separated containers.
+
+### Evidence and interpretation
+
+`results/` survives cleanup: `input-images.txt`, `build.log`, `lineage.json`,
+`application-image-id.txt`, per-step `<step>.json` or `failure-<step>.json` (error
+type and frames only; driver messages can contain DSNs), container logs,
+`restart-before/after.txt`, and the host-side `result.json` (summarized on exit).
+`result.json` is PASS only if setup and all four steps passed. Evidence contains no
+passwords, keys or DSNs. TLS evidence includes `pg_stat_ssl`, refusal of plaintext,
+untrusted-CA and hostname-mismatch PostgreSQL connections, refusal of an untrusted
+S3 CA, and an **observation** of whether plaintext S3 port 8333 listens (the
+rendered SeaweedFS arguments open it in-pod; Kubernetes relies on Service and
+NetworkPolicy scope to exclude it).
+
+### Cleanup
+
+On exit the script removes only its own containers and internal network. Labelled
+volumes (`$run-postgres-data`, `$run-seaweedfs-data`, three secret volumes and
+`$run-work`) and evidence are **retained**; the exact `docker volume rm …` command is
+printed for the owner to run after review. No prune or broad cleanup is ever run.
 
 ## Verification record and remaining gates
 
@@ -258,6 +408,10 @@ Qualification continuation: **13 packaging tests passed; 7 runtime tests passed,
 16-partition Spark probe and a fresh-container repeat with explicit loopback.
 Fresh fingerprint and host isolation checks passed without host mounts or service
 credentials. The bridge and all 302 fingerprinted JARs have retained hashes.
+
+C4/A1 continuation (2026-12-07): **71 deployment tests passed, 1 opt-in skipped**;
+the opt-in M05 fixture check (`RUN_M05_SPARK=1`) passed. Exact commands and logs are
+in the [qualification record](../verification/a1_image_qualification.md#c4-source-integrity-and-native-storage-qualification--2026-12-07).
 
 **A1 is QUALIFIED WITH LIMITATIONS** for this local image/runtime scope. No owner
 action remains for that gate. Registry publication, actual remote worker placement,

@@ -19,7 +19,7 @@ import time
 import uuid
 
 from .kubernetes import kafka_files
-from .package import ROOT,write_json
+from .package import ROOT,head_revision,require_clean_source,write_json
 from .stage_image import prepare_local as prepare_image
 
 KAFKA_IMAGE='apache/kafka@sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed'
@@ -31,10 +31,11 @@ def openssl(*args):
     if result.returncode:raise ValueError('Test-certificate preparation failed; no container started')
 
 
-def prepare(output):
+def prepare(output,*,root=ROOT):
     """Create identifiable fixture inputs and a reviewable owner-run script."""
     output=output.resolve()
     if any(x in str(output) for x in (',','\n','\r')):raise ValueError('Use a path without commas or newlines for Docker bind mounts')
+    require_clean_source(Path(root).resolve(),head_revision(root))  # Refuse before creating output.
     output.mkdir(parents=True,mode=0o700,exist_ok=False)
     run='gdelt-a4-'+uuid.uuid4().hex[:12]
     c={'namespace':run,'cluster_dns':'cluster.local','topic_prefix':run,'topic_partitions':3,
@@ -65,7 +66,7 @@ def prepare(output):
         (folder/'client.pem').write_bytes((folder/'tls.key').read_bytes()+(folder/'tls.crt').read_bytes())
         (folder/'client.pem').chmod(0o640)
     (certs/'untrusted-ca.crt').write_bytes((issuers/'untrusted.crt').read_bytes())
-    context=prepare_image(output/'image-context')
+    context=prepare_image(output/'image-context',root=root)
     plan={'schema':'gdelt-a4-native-v1','run_id':run,'broker':broker,'bootstrap':broker+':9093',
           'configuration':c,'parent_image':PARENT_IMAGE,'kafka_image':KAFKA_IMAGE,
           'application_artifact':context['artifact'],'source_manifest_sha256':context['source_sha256'],
@@ -96,7 +97,7 @@ fi
 root={q(str(output))}
 run={q(run)}
 image={q(tag)}
-cd {q(str(ROOT))}
+cd {q(str(root))}
 for name in "$run-broker" "$run-client"; do
   if docker container inspect "$name" >/dev/null 2>&1; then
     echo 'Refusing to reuse an existing fixture container' >&2; exit 1

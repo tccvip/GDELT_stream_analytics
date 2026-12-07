@@ -4,26 +4,32 @@ import json
 import os
 from pathlib import Path
 import re
-from .package import ROOT, export_source, digest, write_json
+from .package import ROOT, export_source, digest, head_revision, require_clean_source, write_json
 
 PROTECTED=('requirements.txt','storage/requirements.txt','storage/runtime-versions.json','storage/jvm/Commit.java')
+# Resolved read-only from registry-1.docker.io on 2026-12-07: the OCI index digest equals the
+# Docker-Content-Digest header and the SHA-256 of the returned bytes (see the A1 packaging guide).
+FRONTEND='docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e'
+FRONTEND_PATTERN=r'docker/dockerfile:[0-9.]+@sha256:[a-f0-9]{64}'
 
 
-def snapshot(output,*,parent=None):
+def snapshot(output,*,parent=None,root=ROOT):
     """Freeze the new source without requiring a registry or touching A1."""
+    require_clean_source(Path(root).resolve(),head_revision(root))  # Refuse before creating output.
     output.mkdir(parents=True,exist_ok=False)
-    source=export_source(ROOT,output/'source')
-    qualified=json.loads((ROOT/'deployment/images/a1-qualified-inputs.json').read_text())
+    source=export_source(root,output/'source')
+    qualified=json.loads((Path(root)/'deployment/images/a1-qualified-inputs.json').read_text())
     write_json(output/'stage-source.json',{'parent_image':parent,
         'qualified_parent_local_identity':qualified['image'],'source':source})
     return {'context':str(output),'artifact':source['processing_artifact'],
             'source_sha256':digest(output/'stage-source.json'),'state':'SOURCE_FROZEN_IMAGE_BUILD_PENDING'}
 
 
-def prepare(parent,output):
+def prepare(parent,output,*,root=ROOT):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[a-f0-9]{64}',parent):raise ValueError('Pinned A1 parent image required')
-    result=snapshot(output,parent=parent)
-    (output/'Dockerfile').write_text('''# syntax=docker/dockerfile:1.7
+    if not re.fullmatch(FRONTEND_PATTERN,FRONTEND):raise ValueError('Dockerfile frontend must be pinned by digest')
+    result=snapshot(output,parent=parent,root=root)
+    (output/'Dockerfile').write_text('# syntax='+FRONTEND+'''
 FROM '''+parent+'''
 USER 0
 RUN --network=none python -m deployment.runtime verify
@@ -38,12 +44,12 @@ WORKDIR /opt/gdelt
     return {**result,'state':'BUILD_CONTEXT_PREPARED_IMAGE_BUILD_PENDING'}
 
 
-def prepare_local(output):
+def prepare_local(output,*,root=ROOT):
     """Use the cached locator only with runner-enforced immutable ID/layer checks."""
-    qualified=json.loads((ROOT/'deployment/images/a1-qualified-inputs.json').read_text())['image']
+    qualified=json.loads((Path(root)/'deployment/images/a1-qualified-inputs.json').read_text())['image']
     locator=next(t for t in qualified['tags'] if t.startswith('gdelt-driver:'))
     parent='gdelt-driver@'+qualified['id']
-    result=prepare(parent,output)
+    result=prepare(parent,output,root=root)
     recipe=output/'Dockerfile'
     recipe.write_text(recipe.read_text().replace('FROM '+parent,'FROM '+locator,1))
     metadata=json.loads((output/'stage-source.json').read_text())

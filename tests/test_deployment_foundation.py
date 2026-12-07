@@ -126,14 +126,27 @@ class FoundationTests(unittest.TestCase):
             self.assertEqual(k.call_args.args[1],['create','-f','-','-o','json'])
 
     def test_source_overlay_preserves_parent_and_pins(self):
+        import re
+        from deployment.stage_image import FRONTEND,FRONTEND_PATTERN
+        from git_fixtures import clean_clone
         with tempfile.TemporaryDirectory() as t:
-            out=Path(t)/'context';result=prepare('registry.example/a1@sha256:'+'c'*64,out)
+            out=Path(t)/'context';result=prepare('registry.example/a1@sha256:'+'c'*64,out,root=clean_clone(t))
             self.assertEqual(len(result['artifact']),64)
             recipe=(out/'Dockerfile').read_text()
             self.assertIn('python -m deployment.runtime verify',recipe)
             self.assertIn('--network=none',recipe)
             self.assertNotIn('pip install',recipe)
             self.assertFalse((out/'source/.local-data').exists())
+            # Frontend pinned by the verified registry digest; no host paths or undeclared inputs.
+            self.assertEqual(recipe.splitlines()[0],'# syntax='+FRONTEND)
+            self.assertRegex(FRONTEND,'^'+FRONTEND_PATTERN+'$')
+            self.assertEqual(FRONTEND,'docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e')
+            self.assertEqual(re.findall(r'^FROM (\S+)$',recipe,re.M),['registry.example/a1@sha256:'+'c'*64])
+            for forbidden in ('.venv','/home/','ADD ','pip ','curl ','wget ','apt-get','--network=host'):
+                self.assertNotIn(forbidden,recipe)
+            self.assertEqual(re.findall(r'^COPY (.+)$',recipe,re.M),['source/ /opt/gdelt/','stage-source.json /opt/a1/stage-source.json'])
+            self.assertEqual((out/'.dockerignore').read_text(),'*\n!source/\n!source/**\n!stage-source.json\n!Dockerfile\n')
+        with self.assertRaisesRegex(ValueError,'Pinned A1 parent'):prepare('registry.example/a1:latest',Path(t)/'other')
 
 
 class CertificateTests(unittest.TestCase):

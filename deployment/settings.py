@@ -109,3 +109,11 @@ def example():
        'spark-worker':('2','6Gi','2','8Gi'),'driver':('2','4Gi','4','8Gi')}
     for k,(rc,rm,lc,lm) in sizes.items():c['resources'][k]={'requests':{'cpu':rc,'memory':rm},'limits':{'cpu':lc,'memory':lm}}
     return c
+
+
+def s3_identities(keys):
+    """SeaweedFS identity file from {ROLE: (access, secret)}, reusing the storage role policy exactly."""
+    from storage.prepare import SCOPES
+    if set(keys)!=set(SCOPES):raise ValueError('Credentials required for every object-storage role')
+    return {'identities':[{'name':role.lower(),'credentials':[{'accessKey':keys[role][0],'secretKey':keys[role][1]}],
+                           'actions':actions} for role,actions in SCOPES.items()]}

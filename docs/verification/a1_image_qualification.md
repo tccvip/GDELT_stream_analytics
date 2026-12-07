@@ -181,3 +181,67 @@ and Phase 6 are outside A1 and remain unqualified by this record. A registry pus
 is not authorized; local image identity and any registry identity must remain
 distinct. Build outputs are reproducible by frozen inputs, not claimed bit-for-bit
 deterministic OCI images.
+
+## C4 source integrity and native storage qualification — 2026-12-07
+
+This section extends A1; the record above is unchanged. Procedure and
+interpretation: [packaging guide §§ Source integrity, 5](../operations/deployment_packaging.md).
+
+### Why
+
+The previously built Stage A v7 overlay recorded revision `d6d092d` while its
+exported bytes were identical to HEAD `e8da1dc` (processing artifact
+`8ed97716…`; verified file-by-file against the retained `stage-source.json`). The
+recorded revision is bound into Bronze `freeze` and serving identity, so it must
+name the code that is actually packaged. Separately, the image had only passed
+import/class-loading probes; canonical Silver/Gold writes had only run from the host
+`.venv`.
+
+### Implemented and verified offline (no Docker)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Export refuses modified, staged, untracked, ignored, deleted or non-regular allowlisted source; verifies every copied byte against HEAD blobs; refuses a HEAD move; computes the artifact by executing the exported implementation | **IMPLEMENTED, TESTED LOCALLY** | `tests/test_deployment_packaging.py` against temporary clean clones |
+| Overlay frontend `docker/dockerfile:1.7@sha256:a57df69d…dda33e` | **IMPLEMENTED**; digest verified read-only from the registry | `.local-data/deployment/frontend-resolution-20261207/` |
+| `check_fresh_storage()` / `initialize_storage()` / `storage_health()` extracted and reused by the deployment initializer and the kit | **IMPLEMENTED, TESTED LOCALLY** | New ordering/region tests; the original HEAD `initialize()` and `health()` and the refactored ones produced **identical** recorded call sequences (SQL text and order) under the same mocks: 48/48 calls per region, 27/27 and 21/21 health calls. `.local-data/deployment/c4-a1-implementation-20261207/{compare.py,output.txt}` |
+| `deployment.qualify_storage` kit preparation | **IMPLEMENTED, TESTED LOCALLY** (static) | `tests/test_deployment_storage_qualification.py` |
+| Hand-calculated fixture expectations | **TESTED LOCALLY** against real `normalize`, `coverage_rows` and `Gold.compute` (local Spark, no Iceberg/S3) | Opt-in `RUN_M05_SPARK=1`; `kit-m05-spark.log` |
+
+Exact offline commands (repository root; logs in
+`.local-data/deployment/c4-a1-implementation-20261207/`):
+
+```bash
+env -u RUN_M05_SPARK PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B -m unittest discover -s tests -p 'test_deployment*.py' -v
+JAVA_HOME=$PWD/.local-data/runtimes/ubuntu-openjdk-17.0.21.0.3/usr/lib/jvm/java-17-openjdk-amd64 RUN_M05_SPARK=1 \
+  .venv/bin/python -B -m unittest discover -s tests -p test_deployment_storage_qualification.py -k FixtureAnalytics -v
+.venv/bin/python -B -m compileall -q deployment ingestion storage processing serving tests
+git diff --check
+```
+
+Results: **71 deployment tests passed, 1 opt-in skipped** (previously 44); the
+opt-in M05 fixture check **passed**. Related suites re-run unchanged and passing:
+ingestion 20, events 11, publication 6, topic IDs 3, checkpoints 3, envelopes 3,
+control 2, dispatcher 1, storage runtime 8 (1 skipped), Kafka 4 (4 opt-in
+skipped), Gold 8 (1 skipped), coverage 9, repairs 8, storage 20, serving 17
+(2 skipped). Compilation, generated-script `bash -n` and diff checks passed.
+None of these is native image or storage evidence.
+
+### Native storage gate — **PENDING OWNER EXECUTION**
+
+Requires a clean committed HEAD, then `deployment.qualify_storage prepare` and the
+owner-run `run-native.sh`. **No image was built, no container was started, and no
+native result exists.** Acceptance (all required for PASS; reported separately
+from the clean image build and registry publication):
+
+| Criterion | Required evidence in `result.json` |
+|---|---|
+| Clean image build | Overlay built from the committed HEAD; image revision = `expected_revision`; `lineage.json` PASS (parent ID and layer prefix unchanged); `reseal`/probe in `build.log` |
+| Deployment-equivalent TLS | `pg_stat_ssl` true; PostgreSQL plaintext, untrusted-CA and hostname-mismatch refused; S3 untrusted CA refused; JDBC catalog URI `verify-full` |
+| Canonical operations in the image | `bootstrap` via the shared initializer helpers; `register` (6 archives, freeze with the image artifact); `write` (`Silver.ingest` COMPLETE, Gold `ACCEPTED`) |
+| Live implementation | Catalog class `org.apache.iceberg.jdbc.JdbcCatalog`; table FileIO `org.apache.iceberg.aws.s3.S3FileIO`; required classes loaded from fingerprinted image JARs (`/opt/ivy/jars`, Spark JARs, `/opt/gdelt` bridge); Python modules under `/opt/python` or `/opt/gdelt`; no mounts over `/opt` |
+| Persistence across restart | Restart timestamps changed; new container/session re-read gives identical Silver/Gold counts, logical digests and generation |
+| Analytics | Silver counts and Gold values equal the hand-calculated table in the guide |
+| Catalog and objects | Pinned tables present in `iceberg_tables`; every metadata file, manifest list and data file exists in SeaweedFS |
+| Identity | Revision and processing artifact equal the prepared expectations; runtime fingerprint recorded |
+
+Registry publication: **NOT DONE** (no registry selected or authorized).

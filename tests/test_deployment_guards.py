@@ -7,11 +7,12 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch,Mock
+from unittest.mock import patch,Mock,MagicMock
 from test_deployment_foundation import configuration
 from deployment.__main__ import preflight,job,secrets,main
 from deployment.settings import cpu,memory,SECRET_KEYS
 from deployment.initialize import initialize
+from git_fixtures import clean_clone,git
 
 
 class GuardTests(unittest.TestCase):
@@ -59,7 +60,8 @@ class GuardTests(unittest.TestCase):
         from deployment.initialize import kafka_acls
         import subprocess
         with tempfile.TemporaryDirectory() as tmp:
-            output=Path(tmp)/'native-kit';result=prepare(output)
+            repository=clean_clone(tmp)
+            output=Path(tmp)/'native-kit';result=prepare(output,root=repository)
             plan=json.loads((output/'fixture/fixture.json').read_text())
             self.assertEqual(plan['parent_image'],PARENT_IMAGE)
             self.assertEqual(plan['kafka_image'],KAFKA_IMAGE)
@@ -92,12 +94,13 @@ class GuardTests(unittest.TestCase):
             self.assertEqual(cluster.restype_int,4)
             self.assertEqual(cluster.operation_int,12)
             self.assertEqual(cluster.principal,'User:gdelt-producer')
-            with self.assertRaises(FileExistsError):prepare(output)
+            with self.assertRaises(FileExistsError):prepare(output,root=repository)
 
     def test_source_snapshot_requires_no_registry_or_image_rebuild(self):
         from deployment.stage_image import snapshot
         with tempfile.TemporaryDirectory() as tmp:
-            output=Path(tmp)/'snapshot';result=snapshot(output)
+            repository=clean_clone(tmp)
+            output=Path(tmp)/'snapshot';result=snapshot(output,root=repository)
             manifest=json.loads((output/'stage-source.json').read_text())
             self.assertIsNone(manifest['parent_image'])
             self.assertEqual(result['state'],'SOURCE_FROZEN_IMAGE_BUILD_PENDING')
@@ -106,7 +109,14 @@ class GuardTests(unittest.TestCase):
             self.assertFalse((output/'Dockerfile').exists())
             self.assertTrue((output/'source/deployment/node.py').is_file())
             self.assertFalse((output/'source/.local-data').exists())
-            with self.assertRaises(FileExistsError):snapshot(output)
+            self.assertEqual(manifest['source']['revision'],git(repository,'rev-parse','HEAD'))
+            with self.assertRaises(FileExistsError):snapshot(output,root=repository)
+            (repository/'deployment/scratch_module.py').write_text('VALUE = 1\n')
+            with self.assertRaisesRegex(ValueError,'scratch_module.py'):snapshot(Path(tmp)/'dirty',root=repository)
+            self.assertFalse((Path(tmp)/'dirty').exists())
+            from deployment.qualify_kafka import prepare as kafka_kit
+            with self.assertRaisesRegex(ValueError,'scratch_module.py'):kafka_kit(Path(tmp)/'dirty-kit',root=repository)
+            self.assertFalse((Path(tmp)/'dirty-kit').exists())
 
     def test_exact_provider_version_is_configurable_and_build_drift_rejected(self):
         from deployment.settings import validate
@@ -274,6 +284,91 @@ class GuardTests(unittest.TestCase):
                     health.assert_not_called()
             self.assertFalse(any(any(v in x for v in ('CREATE ','ALTER ','UPDATE ','INSERT ','DELETE ')) for x in queries))
             pg.close.assert_called_once()
+
+    def test_check_fresh_storage_refuses_sql_state_before_creating_object_client(self):
+        from deployment.initialize import check_fresh_storage
+        pg=Mock();pg.execute.return_value.fetchone.return_value=(1,);factory=Mock()
+        with self.assertRaisesRegex(ValueError,'Existing SQL state'):check_fresh_storage(pg,factory)
+        factory.assert_not_called()
+        pg.execute.return_value.fetchone.return_value=None
+        factory.return_value.client.list_buckets.return_value={'Buckets':[{'Name':'foreign'}]}
+        with self.assertRaisesRegex(ValueError,'Object service is not empty'):check_fresh_storage(pg,factory)
+        factory.return_value.client.list_buckets.return_value={'Buckets':[]}
+        self.assertIs(check_fresh_storage(pg,factory),factory.return_value)
+
+    def test_initialize_storage_keeps_canonical_order_and_region_handling(self):
+        from deployment import initialize as module
+        for region,constraint in (('us-east-1',None),('eu-west-1','eu-west-1')):
+            c=configuration();c['region']=region;calls=[]
+            class Database:
+                def __init__(self,dsn):self.dsn=dsn
+                def execute(self,statement):calls.append(('db',self.dsn,str(statement)))
+                def __enter__(self):return self
+                def __exit__(self,*a):return False
+            pg=Mock();pg.execute.side_effect=lambda statement:calls.append(('admin',statement.as_string(None)))
+            obj=Mock();obj.client.create_bucket.side_effect=lambda **k:calls.append(('bucket',k))
+            control=Mock();control.initialize.side_effect=lambda:calls.append(('control.initialize',))
+            with patch.object(module,'dsn',lambda c,role,database='control':role+'/'+database),\
+                 patch.object(module,'read',lambda path:'secret-for-'+path.split('/')[3]),\
+                 patch('psycopg.connect',lambda dsn,**k:Database(dsn)),patch('storage.control.Control',lambda dsn:control):
+                module.initialize_storage(c,pg,obj)
+            admin=[x[1] for x in calls if x[0]=='admin']
+            self.assertEqual([x.split()[2] for x in admin[:6]],['"m04_control"','"m04_catalog"','"m04_ingestion"','"m04_canonical"','"m04_worker"','"m04_readonly"'])
+            self.assertIn("PASSWORD 'secret-for-control-owner'",admin[0])
+            order=[x[0] if x[0]!='db' else 'db:'+x[1] for x in calls]
+            self.assertLess(order.index('admin'),order.index('db:postgres-admin/control'))
+            self.assertLess(max(i for i,x in enumerate(order) if x=='db:postgres-admin/iceberg' and 'DEFAULT PRIVILEGES' in calls[i][2]),order.index('control.initialize'))
+            grants=[x for x in calls if x[0]=='db' and 'GRANT USAGE ON SCHEMA m04' in x[2]]
+            self.assertEqual(len(grants),1);self.assertGreater(calls.index(grants[0]),order.index('control.initialize'))
+            buckets=[x[1] for x in calls if x[0]=='bucket']
+            self.assertEqual([b['Bucket'] for b in buckets],list(module.BUCKETS))
+            self.assertTrue(all(b.get('CreateBucketConfiguration',{}).get('LocationConstraint')==constraint for b in buckets))
+            self.assertEqual(order[-3:],['bucket']*3)
+
+    def test_initializer_reuses_storage_helpers_in_original_position(self):
+        from deployment import initialize as module
+        c=configuration();events=[]
+        pg=MagicMock()
+        def execute(statement,*a):
+            text=str(statement);events.append(('sql',text));r=Mock()
+            r.fetchone.return_value=(True,) if 'advisory' in text else (None,)
+            return r
+        pg.execute.side_effect=execute
+        admin=Mock();admin.list_topics.side_effect=lambda **k:(events.append(('kafka_check',)),Mock(cluster_id=c['kafka_cluster_id'],topics={}))[1]
+        admin.create_topics.side_effect=lambda t:(events.append(('topics',)),{})[1]
+        admin.create_acls.side_effect=lambda b:(events.append(('acls',)),{})[1]
+        client=Mock();client.query.side_effect=lambda q:(events.append(('clickhouse_check',)),[])[1]
+        with patch.object(module,'dsn',lambda *a,**k:'dsn'),patch('psycopg.connect',return_value=pg),\
+             patch.object(module,'check_fresh_storage',side_effect=lambda p,f:events.append(('fresh_storage',)) or Mock()),\
+             patch.object(module,'initialize_storage',side_effect=lambda *a:events.append(('initialize_storage',))),\
+             patch.object(module,'kafka',return_value=admin),patch.object(module,'wait_acls',lambda a,b:events.append(('wait_acls',))),\
+             patch.object(module,'health',side_effect=lambda c,admin=False:events.append(('health',admin))),\
+             patch.object(module,'replace',lambda s,**k:s),patch('serving.clickhouse.client.Client',return_value=client),\
+             patch('serving.config.Settings.environment',return_value=Mock()),\
+             patch('serving.clickhouse.schema.initialize',side_effect=lambda s:events.append(('serving_init',))),\
+             patch('storage.config.Settings.environment',return_value=Mock()):
+            module.initialize(c)
+        names=[e[0] if e[0]!='sql' else ('marker' if "'INITIALIZING'" in str(e) or 'INSERT INTO gdelt_deployment' in e[1] else
+               'ready' if "SET state='READY'" in e[1] else 'sql') for e in events]
+        names=[n for n in names if n!='sql']
+        self.assertEqual(names,['fresh_storage','kafka_check','clickhouse_check','marker','initialize_storage',
+                                'topics','acls','wait_acls','serving_init','health','ready'])
+
+    def test_health_uses_shared_storage_health(self):
+        from deployment import initialize as module
+        with patch.object(module,'storage_health',side_effect=RuntimeError('storage checked first')) as shared:
+            with self.assertRaisesRegex(RuntimeError,'storage checked first'):module.health(configuration(),admin=True)
+            shared.assert_called_once()
+            self.assertTrue(shared.call_args.kwargs['admin'])
+
+    def test_s3_identities_reuse_storage_role_policy(self):
+        from deployment.settings import s3_identities
+        from storage.prepare import SCOPES
+        keys={role:('access-'+role,'secret-'+role) for role in SCOPES}
+        value=s3_identities(keys)
+        self.assertEqual([x['name'] for x in value['identities']],[r.lower() for r in SCOPES])
+        self.assertEqual(value['identities'][0],{'name':'admin','credentials':[{'accessKey':'access-ADMIN','secretKey':'secret-ADMIN'}],'actions':SCOPES['ADMIN']})
+        with self.assertRaisesRegex(ValueError,'every object-storage role'):s3_identities({'ADMIN':('a','b')})
 
 
 if __name__=='__main__':unittest.main()

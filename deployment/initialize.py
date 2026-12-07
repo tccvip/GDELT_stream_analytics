@@ -48,14 +48,11 @@ def wait_acls(admin,bindings,*,timeout=30):
         time.sleep(.25)
 
 
-def health(c,*,admin=False):
+def storage_health(c,result,*,admin=False):
+    """Verified-TLS SQL/catalog logins, role identities and bucket access; shared by health()."""
     import psycopg
     from storage.config import Settings
     from storage.objects import Objects
-    from serving.config import Settings as Serving
-    from serving.clickhouse.client import Client
-    from ingestion.publisher.kafka import topic_ids
-    result={}
     with psycopg.connect(dsn(c,'postgres-admin' if admin else 'canonical','postgres' if admin else 'control')) as pg:
         result['postgres']=pg.execute('SELECT current_user').fetchone()[0]
         if not admin:
@@ -71,6 +68,15 @@ def health(c,*,admin=False):
     objects=Objects(Settings.environment(),role='ADMIN' if admin else 'OWNER')
     for bucket in BUCKETS:objects.client.head_bucket(Bucket=bucket)
     result['buckets']=list(BUCKETS)
+    return result
+
+
+def health(c,*,admin=False):
+    from serving.config import Settings as Serving
+    from serving.clickhouse.client import Client
+    from ingestion.publisher.kafka import topic_ids
+    result={}
+    storage_health(c,result,admin=admin)
     a=kafka(c);meta=a.list_topics(timeout=15)
     if meta.cluster_id!=c['kafka_cluster_id']:raise ValueError('Kafka cluster identity mismatch')
     if any(t not in meta.topics or meta.topics[t].error for t in topics(c)):raise ValueError('Missing Kafka topics')
@@ -86,10 +92,54 @@ def health(c,*,admin=False):
     return result
 
 
-def initialize(c):
+def check_fresh_storage(pg,objects):
+    """Refuse foreign SQL/object state before any installation claim; returns the ADMIN client.
+
+    `objects` is a factory so the object client is created only after the SQL check,
+    preserving the original initializer order.
+    """
+    if pg.execute("SELECT 1 FROM pg_database WHERE datname IN ('control','iceberg') UNION ALL SELECT 1 FROM pg_roles WHERE rolname LIKE 'm04_%'").fetchone():
+        raise ValueError('Existing SQL state is not a fresh installation')
+    obj=objects()
+    if obj.client.list_buckets()['Buckets']:raise ValueError('Object service is not empty')
+    return obj
+
+
+def initialize_storage(c,pg,obj):
+    """The canonical PostgreSQL/S3 bootstrap: roles, databases, control schema, grants, buckets.
+
+    Shared by the deployment initializer and native storage qualification; the caller
+    holds the advisory lock and has already run check_fresh_storage().
+    """
     import psycopg
     from psycopg import sql
     from storage.control import Control
+    roles={'m04_control':'control-owner','m04_catalog':'catalog','m04_ingestion':'ingestion','m04_canonical':'canonical'}
+    for role,secret in roles.items():
+        pg.execute(sql.SQL('CREATE ROLE {} LOGIN PASSWORD {}').format(sql.Identifier(role),sql.Literal(read('/run/credentials/'+secret+'/password'))))
+    for role in ('m04_worker','m04_readonly'):pg.execute(sql.SQL('CREATE ROLE {} NOLOGIN').format(sql.Identifier(role)))
+    for database,owner in [('control','m04_control'),('iceberg','m04_catalog')]:
+        pg.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(sql.Identifier(database),sql.Identifier(owner)))
+        with psycopg.connect(dsn(c,'postgres-admin',database),autocommit=True) as db:
+            db.execute('REVOKE CREATE ON SCHEMA public FROM PUBLIC')
+            if database=='iceberg':
+                db.execute('GRANT USAGE, CREATE ON SCHEMA public TO m04_catalog')
+                db.execute('GRANT USAGE ON SCHEMA public TO m04_worker,m04_readonly')
+                db.execute('ALTER DEFAULT PRIVILEGES FOR ROLE m04_catalog IN SCHEMA public GRANT SELECT ON TABLES TO m04_worker,m04_readonly')
+    control=Control(dsn(c,'control-owner'))
+    try:control.initialize()
+    finally:control.close()
+    grants=(Path(__file__).resolve().parents[1]/'storage/sql/grants.sql').read_text()
+    for database in ('control','iceberg'):
+        chunk=grants.split('\\connect '+database+'\n')[1].split('\\connect ')[0]
+        with psycopg.connect(dsn(c,'postgres-admin',database),autocommit=True) as db:db.execute(chunk)
+    for bucket in BUCKETS:
+        obj.client.create_bucket(**({'Bucket':bucket} if c['region']=='us-east-1' else
+            {'Bucket':bucket,'CreateBucketConfiguration':{'LocationConstraint':c['region']}}))
+
+
+def initialize(c):
+    import psycopg
     from storage.config import Settings
     from storage.objects import Objects
     from serving.config import Settings as Serving
@@ -109,10 +159,7 @@ def initialize(c):
             # Partial bootstrap may have committed DDL/data. Never guess how to adopt it.
             raise ValueError('Interrupted initialization requires operator reconciliation; no automatic adoption')
         # Refuse foreign SQL/object/topic/serving state before claiming an installation.
-        if pg.execute("SELECT 1 FROM pg_database WHERE datname IN ('control','iceberg') UNION ALL SELECT 1 FROM pg_roles WHERE rolname LIKE 'm04_%'").fetchone():
-            raise ValueError('Existing SQL state is not a fresh installation')
-        obj=Objects(Settings.environment(),role='ADMIN')
-        if obj.client.list_buckets()['Buckets']:raise ValueError('Object service is not empty')
+        obj=check_fresh_storage(pg,lambda:Objects(Settings.environment(),role='ADMIN'))
         a=kafka(c);meta=a.list_topics(timeout=15)
         if meta.cluster_id!=c['kafka_cluster_id'] or any(not t.startswith('_') for t in meta.topics):
             raise ValueError('Kafka is not the expected fresh cluster')
@@ -123,28 +170,7 @@ def initialize(c):
             pg.execute('CREATE SCHEMA gdelt_deployment');pg.execute('REVOKE ALL ON SCHEMA gdelt_deployment FROM PUBLIC')
             pg.execute('CREATE TABLE gdelt_deployment.installation(singleton int PRIMARY KEY CHECK(singleton=1),identity text,config_sha text,state text)')
             pg.execute('INSERT INTO gdelt_deployment.installation VALUES (1,%s,%s,%s)',(c['deployment_id'],fingerprint(c),'INITIALIZING'))
-        roles={'m04_control':'control-owner','m04_catalog':'catalog','m04_ingestion':'ingestion','m04_canonical':'canonical'}
-        for role,secret in roles.items():
-            pg.execute(sql.SQL('CREATE ROLE {} LOGIN PASSWORD {}').format(sql.Identifier(role),sql.Literal(read('/run/credentials/'+secret+'/password'))))
-        for role in ('m04_worker','m04_readonly'):pg.execute(sql.SQL('CREATE ROLE {} NOLOGIN').format(sql.Identifier(role)))
-        for database,owner in [('control','m04_control'),('iceberg','m04_catalog')]:
-            pg.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(sql.Identifier(database),sql.Identifier(owner)))
-            with psycopg.connect(dsn(c,'postgres-admin',database),autocommit=True) as db:
-                db.execute('REVOKE CREATE ON SCHEMA public FROM PUBLIC')
-                if database=='iceberg':
-                    db.execute('GRANT USAGE, CREATE ON SCHEMA public TO m04_catalog')
-                    db.execute('GRANT USAGE ON SCHEMA public TO m04_worker,m04_readonly')
-                    db.execute('ALTER DEFAULT PRIVILEGES FOR ROLE m04_catalog IN SCHEMA public GRANT SELECT ON TABLES TO m04_worker,m04_readonly')
-        control=Control(dsn(c,'control-owner'))
-        try:control.initialize()
-        finally:control.close()
-        grants=(Path(__file__).resolve().parents[1]/'storage/sql/grants.sql').read_text()
-        for database in ('control','iceberg'):
-            chunk=grants.split('\\connect '+database+'\n')[1].split('\\connect ')[0]
-            with psycopg.connect(dsn(c,'postgres-admin',database),autocommit=True) as db:db.execute(chunk)
-        for bucket in BUCKETS:
-            obj.client.create_bucket(**({'Bucket':bucket} if c['region']=='us-east-1' else
-                {'Bucket':bucket,'CreateBucketConfiguration':{'LocationConstraint':c['region']}}))
+        initialize_storage(c,pg,obj)
         for future in a.create_topics([NewTopic(t,c['topic_partitions'],1,config={'retention.ms':str(c['retention_hours']*3600000)}) for t in topics(c)]).values():future.result(30)
         for future in a.create_acls(bindings).values():future.result(30)
         wait_acls(a,bindings)

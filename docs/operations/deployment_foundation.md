@@ -76,7 +76,9 @@ preparation or toolkit tests. Freeze the Stage A source without a registry:
 
 This writes a source inventory and the existing qualified local parent identities.
 It does not invoke Docker, create an image or produce a buildable Dockerfile.
-It explicitly reports `SOURCE_FROZEN_IMAGE_BUILD_PENDING`.
+It explicitly reports `SOURCE_FROZEN_IMAGE_BUILD_PENDING`. Like every export, it
+refuses a dirty, untracked or ignored allowlisted source tree: commit first
+([source integrity](deployment_packaging.md#source-integrity-exported-bytes-must-be-exactly-head-c4-2026-12-07)).
 
 **Later, after registry selection/authorization:** publish the existing A1 image,
 resolve its registry digest, and prepare one source-only derivative with the
