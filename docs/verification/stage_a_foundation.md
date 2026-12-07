@@ -417,3 +417,20 @@ canonical stopped-task proof and backup/restore. The SQL initializer itself was
 not executed against a new PostgreSQL service here. No Silver/Gold/serving workflow,
 cloud deployment, full E2E or Phase 6 experiment ran in this continuation. Registry
 selection/publication remain deferred as instructed by the owner.
+
+## B1–B3 deployment integration — 2026-12-07
+
+Implemented on top of the qualified C4/A1 baseline. The exported source was unchanged
+between A1 run `f5d6df7` and `c9714d7` (documentation only), so A1 evidence applied at
+the start of this work. These changes alter exported source; a fresh overlay build is
+required before any cluster use.
+
+### B1 — deployment real-slot preparation
+
+| Check | Command / evidence | Result |
+|---|---|---|
+| Unit and contract tests | `.venv/bin/python -B -m unittest discover -s tests -p test_real_prepare.py -v` | PASS (10 run, 1 opt-in skipped) |
+| Native offset semantics on a disposable Kafka 3.9.1 broker (`apache/kafka@sha256:4ceccc57…`, loopback-only, removed afterwards with its three anonymous volumes) | `RUN_B1_KAFKA=1 KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:19092 …/python -B -m unittest discover -s tests -p test_real_prepare.py -k Native -v` | PASS: pre-existing records outside the captured range; all partitions present; 6 published records proved exclusive; an interleaved foreign record detected |
+
+Logs: `.local-data/deployment/b1-native-20261207/`. In-cluster mTLS execution of the
+prepare Job is **PENDING STAGE A/B**.

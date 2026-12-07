@@ -165,6 +165,25 @@ def job(c,mode,args):
     return kube(c,['create','-f','-','-o','json'],body=spec)
 
 
+def contract_from_logs(c,text,output):
+    """Recover the exact prepared contract bytes from a B1 prepare Job log; verify before writing."""
+    import hashlib
+    found=None
+    for line in text.splitlines():
+        try:value=json.loads(line)
+        except ValueError:continue
+        if isinstance(value,dict) and {'prepared_epoch','contract_sha256','contract_json'}<=set(value):found=value
+    if found is None:raise ValueError('No prepared contract line in the log')
+    raw=found['contract_json'].encode()
+    if hashlib.sha256(raw).hexdigest()!=found['contract_sha256']:raise ValueError('Contract digest mismatch in log')
+    contract=json.loads(raw)
+    if contract.get('query_epoch')!=found['prepared_epoch']:raise ValueError('Contract epoch differs from prepared epoch')
+    from .contract import validate as validate_contract
+    validate_contract(c,contract)
+    with Path(output).open('xb') as f:f.write(raw)
+    return {'output':str(output),'prepared_epoch':found['prepared_epoch'],'contract_sha256':found['contract_sha256']}
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--config',type=Path)
@@ -180,6 +199,7 @@ def main(argv=None):
     st=sub.add_parser('stage-contract');st.add_argument('--contract',type=Path,required=True);st.add_argument('--execute',action='store_true')
     for name in ('status','recovery-assessment'):sub.add_parser(name)
     logs=sub.add_parser('logs');logs.add_argument('pod');logs.add_argument('--tail',type=int,default=200)
+    extract=sub.add_parser('contract-from-logs');extract.add_argument('pod');extract.add_argument('--output',type=Path,required=True)
     collect=sub.add_parser('collect');collect.add_argument('--output',type=Path,required=True)
     args=p.parse_args(argv)
     try:
@@ -233,6 +253,11 @@ def main(argv=None):
                     else:kube(c,['create','-f','-','-o','json'],body=cm)
                     result=kube(c,['create','-f','-','-o','json'],body=j)
                 else:result={'action':'PLAN_ONLY','contract_sha256':__import__('hashlib').sha256(raw.encode()).hexdigest(),'job':j}
+            elif args.command=='contract-from-logs':
+                owned(c)
+                r=subprocess.run(['kubectl','--context',c['context'],'-n',c['namespace'],'logs',args.pod],capture_output=True)
+                if r.returncode:raise RuntimeError('Log request failed')
+                result=contract_from_logs(c,r.stdout.decode(errors='replace'),args.output)
             else:
                 owned(c)
                 if args.command=='logs':

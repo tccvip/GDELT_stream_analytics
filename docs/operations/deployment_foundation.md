@@ -245,8 +245,13 @@ completion gates; cloud evidence must be newly generated.
   historical --start START_UTC --end END_UTC
 # After completion: register local landing bytes using existing Bronze checks.
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json prepare --execute -- promote
-# Further prepare invocations use the existing coverage-plan/freeze/publish verbs.
 # Archive and manually retire each completed fixed-name Job before its next use.
+# B1: select the real slot, freeze, publish to the PROVISIONED topics, emit the contract.
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json prepare --execute -- \
+  real-slot --slot 20261106001500
+# Recover the exact contract bytes from the prepare Job log (digest-checked, no overwrite):
+.venv/bin/python -m deployment --config /PRIVATE/cloud.json contract-from-logs \
+  ACTUAL_PREPARE_POD --output /PRIVATE/contract.json
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json stage-contract \
   --contract /PRIVATE/contract.json --execute
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json probe --execute
@@ -256,7 +261,57 @@ completion gates; cloud evidence must be newly generated.
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json serving --execute -- publish
 ```
 
-`prepare` permits only existing registration/coverage/freeze/publication commands;
+### B1 real-slot preparation and offset semantics
+
+`prepare -- real-slot` runs `serving.real.prepare_deployment` in the prepare Job
+(ingestion role: SQL ingestion, object BRONZE, Kafka **producer** certificate). It
+selects exactly one verified HTTP archive per dataset and feed for the slot, freezes
+them with the image's artifact, and publishes through the existing durable M04
+publisher to the topics the initializer provisioned. It **never creates topics**:
+it checks the configured cluster ID, the `topic_prefix.{events,mentions,gkg}` names
+and exactly `topic_partitions` partitions, and fails otherwise. Bootstrap is
+`kafka.<namespace>.svc.<cluster_dns>:9093`. The existing producer ACLs (WRITE and
+DESCRIBE per topic, cluster IDEMPOTENT_WRITE) cover publishing, metadata, topic IDs
+and offset queries; no ACL or NetworkPolicy change was needed.
+
+Offsets: after freezing and binding the destination, and immediately before the first
+send, the **latest** offset (high watermark: the offset the next record receives) of
+**every** partition of the three topics is captured, empty partitions included. These
+are the contract's `initial_offsets`, Spark's inclusive starting offsets; they are never
+reset to zero. After the last acknowledgement the end offsets are captured again. Without
+transactions or compaction, offsets are contiguous, and every acknowledged record of the
+epoch's publications must lie in `[start, end)`. Preparation then requires the number of
+records in the range to equal the number acknowledged. A mismatch means another producer
+interleaved or a send was duplicated; the epoch fails closed. M06 would otherwise stop on
+an envelope from an unfrozen source (`Malformed transport input; checkpoint held`) or
+consume another attempt's records. Toolkit Jobs that publish are serialized; the count
+check also detects producers outside the toolkit.
+
+Epoch lifecycle, under `/work/prepared/<key>/state.json` and serialized by a
+non-blocking lock: `PREPARING → PUBLISHING → COMPLETE`, or `FAILED`. Any earlier
+non-COMPLETE epoch blocks preparation until the operator inspects it and reruns with
+`--supersede <key>`, which records it as `ABANDONED`. A retry is always a **new** epoch
+with fresh offsets, so a partial publication's records stay outside the new range; a
+partial epoch is never resumed with new offsets. Abandoned publications remain recorded
+in SQL control state.
+
+Durable outputs in `/work/prepared/<key>/` on the retained epoch PVC: `contract.json`,
+`input.json` (source manifests, frozen batch, publications, start/end offsets and the
+exclusivity result), `artifacts/<artifact>/` (exact source bytes), `checksums.json` and
+`state.json`. The contract passes `deployment.contract.validate` before the epoch is
+COMPLETE. The Job prints one JSON line with the epoch, directory, contract SHA-256 and
+the exact contract text, never credentials. `contract-from-logs` verifies that digest
+before writing. On the volume, `stage-contract` refuses any contract whose bytes differ
+from a COMPLETE prepared epoch's `contract.json`.
+
+Evidence: `tests/test_real_prepare.py` (offset capture, partition completeness, no topic
+creation, exclusivity against foreign and duplicate records, lifecycle, supersede,
+concurrency, full preparation against the deployment validator, log extraction). The
+opt-in `RUN_B1_KAFKA=1` class passed against a disposable local Kafka 3.9.1 broker
+(see [Stage A evidence](../verification/stage_a_foundation.md)). Live in-cluster
+execution is **PENDING STAGE A/B**.
+
+`prepare` otherwise permits only existing registration/coverage/freeze/publication commands;
 Kafka and landing paths are fixed to the deployment. It does not grant source
 resolution, canonical mutation or ownership release. The driver validates packaged
 artifact, bootstrap, selected topic prefix and native source/checkpoint binding,

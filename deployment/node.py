@@ -66,6 +66,21 @@ def configure(c):
     return domain
 
 
+PREPARED=Path('/work/prepared')
+
+
+def prepared_contract(raw,value,root=None):
+    """Only a COMPLETE B1 epoch's exact contract bytes may be staged on this volume."""
+    root=PREPARED if root is None else Path(root)
+    directory=root/str(value.get('query_epoch',''))
+    state=json.loads((directory/'state.json').read_text()) if (directory/'state.json').is_file() else {}
+    if state.get('state')!='COMPLETE' or not (directory/'contract.json').is_file():
+        raise ValueError('Contract does not belong to a COMPLETE prepared epoch on this volume')
+    if (directory/'contract.json').read_bytes()!=raw:
+        raise ValueError('Staged contract bytes differ from the prepared epoch contract')
+    return directory
+
+
 def driver(c):
     from storage.manifests import artifact
     from storage.local import atomic_json
@@ -117,6 +132,7 @@ def main(argv=None):
                 value=json.loads(raw)
                 from .contract import validate as validate_contract
                 validate_contract(c,value)
+                prepared_contract(raw,value)
                 target=Path('/work/contract.json')
                 if target.exists():
                     if target.read_bytes()!=raw:raise ValueError('Frozen contract already exists; cannot rebind')
@@ -133,6 +149,17 @@ def main(argv=None):
         elif args.mode=='health':
             from .initialize import health
             print(json.dumps(health(c),sort_keys=True))
+        elif args.mode=='prepare' and args.arguments[:1]==['real-slot']:
+            # B1: freeze/publish to the provisioned topics and emit a validated contract.
+            options=argparse.ArgumentParser(prog='real-slot')
+            options.add_argument('--slot',required=True);options.add_argument('--supersede')
+            selected=options.parse_args(args.arguments[1:])
+            import re
+            if not re.fullmatch(r'[0-9]{14}',selected.slot) or (selected.supersede and not re.fullmatch('[0-9a-f]{12}',selected.supersede)):
+                raise ValueError('Expected --slot YYYYMMDDhhmmss and an optional 12-hex --supersede epoch')
+            from serving.real import prepare_deployment
+            from .contract import validate as validate_contract
+            prepare_deployment(c,selected.slot,PREPARED,supersede=selected.supersede,validate=lambda v:validate_contract(c,v))
         elif args.mode=='prepare':
             from storage.cli import main as storage
             if not args.arguments or args.arguments[0] not in ('promote','freeze','publish','coverage-plan','coverage-show','coverage-record','coverage-reconcile'):raise ValueError('Expected an existing source-registration/publication command')
