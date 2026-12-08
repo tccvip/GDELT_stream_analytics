@@ -178,7 +178,8 @@ def kafka_read(bootstrap,records):
         from confluent_kafka import Producer
         from confluent_kafka.admin import AdminClient,NewTopic
         topic='executor-classpath'
-        AdminClient({'bootstrap.servers':bootstrap}).create_topics([NewTopic(topic,3,1)])[topic].result(60)
+        admin=AdminClient({'bootstrap.servers':bootstrap})  # kept alive until its future resolves (L-007)
+        admin.create_topics([NewTopic(topic,3,1)])[topic].result(60)
         producer=Producer({'bootstrap.servers':bootstrap,'acks':'all'});acks=[]
         for i in range(records):producer.produce(topic,key=str(i).encode(),value=b'x',callback=lambda e,m:acks.append(e))
         producer.flush(60)

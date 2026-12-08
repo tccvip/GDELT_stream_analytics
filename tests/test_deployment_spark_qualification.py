@@ -63,6 +63,7 @@ class SparkKitTests(unittest.TestCase):
         source = Path(kit.__file__).read_text()
         self.assertIn('from processing.streaming.job import spark_session', source)
         self.assertIn("frame.count()", source)
+        self.assertNotIn("AdminClient({'bootstrap.servers':bootstrap}).create_topics", source)  # temporary client: _DESTROY
 
     def test_secrets_are_private_distinct_and_not_public(self):
         good = (self.output / 'fixture/secrets/good/auth-secret').read_text()
