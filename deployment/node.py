@@ -86,6 +86,22 @@ def prepared_contract(raw,value,root=None):
     return directory
 
 
+def stage_contract(c,source=Path('/run/contract/contract.json'),work=Path('/work')):
+    """Stage a COMPLETE prepared epoch's exact contract bytes once (create-only), under the staging lock."""
+    from storage.local import locked
+    from .contract import validate as validate_contract
+    with locked(work/'staging-lock'):  # a Path: locked() calls root.mkdir (a str failed on GKE, 2026-12-08)
+        raw=source.read_bytes();value=json.loads(raw)
+        validate_contract(c,value)
+        prepared_contract(raw,value,work/'prepared')
+        target=work/'contract.json'
+        if target.exists():
+            if target.read_bytes()!=raw:raise ValueError('Frozen contract already exists; cannot rebind')
+        else:
+            with target.open('xb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+        return {'staged_sha256':__import__('hashlib').sha256(raw).hexdigest()}
+
+
 def completed_execution(work=Path('/work')):
     """The staged epoch's M06 driver finished: exit 0, Spark stopped, contract bound to a COMPLETE epoch."""
     contract=work/'contract.json'
@@ -274,19 +290,7 @@ def main(argv=None):
             os.execv(command[0],command)
         elif args.mode=='driver':driver(c)
         elif args.mode=='stage-contract':
-            from storage.local import locked
-            with locked('/work/staging-lock'):
-                raw=Path('/run/contract/contract.json').read_bytes()
-                value=json.loads(raw)
-                from .contract import validate as validate_contract
-                validate_contract(c,value)
-                prepared_contract(raw,value)
-                target=Path('/work/contract.json')
-                if target.exists():
-                    if target.read_bytes()!=raw:raise ValueError('Frozen contract already exists; cannot rebind')
-                else:
-                    with target.open('xb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
-                print(json.dumps({'staged_sha256':__import__('hashlib').sha256(raw).hexdigest()}))
+            print(json.dumps(stage_contract(c)))
         elif args.mode=='probe':
             from deployment.runtime import probe
             # Machine-readable result in the Job log as well as on the epoch volume.

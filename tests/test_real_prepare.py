@@ -217,6 +217,21 @@ class FullPreparationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'bytes differ'):
                 prepared_contract(target.read_bytes() + b' ', contract, Path(tmp) / 'prepared')
             self.assertNotIn('password', out.getvalue().lower())
+            # In-container staging path with the real lock (a str lock root failed on GKE, 2026-12-08).
+            from deployment.node import stage_contract
+            work = Path(tmp) / 'work'
+            work.mkdir()
+            (work / 'prepared').symlink_to(Path(tmp) / 'prepared')
+            staged = stage_contract(c, target, work)
+            self.assertEqual(staged['staged_sha256'], checksums['contract.json'])
+            self.assertEqual((work / 'contract.json').read_bytes(), target.read_bytes())
+            self.assertTrue((work / 'staging-lock').is_dir())
+            self.assertEqual(stage_contract(c, target, work), staged)  # identical bytes: accepted, unchanged
+            altered = Path(tmp) / 'altered.json'
+            altered.write_bytes(target.read_bytes() + b' ')
+            with self.assertRaisesRegex(ValueError, 'bytes differ'):
+                stage_contract(c, altered, work)
+            self.assertEqual((work / 'contract.json').read_bytes(), target.read_bytes())
 
     def test_log_extraction_rejects_tampered_digest(self):
         from deployment.__main__ import contract_from_logs
