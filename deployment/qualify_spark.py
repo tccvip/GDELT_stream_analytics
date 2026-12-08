@@ -5,7 +5,9 @@ from one already-built application image, with the deployment's authenticated, e
 RPC settings and service-name aliases. Then:
 - runs the existing multi-host probe (`deployment.node probe`, min_hosts=2);
 - reads executor placement from the real Spark master/worker JSON pages;
-- checks that a driver with a wrong Spark secret is refused.
+- checks that a driver with a wrong Spark secret is refused;
+- reads a Kafka topic through the REAL M06 Spark session (`processing.streaming.job.spark_session`), so
+  connector partitions are deserialized on the remote executors, not in the driver JVM.
 Containers on one host are distinct hostnames, NOT distinct nodes: this qualifies launch,
 configuration and RPC security locally; multi-node placement remains a cluster gate.
 """
@@ -24,7 +26,10 @@ from .qualify_storage import configmap,configuration,owner_only,private,token
 
 SCHEMA='gdelt-a1-spark-v1'
 DEVIATIONS={'spark.driver.memory':'1g instead of rendered 3g','spark.executor.memory':'1g instead of rendered 3g',
-            'hosts':'master, two workers and drivers are containers on one host (distinct hostnames, not nodes)'}
+            'hosts':'master, two workers and drivers are containers on one host (distinct hostnames, not nodes)',
+            'kafka':'plaintext single broker for the executor-classpath read; Kafka TLS/ACLs are qualified by the initializer kit'}
+KAFKA_IMAGE='apache/kafka@sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed'
+KAFKA_RECORDS=30
 
 
 def prepare(output,*,root=ROOT,expected_revision=None,artifact=None):
@@ -59,8 +64,8 @@ def prepare(output,*,root=ROOT,expected_revision=None,artifact=None):
 def script(output,root,run,plan):
     q=shlex.quote;gid=os.getgid();a=plan['aliases']
     volumes=('secrets','master','worker-0','worker-1','driver','denied')
-    names=('setup','master','worker-0','worker-1','driver','placement','denied')
-    def node(name,mode,secret,memory,alias=None,detach=True,volume=None):
+    names=('setup','master','worker-0','worker-1','driver','placement','denied','kafka','kafka-read')
+    def node(name,mode,secret,memory,alias=None,detach=True,volume=None,command=None):
         alias=f'--network-alias {q(alias)} ' if alias else ''
         return f'''docker run {'-d ' if detach else '--rm '}--pull never --name "$run-{name}" --label gdelt.io/qualification="$run" \\
   --network "$run" {alias}--group-add {gid} --cap-drop ALL --security-opt no-new-privileges --memory {memory} --cpus 1 \\
@@ -69,7 +74,7 @@ def script(output,root,run,plan):
   --mount "type=volume,src=$run-secrets,dst=/run/credentials/spark,volume-subpath={secret},readonly" \\
   --tmpfs /run/gdelt:uid=10001,gid=10001,mode=0700,size=16m \\
   --mount "type=volume,src=$run-{volume or name},dst=/work,volume-nocopy=true" \\
-  "$image" sh -c 'export POD_IP=$(python -c "import socket;print(socket.gethostbyname(socket.gethostname()))"); exec python -m deployment.node {mode}' '''
+  "$image" sh -c 'export POD_IP=$(python -c "import socket;print(socket.gethostbyname(socket.gethostname()))"); exec {command or 'python -m deployment.node '+mode}' '''
     joined=' '.join(f'"$run-{n}"' for n in names);vols=' '.join(f'"$run-{v}"' for v in volumes)
     return f'''#!/usr/bin/env bash
 # Local Spark Standalone qualification of an EXISTING application image (argument 1: its local ID).
@@ -125,6 +130,17 @@ set +e
 timeout 300 {node('denied','probe','bad','1536m',a['driver'],detach=False)} > "$root/results/denied.log" 2>&1
 echo $? > "$root/results/denied-exit.txt"
 set -e
+# Remote-executor connector check: plaintext broker on the internal network, then the real M06 session.
+docker run -d --pull never --name "$run-kafka" --label gdelt.io/qualification="$run" --network "$run" --network-alias kafka \\
+  --cap-drop ALL --security-opt no-new-privileges --memory 768m --cpus 1 \\
+  -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \\
+  -e KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092 \\
+  -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@kafka:9093 \\
+  -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 -e KAFKA_HEAP_OPTS='-Xmx384m -Xms384m' {q(KAFKA_IMAGE)} > /dev/null
+for i in $(seq 1 60); do docker logs "$run-kafka" 2>&1 | grep -q 'Kafka Server started' && break; sleep 2; done
+set +e
+timeout 600 {node('kafka-read','kafka-read','good','1536m',a['driver'],detach=False,volume='driver',command='python -m deployment.qualify_spark kafka-read --bootstrap kafka:9092 --records '+str(KAFKA_RECORDS))} > "$root/results/kafka-read.log" 2>&1
+set -e
 '''
 
 
@@ -147,6 +163,41 @@ def placement(started,finished,output):
     c=load(os.environ['GDELT_CONFIG'])
     result=executor_placement(c,started,finished,application='gdelt-a1-runtime-probe')
     write_json(output,result);print(json.dumps(result,sort_keys=True))
+
+
+def kafka_read(bootstrap,records):
+    """Produce N records, then count them through the real M06 session: the count runs only on executors."""
+    from .node import configure
+    from .runtime import verify
+    from .settings import load
+    result={'result':'FAIL','records':records}
+    try:
+        verify();configure(load(os.environ['GDELT_CONFIG']))
+        # The session requires owner object keys for Iceberg FileIO; this check never touches object storage.
+        os.environ.setdefault('M04_OWNER_ACCESS_KEY','qualification-unused');os.environ.setdefault('M04_OWNER_SECRET_KEY','qualification-unused')
+        from confluent_kafka import Producer
+        from confluent_kafka.admin import AdminClient,NewTopic
+        topic='executor-classpath'
+        AdminClient({'bootstrap.servers':bootstrap}).create_topics([NewTopic(topic,3,1)])[topic].result(60)
+        producer=Producer({'bootstrap.servers':bootstrap,'acks':'all'});acks=[]
+        for i in range(records):producer.produce(topic,key=str(i).encode(),value=b'x',callback=lambda e,m:acks.append(e))
+        producer.flush(60)
+        if len(acks)!=records or any(acks):raise RuntimeError('Fixture records were not acknowledged')
+        from storage.config import Settings
+        from processing.streaming.job import spark_session
+        spark=spark_session(Settings(master=os.environ['M04_SPARK_MASTER'],scratch='/work/scratch'),'/opt/ivy')
+        try:
+            frame=(spark.read.format('kafka').option('kafka.bootstrap.servers',bootstrap).option('subscribe',topic)
+                   .option('startingOffsets','earliest').option('endingOffsets','latest').load())
+            count=frame.count();partitions=frame.select('partition').distinct().count()
+            result.update(read=count,partitions=partitions,application_id=spark.sparkContext.applicationId,
+                          result='PASS' if count==records and partitions==3 else 'FAIL')
+        finally:spark.stop()
+    except Exception as exc:
+        # Kit-local fixture credentials only; keep the first message line for diagnosis.
+        result.update(error_type=type(exc).__name__,error=str(exc).splitlines()[0][:300] if str(exc) else '')
+    print(json.dumps(result,sort_keys=True),flush=True)
+    return result
 
 
 def last_json(text,key):
@@ -174,12 +225,14 @@ def summarize(results,fixture):
     denied=read('denied.log');exit_code=read('denied-exit.txt').strip()
     refused=exit_code not in ('','0') and any(x in denied for x in ('unresponsive','Authentication','authentication','SASL','Giving up'))
     checks['wrong_secret_refused']='PASS' if refused else 'FAIL'
+    kafka=last_json(read('kafka-read.log'),'records')
+    checks['executor_kafka_read']='PASS' if kafka and kafka.get('result')=='PASS' else 'FAIL'
     result={'schema':SCHEMA,'result':'PASS' if all(v=='PASS' for v in checks.values()) else 'FAIL','run_id':plan['run_id'],
             'checks':checks,'application_image_id':read('application-image-id.txt').strip(),
             'expected_revision':plan['expected_revision'],'processing_artifact':plan['application_artifact'],
-            'probe':probe,'placement':placed,'denied_exit_code':exit_code,'deviations':plan['deviations'],
-            'scope':'Spark Standalone launch, authenticated encrypted RPC and executor placement on one host; '
-                    'not multi-node, Kafka, storage or recovery evidence'}
+            'probe':probe,'placement':placed,'denied_exit_code':exit_code,'kafka_read':kafka,'deviations':plan['deviations'],
+            'scope':'Spark Standalone launch, authenticated encrypted RPC, executor placement and remote-executor '
+                    'Kafka connector classpath on one host; not multi-node, Kafka TLS, storage or recovery evidence'}
     write_json(results/'result.json',result);print(json.dumps({'result':result['result'],'checks':checks}))
     return result
 
@@ -191,12 +244,15 @@ def main():
     a=s.add_parser('setup');a.add_argument('--fixture',type=Path,required=True);a.add_argument('--target',type=Path,required=True)
     a=s.add_parser('placement');a.add_argument('--started',required=True);a.add_argument('--finished',required=True)
     a.add_argument('--output',type=Path,required=True)
+    a=s.add_parser('kafka-read');a.add_argument('--bootstrap',required=True);a.add_argument('--records',type=int,required=True)
     a=s.add_parser('summarize');a.add_argument('--results',type=Path,required=True);a.add_argument('--fixture',type=Path,required=True)
     args=p.parse_args()
     try:
         if args.mode=='prepare':print(json.dumps(prepare(args.output,expected_revision=args.expected_revision,artifact=args.artifact),sort_keys=True))
         elif args.mode=='setup':setup(args.fixture,args.target)
         elif args.mode=='placement':placement(args.started,args.finished,args.output)
+        elif args.mode=='kafka-read':
+            if kafka_read(args.bootstrap,args.records)['result']!='PASS':sys.exit(1)
         else:summarize(args.results,args.fixture)
     except Exception as exc:
         p.exit(1,'Spark qualification '+args.mode+' failed: '+type(exc).__name__+'\n')

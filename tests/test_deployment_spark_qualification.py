@@ -55,6 +55,15 @@ class SparkKitTests(unittest.TestCase):
         self.assertEqual({k: v for k, v in spark.items() if k not in ('spark.driver.memory', 'spark.executor.memory')},
                          {k: v for k, v in self.plan['rendered_spark'].items() if k not in ('spark.driver.memory', 'spark.executor.memory')})
 
+    def test_remote_executor_kafka_read_uses_real_session_and_pinned_broker(self):
+        # GKE B2 (2026-12-08): connector JARs reached executors only as files. Probe and local[*] runs missed it.
+        self.assertIn('python -m deployment.qualify_spark kafka-read --bootstrap kafka:9092 --records 30', self.script)
+        self.assertIn(kit.KAFKA_IMAGE, self.script)
+        self.assertRegex(kit.KAFKA_IMAGE, r'@sha256:[0-9a-f]{64}$')
+        source = Path(kit.__file__).read_text()
+        self.assertIn('from processing.streaming.job import spark_session', source)
+        self.assertIn("frame.count()", source)
+
     def test_secrets_are_private_distinct_and_not_public(self):
         good = (self.output / 'fixture/secrets/good/auth-secret').read_text()
         bad = (self.output / 'fixture/secrets/bad/auth-secret').read_text()
@@ -89,7 +98,11 @@ class SparkKitTests(unittest.TestCase):
             (results / 'placement.json').write_text(json.dumps({'distinct_hosts': ['10.0.0.2', '10.0.0.3']}))
             (results / 'denied.log').write_text('All masters are unresponsive! Giving up.\n')
             (results / 'denied-exit.txt').write_text('1\n')
+            (results / 'kafka-read.log').write_text('noise\n' + json.dumps({'result': 'PASS', 'records': 30, 'read': 30}) + '\n')
             self.assertEqual(kit.summarize(results, results)['result'], 'PASS')
+            (results / 'kafka-read.log').write_text(json.dumps({'result': 'FAIL', 'records': 30, 'error_type': 'ClassCastException'}) + '\n')
+            self.assertEqual(kit.summarize(results, results)['checks']['executor_kafka_read'], 'FAIL')
+            (results / 'kafka-read.log').write_text(json.dumps({'result': 'PASS', 'records': 30, 'read': 30}) + '\n')
             (results / 'denied-exit.txt').write_text('0\n')
             self.assertEqual(kit.summarize(results, results)['checks']['wrong_secret_refused'], 'FAIL')
             (results / 'denied-exit.txt').write_text('1\n')
