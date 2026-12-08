@@ -618,3 +618,65 @@ Evidence: `.local-data/deployment/stage-a-live-20261208-attempt4/`, holding
 
 Stage A remains **OPEN** (see roadmap §8).
 
+## Attempt 5 and B1/B2 canary — 2026-12-08
+
+**Image and fix.** Image `sha256:fd0eebb1007f977fd23127de021e93bb22ca63fbcfc4ce19a3252524f1a9ccf4`
+(`29cc26d`: stage-contract lock root must be a `Path`). Storage, Spark and initializer
+kits PASS; registry digest = local ID = running image ID. Config `858c9558…`.
+
+**Retiring attempt 4** (B1 run 1 data, owner-approved):
+- final `collect` and fingerprint;
+- 35 B1 and 45 attempt-4 evidence files verified against checksums;
+- deletion of only the 6 inventoried PVCs, PVs and disks.
+
+| Check | Result |
+|---|---|
+| Bring-up, `initialize`, `health`, `probe` | 8/8 Ready; READY; HEALTHY with 8333 `BLOCKED`; PASS. Fix active in both worker JVMs |
+| **T1** | Both workers re-registered through the DNS master address 50.3 s after the master was deleted (new master started at +~35 s). Restarts 0. Re-probe PASS |
+| **T2 (initialization data)** | Identical in every section |
+| **B1 run 2** (slot `20261207120000`) | Detailed below |
+| **T2 (B1 data)** | 20 SQL rows, 13 Bronze objects, 11,192 Kafka records, 108 epoch files: identical in every section across replacement of the five stateful pods |
+| **stage-contract** (fixed) | Complete; staged SHA-256 = contract SHA-256 |
+| **B2 driver** | **FAILED** after ~30 s (`StreamingQueryException`). Detailed below |
+
+**B1 run 2 against run 1** (`06-b1-comparison.txt`):
+- **Identical:** the six archives (SHA-256, MD5, sizes, members); publication counts
+  (11,192 accepted, 14 GKG translingual rows rejected); EXCLUSIVE 11,192 = 11,192; the
+  end offset of every one of the 9 partitions.
+- **Contract digest** `b3976681…` differs from run 1's `91c31295…`, and only in
+  expected fields: the epoch key, `as_of`, `batch_id`, the namespaces, and the three
+  topic IDs (new topics on a freshly formatted broker; the contract binds to topic IDs
+  by design).
+- **Download bytes** differ by 2,027, only because GDELT's master file lists grew
+  between runs.
+
+**B2 failure.**
+- **Executor error:** `ClassCastException: cannot assign instance of
+  scala.collection.generic.DefaultSerializationProxy to field
+  DataSourceRDDPartition.inputPartitions`.
+- **Executor logs, both workers:**
+  - 16 JARs were fetched;
+  - only `m04-commit.jar` was "added to class loader";
+  - the 15 resolved package JARs (`spark-sql-kafka-0-10`, `kafka-clients`,
+    `iceberg-spark-runtime`, `postgresql`, …) arrived as plain files and were never put
+    on the executor classpath.
+- **Why earlier checks passed:** the driver has these JARs through spark-submit, so the
+  probe (driver-side class loads) and the single-JVM local kits passed.
+- **Likely mechanism (to verify):** the explicit `spark.jars` (commit bridge) replaces
+  the resolved package JARs in a PySpark client-mode session.
+
+**Fail-closed state after the failure:**
+- **Canonical owner:** `RUNNING`, not released.
+- **Stop proof:** the driver pod terminated with exit 1; the master unregistered and
+  removed the application; 0 executor JVMs on either worker.
+- **Further epoch Jobs** are refused while the failed driver Job exists.
+- **`recovery-assessment`:** `MANUAL_FENCING_REVIEW_REQUIRED` / `NEVER_AUTOMATIC`.
+- **Release interface:** `storage release-owner --previous-owner-stopped` exists but is
+  not exposed in-cluster; ownership was left unresolved.
+
+**Evidence:**
+- `.local-data/deployment/stage-a-live-20261208-attempt5/` (T1, T2 and `checks/`);
+- `.local-data/deployment/stage-b-canary-20261208/` (run 1, 35 files);
+- `.local-data/deployment/stage-b-canary-20261208-run2/` (run 2, comparison, driver
+  and executor logs, post-failure state; 44 files with checksums).
+
