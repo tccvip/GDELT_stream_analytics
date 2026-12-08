@@ -117,7 +117,7 @@ creating the pool.
 - Consequence of `maxUnavailable=1`: draining node A cannot fit its services on node B,
   so **a node upgrade is a full outage until the node returns**.
 - Use a release channel with a weekend maintenance window. For the Stage A/B window,
-  add a **`no_upgrades` maintenance exclusion** (at most 30 days).
+  add a **`no_upgrades` maintenance exclusion**. Current docs allow up to 90 days and recommend at most 30; the runbook uses 30.
 - Why `no_upgrades` and not just node upgrades: `kubernetes_version` is part of the
   configuration fingerprint stored on the namespace. Even a control-plane **patch**
   upgrade makes `preflight` refuse, and changing the config then makes the toolkit
@@ -126,21 +126,6 @@ creating the pool.
 - Auto-repair recreates a node in place rather than adding one; it can still disrupt
   one node.
 
-```bash
-# Owner-run at provisioning time (NOT executed). Replace PROJECT/ZONE/REGION; review costs first.
-gcloud compute networks subnets update default --region REGION --enable-private-ip-google-access
-gcloud container clusters create gdelt-trial --zone ZONE --release-channel stable \
-  --enable-dataplane-v2 --enable-ip-alias --enable-private-nodes --master-ipv4-cidr 172.16.0.16/28 \
-  --enable-master-authorized-networks --master-authorized-networks OPERATOR_IP/32 \
-  --num-nodes 2 --machine-type e2-standard-4 --disk-type pd-balanced --disk-size 50 \
-  --node-labels gdelt.io/services=true,gdelt.io/compute=true \
-  --max-surge-upgrade 0 --max-unavailable-upgrade 1 --no-enable-autoscaling \
-  --maintenance-window-start 2026-12-12T01:00:00Z --maintenance-window-end 2026-12-12T05:00:00Z \
-  --maintenance-window-recurrence 'FREQ=WEEKLY;BYDAY=SA'
-gcloud container clusters update gdelt-trial --zone ZONE --add-maintenance-exclusion-name stage-ab \
-  --add-maintenance-exclusion-start START_UTC --add-maintenance-exclusion-end END_UTC_WITHIN_30_DAYS \
-  --add-maintenance-exclusion-scope no_upgrades
-```
 
 **Storage.** One Retain StorageClass named `gdelt-retain`: provisioner
 `pd.csi.storage.gke.io`, `reclaimPolicy: Retain`, `volumeBindingMode:
@@ -168,8 +153,9 @@ WaitForFirstConsumer`, `allowVolumeExpansion: true`. Data PVCs total **80 GiB**:
   the 4.3 GB application image (compressed layers plus unpacked snapshot), about 2 GB of
   service images, logs, and up to 8 GiB of `emptyDir` scratch per Spark pod. Kubelet
   disk-pressure eviction would be likely; 50 GB leaves workable headroom.
-- **SSD quota:** all pd-balanced is about 180 GB of SSD quota (80 data + 2 × 50 boot);
-  check it at sign-up.
+- **SSD quota:** all pd-balanced is about 180 GB of SSD quota (80 data + 2 × 50 boot).
+  The owner's quota is 250 GB, which leaves about 70 GB for volume expansion. Standard
+  boot disks would free another 100 GB.
 
 **Network and NAT.** Nodes have no external IPs. Image pulls from Artifact Registry and
 Google API calls use Private Google Access and need no NAT. Cloud NAT (one Cloud
@@ -206,6 +192,116 @@ Grafana through `kubectl port-forward`; there is no LoadBalancer.
 
 The $300 does **not** cover 90 days of continuous operation. Scale to zero whenever
 idle.
+
+### Provisioning runbook (owner-reviewed; nothing here has been executed)
+
+**Owner-confirmed inputs (2026-12-08):**
+- **Project:** Free Trial, no paid billing.
+- **Location:** region `us-central1`, single zone `us-central1-a`.
+- **Quotas:** 32 regional CPUs, 250 GB Persistent Disk SSD, 4 in-use external IPv4
+  addresses.
+- **Budget alerts:** $50 and $100. Alerts only notify; they do not stop charges.
+- **CPU cap:** the regional CPU quota does not lift the trial's 8 concurrent vCPU
+  limit. This profile uses exactly 8.
+
+**Run order.** Run the blocks in order and stop at the first error. Each block is
+idempotent only where noted. Costs start at block 4 (the NAT IP) and block 5 (the
+nodes).
+
+```bash
+# 0. Variables (fill in; keep this file out of Git once it holds real values)
+PROJECT_ID=REPLACE_ME            # gcloud projects list
+OPERATOR_IP=REPLACE_ME           # curl -4 ifconfig.me ; control plane accepts only this /32
+REGION=us-central1 ; ZONE=us-central1-a ; CLUSTER=gdelt-trial ; REPO=gdelt
+REG=$REGION-docker.pkg.dev/$PROJECT_ID/$REPO
+gcloud config set project $PROJECT_ID
+gcloud config set compute/region $REGION ; gcloud config set compute/zone $ZONE
+
+# 1. APIs (free; idempotent)
+gcloud services enable compute.googleapis.com container.googleapis.com artifactregistry.googleapis.com
+
+# 2. Private Google Access on the default subnet (free; idempotent).
+#    Image pulls from Artifact Registry and Google API calls need no NAT.
+gcloud compute networks subnets update default --region $REGION --enable-private-ip-google-access
+
+# 3. Node service account: least-privilege node role + read access to the image repository
+PROJECT_NUMBER=$(gcloud projects describe $PROJECT_ID --format='value(projectNumber)')
+NODE_SA=$PROJECT_NUMBER-compute@developer.gserviceaccount.com
+gcloud projects add-iam-policy-binding $PROJECT_ID \
+  --member serviceAccount:$NODE_SA --role roles/container.defaultNodeServiceAccount
+
+# 4. Cloud NAT: one router, one auto-allocated IP (≈ $0.005/h from here on)
+gcloud compute routers create gdelt-router --network default --region $REGION
+gcloud compute routers nats create gdelt-nat --router gdelt-router --region $REGION \
+  --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges
+
+# 5. Cluster (nodes bill from here, ≈ $0.284/h). Private nodes over Private Service Connect:
+#    no --master-ipv4-cidr, which would select legacy VPC peering.
+gcloud container clusters create $CLUSTER --zone $ZONE --release-channel stable \
+  --enable-dataplane-v2 --enable-ip-alias --enable-private-nodes \
+  --enable-master-authorized-networks --master-authorized-networks $OPERATOR_IP/32 \
+  --num-nodes 2 --machine-type e2-standard-4 --disk-type pd-balanced --disk-size 50 \
+  --service-account $NODE_SA \
+  --node-labels gdelt.io/services=true,gdelt.io/compute=true \
+  --no-enable-autoscaling --max-surge-upgrade 0 --max-unavailable-upgrade 1 \
+  --maintenance-window-start 2026-12-12T01:00:00Z --maintenance-window-end 2026-12-12T05:00:00Z \
+  --maintenance-window-recurrence 'FREQ=WEEKLY;BYDAY=SA'
+
+# 6. Freeze versions for the Stage A/B window, immediately after creation.
+#    Docs allow up to 90 days and recommend ≤ 30; set END to today + 30 days.
+gcloud container clusters update $CLUSTER --zone $ZONE \
+  --add-maintenance-exclusion-name stage-ab \
+  --add-maintenance-exclusion-start $(date -u +%Y-%m-%dT%H:%M:%SZ) \
+  --add-maintenance-exclusion-end $(date -u -d '+30 days' +%Y-%m-%dT%H:%M:%SZ) \
+  --add-maintenance-exclusion-scope no_upgrades
+
+# 7. Credentials and checks (record: context name, exact server version, 2 Ready nodes)
+gcloud components install gke-gcloud-auth-plugin   # skip if installed via apt
+gcloud container clusters get-credentials $CLUSTER --zone $ZONE
+kubectl config current-context
+kubectl version -o json | python3 -c 'import json,sys;print(json.load(sys.stdin)["serverVersion"]["gitVersion"])'
+kubectl get nodes -L gdelt.io/services,gdelt.io/compute
+kubectl get nodes -o custom-columns=NAME:.metadata.name,CPU:.status.allocatable.cpu,MEM:.status.allocatable.memory
+
+# 8. Retain StorageClass (idempotent)
+kubectl apply -f - <<'YAML'
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: gdelt-retain}
+provisioner: pd.csi.storage.gke.io
+parameters: {type: pd-balanced}
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+YAML
+
+# 9. Artifact Registry repository + node read access (≈ $0.10/GB-month beyond 0.5 GB)
+gcloud artifacts repositories create $REPO --repository-format docker --location $REGION
+gcloud artifacts repositories add-iam-policy-binding $REPO --location $REGION \
+  --member serviceAccount:$NODE_SA --role roles/artifactregistry.reader
+gcloud auth configure-docker $REGION-docker.pkg.dev
+
+# 10. Push the qualified application image and mirror the five service images by local digest.
+#     Owner-run (Docker push is never automated). Record each "digest: sha256:…" line that
+#     push prints; those registry digests, not local IDs, go into /PRIVATE/cloud.json.
+docker tag sha256:f5e289838a5f58b530fe45118670a8900471c1f024e836342da13efecec735d6 $REG/application:2135e4b
+docker tag apache/kafka@sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed $REG/kafka:3.9.1
+docker tag clickhouse/clickhouse-server@sha256:c48c1ed0a54e6e9fde03750860aa86de1e6f40b6fe33c6df540738867b4f6809 $REG/clickhouse:25.8.4.13
+docker tag postgres@sha256:38471f330eb885e04de130b768d6db4e10469e2311879c7e5c699f6d2d8a1c74 $REG/postgres:16.10-bookworm
+docker tag grafana/grafana@sha256:74144189b38447facf737dfd0f3906e42e0776212bf575dc3334c3609183adf7 $REG/grafana:12.2.0
+docker tag chrislusf/seaweedfs@sha256:ccad23e18639c8b98cee17e7100b95830a06077b56d8e5b006d6dcf8ec5e94a0 $REG/seaweedfs:4.53
+for i in application:2135e4b kafka:3.9.1 clickhouse:25.8.4.13 postgres:16.10-bookworm grafana:12.2.0 seaweedfs:4.53; do
+  docker push $REG/$i | tee -a push-digests.log; done
+grep -E 'digest: sha256' push-digests.log
+```
+
+**After block 10.**
+- **Fill in `/PRIVATE/cloud.json`** from the candidate: context, exact server
+  version, the six `$REG/…@sha256:` references from the push log, and a freshly
+  generated Kafka cluster ID.
+- **Generate the Stage A material** fresh with `deployment.material` against that
+  config (L-009: never reuse the rehearsal material).
+- **Then begin live Stage A.**
 
 **Shutdown (keeps PVC data and evidence):**
 1. `status`: no epoch Job may be unresolved.
