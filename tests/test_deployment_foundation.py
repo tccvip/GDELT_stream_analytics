@@ -141,6 +141,16 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(peer['podSelector'],{'matchExpressions':[{'key':'k8s-app','operator':'In','values':['kube-dns','node-local-dns']}]})
         self.assertEqual(sorted((p['port'],p['protocol']) for p in rule['ports']),[(53,'TCP'),(53,'UDP')])
 
+    def test_workers_reconnect_to_the_configured_master_name(self):
+        # Live GKE 2026-12-08: after the master pod was replaced, workers retried the old pod IP for ~14 min
+        # ("All masters are unresponsive! Giving up.") because Spark reconnects to the advertised address.
+        r=render(configuration())
+        workers=next(x for x in r['foundation']['items'] if x['kind']=='StatefulSet' and x['metadata']['name']=='spark-workers')
+        env={e['name']:e.get('value') for e in workers['spec']['template']['spec']['containers'][0]['env']}
+        self.assertEqual(env['SPARK_WORKER_OPTS'],'-Dspark.worker.preferConfiguredMasterAddress=true')
+        master=next(x for x in r['foundation']['items'] if x['kind']=='Deployment' and x['metadata']['name']=='spark-master')
+        self.assertNotIn('SPARK_WORKER_OPTS',{e['name'] for e in master['spec']['template']['spec']['containers'][0]['env']})
+
     def test_namespace_and_spark_identity_bindings(self):
         c=configuration();r=render(c)
         ns=r['foundation']['items'][0]

@@ -214,6 +214,9 @@ def render(c):
     svc('spark-master','spark-master',[('rpc',7077),('ui',8080)])
     workers,cont=application('spark-worker','spark-worker','worker')
     readiness(cont,7078)
+    # Reconnect to the configured Service name, not the advertised pod IP: after a master pod replacement the
+    # workers otherwise retried the old IP for ~14 min on GKE (2026-12-08). Worker JVM only; artifact unchanged.
+    cont['env'].append({'name':'SPARK_WORKER_OPTS','value':'-Dspark.worker.preferConfiguredMasterAddress=true'})
     workers['spec']['affinity']={'podAntiAffinity':{'requiredDuringSchedulingIgnoredDuringExecution':[
         {'labelSelector':{'matchLabels':workers['metadata']['labels']},'topologyKey':'kubernetes.io/hostname'}]}}
     objects.append(resource('StatefulSet','spark-workers',{'serviceName':'spark-workers-headless','replicas':2,
