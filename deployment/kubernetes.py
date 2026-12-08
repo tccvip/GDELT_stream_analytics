@@ -279,8 +279,10 @@ def role_secrets(role):
 
 def network_policies(resource,labels):
     policies=[resource('NetworkPolicy','gdelt-deny-default',{'podSelector':{},'policyTypes':['Ingress','Egress']})]
+    # GKE NodeLocal DNSCache answers the kube-dns address from node-local-dns pods. Allowing only
+    # k8s-app=kube-dns dropped every lookup on live GKE (Dataplane V2), 2026-12-08.
     dns={'namespaceSelector':{'matchLabels':{'kubernetes.io/metadata.name':'kube-system'}},
-         'podSelector':{'matchLabels':{'k8s-app':'kube-dns'}}}
+         'podSelector':{'matchExpressions':[{'key':'k8s-app','operator':'In','values':['kube-dns','node-local-dns']}]}}
     policies.append(resource('NetworkPolicy','gdelt-dns',{'podSelector':{'matchLabels':labels},'policyTypes':['Egress'],
         'egress':[{'to':[dns],'ports':[{'port':53,'protocol':p} for p in ('UDP','TCP')]}]}))
     clients=['driver','spark-worker','gdelt-initialize','gdelt-health','gdelt-ingestion','gdelt-prepare']

@@ -132,6 +132,15 @@ class FoundationTests(unittest.TestCase):
                         ref=e.get('valueFrom',{}).get('secretKeyRef',{})
                         self.assertNotEqual((ref.get('name'),ref.get('key')),('gdelt-trust','ca-bundle.crt'))
 
+    def test_dns_policy_allows_nodelocal_dns_cache(self):
+        # Live GKE Stage A 2026-12-08: with NodeLocal DNSCache, a kube-dns-only rule dropped all lookups.
+        r=render(configuration())
+        policy=next(x for x in r['foundation']['items'] if x['kind']=='NetworkPolicy' and x['metadata']['name']=='gdelt-dns')
+        (rule,)=policy['spec']['egress'];(peer,)=rule['to']
+        self.assertEqual(peer['namespaceSelector'],{'matchLabels':{'kubernetes.io/metadata.name':'kube-system'}})
+        self.assertEqual(peer['podSelector'],{'matchExpressions':[{'key':'k8s-app','operator':'In','values':['kube-dns','node-local-dns']}]})
+        self.assertEqual(sorted((p['port'],p['protocol']) for p in rule['ports']),[(53,'TCP'),(53,'UDP')])
+
     def test_namespace_and_spark_identity_bindings(self):
         c=configuration();r=render(c)
         ns=r['foundation']['items'][0]
