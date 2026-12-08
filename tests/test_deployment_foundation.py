@@ -108,6 +108,30 @@ class FoundationTests(unittest.TestCase):
         for mode in ('driver','prepare','ingestion','serving','probe'):
             self.assertIn({'name':'data','persistentVolumeClaim':{'claimName':'epoch'}},r['jobs'][mode]['spec']['template']['spec']['volumes'])
 
+    def test_no_service_link_environment_injection(self):
+        # Live GKE Stage A 2026-12-08: the injected SPARK_MASTER_PORT=tcp://IP:7077 (from the
+        # spark-master Service) crashed the Standalone master. Docker kits inject no such variables.
+        r=render(configuration())
+        templates=[x['spec']['template'] for x in r['foundation']['items'] if x['kind'] in ('StatefulSet','Deployment')]
+        templates+=[j['spec']['template'] for j in r['jobs'].values()]
+        self.assertGreaterEqual(len(templates),15)
+        for t in templates:
+            self.assertIs(t['spec']['enableServiceLinks'],False,t['metadata']['labels'])
+
+    def test_grafana_trusts_only_the_internal_ca_without_oversized_environment(self):
+        # Live GKE Stage A 2026-12-08: the Stage A gdelt-trust bundle (144 public roots, 217 KB) exceeded
+        # Linux's 128 KiB per-string limit when passed as GDELT_CA_CERT ("argument list too long").
+        r=render(configuration())
+        grafana=next(x for x in r['foundation']['items'] if x['kind']=='StatefulSet' and x['metadata']['name']=='grafana')
+        env={e['name']:e for e in grafana['spec']['template']['spec']['containers'][0]['env']}
+        self.assertEqual(env['GDELT_CA_CERT']['valueFrom']['secretKeyRef'],{'name':'gdelt-grafana-tls','key':'ca.crt'})
+        for x in r['foundation']['items']+list(r['jobs'].values()):
+            if 'template' in x.get('spec',{}):
+                for cont in x['spec']['template']['spec']['containers']:
+                    for e in cont.get('env',[]):
+                        ref=e.get('valueFrom',{}).get('secretKeyRef',{})
+                        self.assertNotEqual((ref.get('name'),ref.get('key')),('gdelt-trust','ca-bundle.crt'))
+
     def test_namespace_and_spark_identity_bindings(self):
         c=configuration();r=render(c)
         ns=r['foundation']['items'][0]

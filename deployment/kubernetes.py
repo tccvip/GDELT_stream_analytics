@@ -67,6 +67,9 @@ def render(c):
     def pod(name,cont,uid,compute=False):
         return {'metadata':{'labels':{**labels,'app.kubernetes.io/component':name}},'spec':{
             'serviceAccountName':'gdelt-'+('worker' if compute else name), 'automountServiceAccountToken':False,
+            # No Service-link variables: Kubernetes would inject e.g. SPARK_MASTER_PORT=tcp://IP:7077, which
+            # Spark parses as its port. All clients use the private Service DNS names instead.
+            'enableServiceLinks':False,
             'securityContext':{'fsGroup':uid,'fsGroupChangePolicy':'OnRootMismatch'},
             'nodeSelector':c['node_selectors']['compute' if compute else 'services'],
             'imagePullSecrets':[{'name':s} for s in c['image_pull_secrets']],
@@ -195,8 +198,10 @@ def render(c):
     mount_config(p['spec'],gf,'gdelt-grafana-datasource','/etc/grafana/provisioning/datasources')
     mount_config(p['spec'],gf,'gdelt-grafana-provisioning','/etc/grafana/provisioning/dashboards')
     mount_config(p['spec'],gf,'gdelt-dashboard','/var/lib/grafana/dashboards')
+    # GDELT_CA_CERT: internal CA only. The Stage A gdelt-trust bundle (public roots) exceeds the 128 KiB
+    # per-string exec limit and would also over-trust ClickHouse.
     gf['env']=[env_secret('GF_SECURITY_ADMIN_PASSWORD','gdelt-grafana','password'),
-        env_secret('M07_READER_PASSWORD','gdelt-clickhouse-reader','password'),env_secret('GDELT_CA_CERT','gdelt-trust','ca-bundle.crt'),
+        env_secret('M07_READER_PASSWORD','gdelt-clickhouse-reader','password'),env_secret('GDELT_CA_CERT','gdelt-grafana-tls','ca.crt'),
         *({'name':k,'value':v} for k,v in {'GF_AUTH_ANONYMOUS_ENABLED':'false','GF_USERS_ALLOW_SIGN_UP':'false',
          'GF_PLUGINS_PREINSTALL_SYNC':'grafana-clickhouse-datasource@4.10.0','GF_SERVER_PROTOCOL':'https',
          'GF_SERVER_CERT_FILE':'/run/tls/tls.crt','GF_SERVER_CERT_KEY':'/run/tls/tls.key'}.items())]
