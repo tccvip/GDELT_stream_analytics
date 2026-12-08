@@ -725,3 +725,29 @@ not from Job status:
   comparisons, inspection scripts and outputs, `collect`);
 - `.local-data/deployment/stage-a-live-20261208-attempt6/` (bring-up, T2).
 
+### B3 reference attempt (attempt 6) — stopped on open policy item R03
+
+The `reference` Job (an independent rebuild from frozen Bronze into `p3_ref_ecdaff8f21a2`)
+**failed** with `AssertionError` after about 2.3 min. Read-only diagnosis:
+
+- **Matching:** the canonical counts are identical (events 2,121 VALID; mentions 4,742
+  VALID; GKG 3,367 VALID + 481 DISPUTED; 0 duplicates). Iceberg snapshot totals match
+  for events, GKG, mentions and observations (11,192).
+- **Quarantine differs:** stream **0** against reference **14**. The 14 rows are the
+  GKG translingual parser rejects (`INVALID_UTF8`). The B1 publisher rejected them
+  before Kafka, so the stream records them only as `parser_rejections`; the archive
+  reference quarantines them. The strict `exceptAll` over every relation in
+  `processing/batch/reference.py` therefore raises `Canonical mismatch: quarantine`.
+  No reference Gold generation was written.
+- **This is the documented semantic:** "the archive reference has one additional
+  quarantine row" (local E2E dirty fixture; `module_findings.md` F02). The
+  archive/transport rejected-row evidence-equivalence rule is still the **unresolved
+  R03** (`module_reassessment.md`). The local primary fixture was parser-clean, which
+  hid this; real GDELT slots have parser rejects.
+- **No rule was relaxed.** The decision is the owner's.
+- **Blocking state:** the failed `gdelt-reference` Job remains and blocks further
+  epoch Jobs until it is reviewed and retired.
+
+Evidence: `stage-b-canary-20261208-run3/20–24-*`, `23-iceberg-counts.json` (62 files with
+checksums).
+
