@@ -22,6 +22,8 @@ class FileIOConfigurationTests(unittest.TestCase):
         spark = Mock(version=VERSIONS['spark'])
         spark._jvm.java.lang.System.getProperty.return_value = VERSIONS['java']
         spark._jvm.scala.util.Properties.versionNumberString.return_value = VERSIONS['scala']
+        # A real SparkConf.get returns strings; no package JARs were shipped as files in this fixture.
+        spark.sparkContext.getConf.return_value.get.side_effect = lambda key, default=None: default
         builder.getOrCreate.return_value = spark
         with tempfile.TemporaryDirectory() as directory:
             bridge = Path(directory) / 'bridge.jar'; bridge.touch()
@@ -31,6 +33,7 @@ class FileIOConfigurationTests(unittest.TestCase):
             with patch.dict(os.environ, env, clear=True), patch('storage.spark.check_java_home'), patch.dict(
                     'sys.modules', {'pyspark.sql': SimpleNamespace(SparkSession=SimpleNamespace(builder=builder))}):
                 session(replace(Settings(), scratch=directory))
+        spark.sparkContext.addJar.assert_not_called()
         options = dict(c.args for c in builder.config.call_args_list)
         prefix = 'spark.sql.catalog.lake.'
         self.assertTrue(options[prefix+'s3.access-key-id'] == env['M04_OWNER_ACCESS_KEY'])

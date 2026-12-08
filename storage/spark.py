@@ -54,6 +54,7 @@ def session(settings, *, extra_packages=(), options=None):
     for key,value in deployment_options().items():
         builder=builder.config(key,value)
     spark = builder.getOrCreate()
+    register_package_jars(spark.sparkContext)
     java = spark._jvm.java.lang.System.getProperty('java.runtime.version')
     scala = spark._jvm.scala.util.Properties.versionNumberString()
     try:
@@ -62,6 +63,23 @@ def session(settings, *, extra_packages=(), options=None):
         spark.stop()
         raise
     return spark
+
+
+def register_package_jars(context):
+    """Put resolved spark.jars.packages JARs on remote executors' class loaders.
+
+    PySpark re-applies builder settings over spark-submit's merged spark.jars, so the explicit commit
+    bridge entry drops the resolved package JARs; they then remain only in spark.submit.pyFiles and
+    reach executors as plain files (GKE B2, 2026-12-08: ClassNotFound/ClassCast for Kafka partitions).
+    """
+    conf = context.getConf()
+    listed = {x for x in conf.get('spark.jars', '').split(',') if x}
+    added = []
+    for jar in (x for x in conf.get('spark.submit.pyFiles', '').split(',') if x.endswith('.jar')):
+        if jar not in listed:
+            context.addJar(jar)
+            added.append(jar)
+    return added
 
 
 def execute(spark, sql, operation, step, input_digest):
