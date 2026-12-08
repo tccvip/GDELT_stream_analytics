@@ -438,6 +438,27 @@ qualifications passed on it. Not pushed: there is no registry digest yet.
 | A4 Private authenticated connectivity | LOCALLY VERIFIED; PENDING CLOUD VERIFICATION | `ingestion/publisher/security.py`, Kafka call sites, `deployment/node.py`, `deployment/material.py` (CA, eight certificate sets, trust bundle with pinned public roots, JKS) | Kafka mTLS/ACL denials by principal, PostgreSQL verify-full, S3 HTTPS and `AccessDenied`, ClickHouse HTTPS-only and `ACCESS_DENIED` (initializer run); Spark wrong-secret `Authentication failed`; material validation | In-cluster mTLS/TLS, role denials, NetworkPolicy enforcement |
 | A5 Guarded initialize/preflight/health | LOCALLY VERIFIED (initializer); preflight/health PENDING CLOUD VERIFICATION | `deployment/initialize.py`, `__main__.py` preflight | Real `deployment.node initialize` natively: all four services initialized, READY rerun read-only with 11 fingerprints unchanged, changed configuration refused (`gdelt-a1i-8cdaeb001271`); guard tests | Fresh-namespace initialize in the cluster; preflight on a real context; non-admin health including the plaintext-8333 gate |
 | A6 Basic failure/evidence procedure | IMPLEMENTED; unit-tested | `collect` (Job/pod/container status, exit codes, timing, pod IPs, Job logs), evidence manifests, `recovery-assessment` | `tests/test_deployment_verification.py` | Live collection before Job retirement; PVC evidence export |
+
+### Live Stage A evidence — GKE Free Trial, 2026-12-08 (owner acceptance pending)
+
+**Environment.** GKE `1.35.8-gke.1796003`, 2 × e2-standard-4, Dataplane V2,
+namespace `gdelt-cloud`, config `3864c435…`. Image `sha256:044acfdb…` (revision
+`097d0f2`): the registry digest equals the qualified local ID. Live attempts 1–2
+stopped on three Kubernetes-only defects, fixed in `b4d712e` and `097d0f2`; attempt 3
+ran through ([record](../verification/stage_a_foundation.md#live-gke-stage-a--2026-12-08)).
+
+| Task | Cluster evidence against the acceptance criterion | Not yet shown live |
+|---|---|---|
+| A1 | `probe`: PASS, tasks on `spark-workers-0` and `spark-workers-1` on two distinct nodes. Master, workers and every Job run `044acfdb…` | — |
+| A2 | 62 resources, 6 Retain PVCs bound, required worker anti-affinity, ClusterIP only, NetworkPolicy enforced (plaintext ports unreachable) | Placement on two nodes needs the documented cordon step |
+| A3 | Client-mode driver Job on one node and executors on both nodes completed the probe (RPC across nodes) | Full driver workload (B2) |
+| A4 | Verified TLS logins; Kafka mTLS required; wrong CA, wrong name and plaintext refused; role denials `AccessDenied`, `TOPIC_AUTHORIZATION_FAILED`, `497 ACCESS_DENIED`, `42501` | Producer, offset probes and Spark Kafka reader under real load (B1/B2) |
+| A5 | `preflight --cluster`; `initialize` READY; `health` HEALTHY with `seaweedfs_plaintext_8333: BLOCKED`; READY rerun read-only; byte-identical health after replacing all six service pods | Foreign-state and partial-marker refusals were exercised locally only |
+| A6 | `collect` before and after replacement (Job logs with SHA-256, pod/node/image identities) | Failed-driver blocking and stop proof (needs a driver; B2) |
+
+**Stage A exit** (exact image on two independent workers; semantic health; TLS and role
+negatives; persistence across ordinary pod replacement; recorded evidence) is met by
+this evidence, subject to owner acceptance.
 | B1 Freeze bounded cloud inputs | IMPLEMENTED; LOCALLY VERIFIED | `serving/real.py` `prepare_deployment`, `prepare -- real-slot`, `contract-from-logs`, prepared-contract staging | `tests/test_real_prepare.py`; native broker offset check | Real-slot acquisition, prepare and staging in the cluster |
 | B2 Execute existing pipeline | IMPLEMENTED; PENDING CLOUD VERIFICATION | Driver Job (existing M06) plus executor-placement evidence | Canonical M06 path: earlier local E2E and real-slot evidence; placement reader validated on real Spark JSON in the Spark kit | Completed driver; all sources complete; executors on two distinct nodes |
 | B3 Independent correctness and publication | IMPLEMENTED; PENDING CLOUD VERIFICATION | `reference` Job (canonical `processing.batch.reference`), M07 `serving` Job, verify Job reader digests | Reference/M07 local evidence; Job ordering and access tests | Reference PASS and verified publication in the cluster |

@@ -506,3 +506,42 @@ HTTPS-only listeners, specific-denial checks). Deployment suites at `2135e4b`:
 Native results for the final image `sha256:f5e28983…`, including the retained first
 initializer run and its false-pass findings, are in the
 [A1 record](a1_image_qualification.md#final-image-with-full-initializer-and-stage-a-material--2026-12-07).
+
+## Live GKE Stage A — 2026-12-08
+
+**Target.** GKE Free Trial zonal cluster: 2 × e2-standard-4, `1.35.8-gke.1796003`,
+Dataplane V2, private nodes over PSC, Cloud NAT. Config `3864c435…`. Application image
+`sha256:044acfdb6416f1f5086076d41a458511dee54e71cdcbcfb084fe06970265ff00` (revision
+`097d0f2`; its storage, Spark and initializer kits all PASS). Raw evidence (owner-only,
+git-ignored): `.local-data/deployment/stage-a-live-20261208-attempt3/`.
+
+**Attempts.**
+- **Attempts 1 and 2** stopped before or at their first Job. Three defects appear only
+  on Kubernetes:
+  - Service-link `SPARK_MASTER_PORT` (fixed in `b4d712e`);
+  - Grafana's 217 KB CA environment variable (fixed in `b4d712e`);
+  - DNS dropped under NodeLocal DNSCache (fixed in `097d0f2`, proven first in a
+    disposable namespace).
+- **Each retry** used a fresh namespace. Its empty retained PVs and disks were deleted
+  with owner approval.
+
+| Check | Result |
+|---|---|
+| `preflight --cluster`, `apply` (62), `install-secrets` (26) | PASS |
+| Pods | 8/8 Ready, 0 restarts; services and worker-0 on one node, worker-1 plus the Job slot on the other |
+| `initialize` | `READY`, config `3864c435…` |
+| `health` | `HEALTHY_DEPENDENCIES_ONLY`; three buckets; topic IDs for events, gkg and mentions; ClickHouse and Grafana `ok`; `seaweedfs_plaintext_8333: BLOCKED`; 0 unfinished operations |
+| `probe` | PASS; observed hosts `spark-workers-0` and `spark-workers-1` on distinct nodes |
+| TLS negatives | PostgreSQL plaintext refused (`no encryption`); Kafka without a client certificate refused (`BAD_CERTIFICATE`); ClickHouse refuses system roots only (verify failure) and a wrong hostname (mismatch); correct CA and name give TLSv1.3; plain HTTP on 8443 is reset; ClickHouse pod ports 8123/9000/9004/9005/9009 and SeaweedFS 8333 are unreachable |
+| Role negatives (no writes) | S3 READER→bronze and BRONZE→curated `AccessDenied`; Kafka consumer produce and producer create-topic `TOPIC_AUTHORIZATION_FAILED`, the topic stays absent; ClickHouse reader `SELECT` OK and `INSERT` `497 ACCESS_DENIED`; PostgreSQL ingestion TLSv1.3 login, `INSERT` into operations `42501` |
+| Persistence | All six service pods replaced, with k2h1 cordoned. PVC bindings identical; the second `health` output is byte-identical (log SHA-256 `0713e0ac…`); the `initialize` rerun returned `HEALTHY_DEPENDENCIES_ONLY` with unchanged topic IDs |
+| A6 `collect` | Before and after replacement: 3 Job logs with SHA-256, 11 pod identities |
+
+**Limitations.**
+- **Placement** relies on a documented operator step: cordon the Job node while the
+  services schedule.
+- **Not exercised live:** foreign-state and partial-marker initializer refusals, the
+  failed-driver procedure, and the PVC evidence export.
+- **Throwaway test pods:** the TLS and role checks used temporary pods carrying the
+  health Job's labels; they were deleted afterwards.
+

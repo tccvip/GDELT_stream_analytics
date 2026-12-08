@@ -246,6 +246,24 @@ evidence are kept in the git-ignored profile directory).**
     `images.application` changes in the config; the existing material still
     validates. The attempt-1 namespace carries the old config fingerprint and must be
     replaced (owner approval) before retrying from `apply`.
+- **Attempt 2** (`bacf9adf…`): spark-master fixed. Every DNS lookup in the namespace
+  failed because NodeLocal DNSCache answers from `node-local-dns` pods; Grafana's
+  plugin download was the first symptom. Fixed in `097d0f2` (`sha256:044acfdb…`).
+  The label removal from attempt 1 was **wrong**: Jobs share the services selector,
+  and `preflight` refused. The label was restored.
+- **Attempt 3** (`044acfdb…`, config `3864c435…`): **Stage A passed**. Results are in
+  the [verification record](../verification/stage_a_foundation.md#live-gke-stage-a--2026-12-08).
+
+**Placement procedure (this two-node profile).** Both nodes keep both labels. After
+`apply --execute` and **before** `install-secrets`, every pod is bound but not
+started:
+1. If any service pod is on the node that should hold the Job slot, cordon that node.
+2. Delete those unstarted pods so they reschedule onto the services node.
+3. Uncordon.
+4. Worker-1 is created only after worker-0 is Ready, and anti-affinity places it on
+   the free node.
+
+Repeat the cordon whenever service pods are replaced.
 
 **Owner-confirmed inputs (2026-12-08):**
 - **Project:** Free Trial, no paid billing.
