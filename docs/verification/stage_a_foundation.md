@@ -680,3 +680,48 @@ kits PASS; registry digest = local ID = running image ID. Config `858c9558…`.
 - `.local-data/deployment/stage-b-canary-20261208-run2/` (run 2, comparison, driver
   and executor logs, post-failure state; 44 files with checksums).
 
+## Attempt 6: B1 run 3 and first successful B2 — 2026-12-08
+
+**Image and fix.** Image `sha256:b4252303…` (`1a5a537`), processing artifact `6b1dd2ba…`, config
+`37de6bcd…`. All three kits PASS, including the Spark kit's remote-executor Kafka read.
+
+**Retiring attempt 5** (owner-approved):
+- final `collect` and fingerprint;
+- 35 + 44 + 51 evidence files verified against checksums;
+- deletion of only the 6 inventoried PVCs, PVs and disks.
+
+| Check | Result |
+|---|---|
+| Bring-up, `initialize`, `health`, `probe` | 8/8 Ready; every application pod runs the qualified digest; READY; HEALTHY with 8333 `BLOCKED`; PASS; both workers registered through the DNS master address |
+| **B1 run 3** | Identical to runs 1 and 2 (archives, counts, per-partition end offsets); EXCLUSIVE 11,192 = 11,192. The contract artifact moved `8ed97716` → `6b1dd2ba` with the fix. Staged contract `6edb2b63…` |
+| **B2 driver** | Job Complete, pod exit 0, 11:58:23–12:06:57 (run duration 509 s), Spark stopped, executors on two distinct hosts (`RECORDED`) |
+| **T2 after B2** | 69 SQL rows, 222 SeaweedFS objects (Iceberg Silver/Gold data and metadata, Gold manifest), 11,192 Kafka records, 153 epoch files: identical in every section across replacement of the five stateful pods |
+
+**B2 acceptance evidence**, read independently from the epoch volume and control state,
+not from Job status:
+
+- **Every selected source complete:** 6/6 `complete_versions`.
+- **Offsets, checkpoints and receipts agree:** the processed offsets equal B1's
+  `end_exclusive` on all 9 partitions; 6 intent and 6 completion micro-batch records.
+- **Final Gold accepted:** Gold generation `d03ffbf2…` (windows 50,991, baselines
+  32,880, bursts 32,880), manifest SHA-256 `c4ddbf67…`; M06 scope clock
+  `2026-12-07T12:15:00Z`; all 12 operations COMPLETE.
+- **Repairs settled:**
+  - 0 `requires_rebuild` markers;
+  - 0 non-COMPLETE markers for this epoch;
+  - batch plans and completions 6/6 COMPLETE;
+  - the one repair COMPLETE.
+
+  The 6 `silver-input-change` records are stateless lineage markers.
+- **Owner stopped:** the canonical owner is `STOPPED` (claimed 12:05:45, released
+  12:06:55).
+- **Workers on distinct hosts:** executors on `10.116.0.85` and `10.116.1.66` (one per
+  worker node).
+- **"Canonical facts correct": not yet shown.** This needs B3's independent
+  Bronze-to-canonical and Gold comparison (`reference` Job).
+
+**Evidence:**
+- `.local-data/deployment/stage-b-canary-20261208-run3/` (42 files with checksums: logs,
+  comparisons, inspection scripts and outputs, `collect`);
+- `.local-data/deployment/stage-a-live-20261208-attempt6/` (bring-up, T2).
+

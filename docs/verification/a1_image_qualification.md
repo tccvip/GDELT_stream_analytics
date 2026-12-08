@@ -431,4 +431,10 @@ digest equals the local ID.
 The five service mirrors in Artifact Registry have manifest digests **equal** to the
 upstream linux/amd64 manifests of the local images the kits used: identical config and
 layers (audit, 2026-12-08).
+| `sha256:fd0eebb1007f977fd23127de021e93bb22ca63fbcfc4ce19a3252524f1a9ccf4` | `29cc26d`: stage-contract lock root is a `Path` | `stage-a-storage-20261208T101103Z` / `stage-a-spark-20261208T101332Z` / `stage-a-initializer-20261208T101332Z`: all PASS | Live attempt 5; superseded |
+| `sha256:b4252303c2a6aa6ea6bf22fb1e2718ad24a140558720558bbde13abadb03f5d8` | `1a5a537`: package JARs registered on remote executors (`storage/spark.py`); **new processing artifact `6b1dd2ba…`** | `stage-a-storage-20261208T112600Z` / `stage-a-spark-20261208T112900Z` (incl. new `executor_kafka_read`: 30/30 records, 3 partitions) / `stage-a-initializer-20261208T112900Z`: all PASS | **Current live image** (attempt 6, config `37de6bcd…`) |
+
+The Spark kit's `executor_kafka_read` check (added in `d8f2174`/`ff2f1ab`) reproduced the GKE B2 defect on a red image
+(`ClassNotFoundException: org.apache.spark.sql.kafka010.KafkaSourceRDDPartition` on the remote executor) and passes
+with the fix.
 

@@ -425,10 +425,10 @@ criterion above names cluster evidence. Earlier working labels map to these task
 "C4 source integrity" is part of **A1**; the earlier "B2" verify/Grafana/collect work is
 **B3/B4** and **A6**.
 
-**Current image:** `sha256:eee8e19325d58af93cb51e17f4122911d31d71387075778d088dae6d480cb0bd`
-from `9e5d8f8`, processing artifact `8ed97716…6575`. All three kits PASS, and the registry
+**Current image:** `sha256:b4252303c2a6aa6ea6bf22fb1e2718ad24a140558720558bbde13abadb03f5d8`
+from `1a5a537`, processing artifact `6b1dd2ba…` (the executor JAR fix changed processing code). All three kits PASS, and the registry
 digest equals the local ID ([A1 record](../verification/a1_image_qualification.md#stage-a-images-after-the-live-gke-audit--2026-12-08)).
-It supersedes `f5e28983…` (`2135e4b`), `bacf9adf…` and `044acfdb…`.
+It supersedes `f5e28983…` (`2135e4b`), `bacf9adf…`, `044acfdb…`, `eee8e193…` and `fd0eebb1…`.
 
 | Task | Status | Implementation | Local evidence | Remaining for acceptance |
 |---|---|---|---|---|
@@ -480,6 +480,18 @@ Proposed status per task:
 - **A2:** no remaining gap. It still awaits the owner decision.
 
 Evidence: [record](../verification/stage_a_foundation.md#stage-a-closeout-audit-t1-and-t2--2026-12-08).
+
+**Stage B canary (2026-12-08, attempt 6).** See
+[record](../verification/stage_a_foundation.md#attempt-6-b1-run-3-and-first-successful-b2--2026-12-08).
+
+- **B1:** every acceptance item is shown live, across 3 reproducible runs on slot
+  `20261207120000`. Proposed status: ACCEPTED, pending the owner.
+- **B2:** PENDING CLOUD VERIFICATION. Every criterion has live evidence except
+  "canonical facts correct", which needs the B3 independent comparison.
+- **A4:** the producer, offsets and the Spark Kafka reader on remote executors are now
+  shown live.
+- **A3:** cross-node execution is shown live.
+- **Stage A remains OPEN** (T3 deferred; A6 release path).
 | B1 Freeze bounded cloud inputs | IMPLEMENTED; LOCALLY VERIFIED | `serving/real.py` `prepare_deployment`, `prepare -- real-slot`, `contract-from-logs`, prepared-contract staging | `tests/test_real_prepare.py`; native broker offset check | Real-slot acquisition, prepare and staging in the cluster |
 | B2 Execute existing pipeline | IMPLEMENTED; PENDING CLOUD VERIFICATION | Driver Job (existing M06) plus executor-placement evidence | Canonical M06 path: earlier local E2E and real-slot evidence; placement reader validated on real Spark JSON in the Spark kit | Completed driver; all sources complete; executors on two distinct nodes |
 | B3 Independent correctness and publication | IMPLEMENTED; PENDING CLOUD VERIFICATION | `reference` Job (canonical `processing.batch.reference`), M07 `serving` Job, verify Job reader digests | Reference/M07 local evidence; Job ordering and access tests | Reference PASS and verified publication in the cluster |
