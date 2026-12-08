@@ -77,7 +77,7 @@ def register_package_jars(context):
     added = []
     for jar in (x for x in conf.get('spark.submit.pyFiles', '').split(',') if x.endswith('.jar')):
         if jar not in listed:
-            context.addJar(jar)
+            context._jsc.sc().addJar(jar)  # PySpark's SparkContext has no addJar; use the JVM context
             added.append(jar)
     return added
 

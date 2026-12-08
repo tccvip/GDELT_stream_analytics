@@ -33,7 +33,7 @@ class FileIOConfigurationTests(unittest.TestCase):
             with patch.dict(os.environ, env, clear=True), patch('storage.spark.check_java_home'), patch.dict(
                     'sys.modules', {'pyspark.sql': SimpleNamespace(SparkSession=SimpleNamespace(builder=builder))}):
                 session(replace(Settings(), scratch=directory))
-        spark.sparkContext.addJar.assert_not_called()
+        spark.sparkContext._jsc.sc.return_value.addJar.assert_not_called()
         options = dict(c.args for c in builder.config.call_args_list)
         prefix = 'spark.sql.catalog.lake.'
         self.assertTrue(options[prefix+'s3.access-key-id'] == env['M04_OWNER_ACCESS_KEY'])
