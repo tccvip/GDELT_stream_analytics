@@ -416,3 +416,19 @@ artifact `8ed97716…6575` is unchanged.
 The Docker kits cannot reproduce Kubernetes Service-link injection; the live
 cluster is the gate for that (lessons L-010).
 
+## Stage A images after the live GKE audit — 2026-12-08
+
+Each revision changed only `deployment/kubernetes.py` (plus tests). The processing
+artifact `8ed97716…6575` is unchanged throughout. Each image was built by the storage
+kit from the A1 parent `b81f6334…` (10-layer prefix, lineage PASS), and its registry
+digest equals the local ID.
+
+| Image | Revision and change | Storage / Spark / initializer kits | Use |
+|---|---|---|---|
+| `sha256:044acfdb6416f1f5086076d41a458511dee54e71cdcbcfb084fe06970265ff00` | `097d0f2`: DNS policy allows NodeLocal DNSCache | `stage-a-storage-20261208T041338Z` / `stage-a-spark-20261208T041706Z` / `stage-a-initializer-20261208T041706Z`: all PASS | Live attempt 3; superseded |
+| `sha256:eee8e19325d58af93cb51e17f4122911d31d71387075778d088dae6d480cb0bd` | `9e5d8f8`: workers set `spark.worker.preferConfiguredMasterAddress` | `stage-a-storage-20261208T050910Z` (`gdelt-a1s-477101108356`) / `stage-a-spark-20261208T051239Z` / `stage-a-initializer-20261208T051239Z`: all PASS | **Current live image** (attempt 4, config `989459a7…`) |
+
+The five service mirrors in Artifact Registry have manifest digests **equal** to the
+upstream linux/amd64 manifests of the local images the kits used: identical config and
+layers (audit, 2026-12-08).
+

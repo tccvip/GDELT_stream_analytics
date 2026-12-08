@@ -251,8 +251,16 @@ evidence are kept in the git-ignored profile directory).**
   plugin download was the first symptom. Fixed in `097d0f2` (`sha256:044acfdb…`).
   The label removal from attempt 1 was **wrong**: Jobs share the services selector,
   and `preflight` refused. The label was restored.
-- **Attempt 3** (`044acfdb…`, config `3864c435…`): **Stage A passed**. Results are in
-  the [verification record](../verification/stage_a_foundation.md#live-gke-stage-a--2026-12-08).
+- **Attempt 3** (`044acfdb…`, config `3864c435…`): every Stage A check ran
+  ([record](../verification/stage_a_foundation.md#live-gke-stage-a--2026-12-08)). The
+  closeout audit then found the Spark master-replacement defect and weaker persistence
+  evidence than claimed. Stage A stays open.
+- **Attempt 4** (`eee8e193…`, config `989459a7…`): fix `9e5d8f8`. T1 recovery took
+  36.6 s and T2 fingerprints were identical
+  ([record](../verification/stage_a_foundation.md#stage-a-closeout-audit-t1-and-t2--2026-12-08)).
+  Bring-up uses the scripted placement step. **After replacing any Spark pod, confirm
+  in the master and worker logs that both workers are registered.** Readiness probes
+  only check TCP.
 
 **Placement procedure (this two-node profile).** Both nodes keep both labels. After
 `apply --execute` and **before** `install-secrets`, every pod is bound but not

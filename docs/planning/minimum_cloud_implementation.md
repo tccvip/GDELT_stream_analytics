@@ -425,10 +425,10 @@ criterion above names cluster evidence. Earlier working labels map to these task
 "C4 source integrity" is part of **A1**; the earlier "B2" verify/Grafana/collect work is
 **B3/B4** and **A6**.
 
-**Final local image:** `sha256:f5e289838a5f58b530fe45118670a8900471c1f024e836342da13efecec735d6`,
-built from committed `2135e4b` (supersedes `sha256:1cb8a0fe…` from `4421bb4`),
-processing artifact `8ed97716…6575`. Storage, full-initializer and Spark Standalone
-qualifications passed on it. Not pushed: there is no registry digest yet.
+**Current image:** `sha256:eee8e19325d58af93cb51e17f4122911d31d71387075778d088dae6d480cb0bd`
+from `9e5d8f8`, processing artifact `8ed97716…6575`. All three kits PASS, and the registry
+digest equals the local ID ([A1 record](../verification/a1_image_qualification.md#stage-a-images-after-the-live-gke-audit--2026-12-08)).
+It supersedes `f5e28983…` (`2135e4b`), `bacf9adf…` and `044acfdb…`.
 
 | Task | Status | Implementation | Local evidence | Remaining for acceptance |
 |---|---|---|---|---|
@@ -456,9 +456,30 @@ ran through ([record](../verification/stage_a_foundation.md#live-gke-stage-a--20
 | A5 | `preflight --cluster`; `initialize` READY; `health` HEALTHY with `seaweedfs_plaintext_8333: BLOCKED`; READY rerun read-only; byte-identical health after replacing all six service pods | Foreign-state and partial-marker refusals were exercised locally only |
 | A6 | `collect` before and after replacement (Job logs with SHA-256, pod/node/image identities) | Failed-driver blocking and stop proof (needs a driver; B2) |
 
-**Stage A exit** (exact image on two independent workers; semantic health; TLS and role
-negatives; persistence across ordinary pod replacement; recorded evidence) is met by
-this evidence, subject to owner acceptance.
+**Closeout audit (2026-12-08) corrects the summary above. Stage A stays OPEN.**
+
+- **Earlier claims were too strong.** The table above treated health-output equality as
+  persistence and missed a defect: after an ordinary spark-master replacement, both
+  workers were unusable for about 14 minutes.
+- **Fix:** `9e5d8f8`.
+- **Live retests on `eee8e193…` (attempt 4):**
+  - **T1:** after master replacement, both workers re-registered through the DNS
+    master address in 36.6 s, with 0 restarts, and the probe PASSED afterwards.
+  - **T2:** data-level fingerprints were identical across replacement of the five
+    stateful pods.
+
+Proposed status per task:
+
+- **A1:** ACCEPTED, pending owner decision.
+- **A2–A6:** PENDING CLOUD VERIFICATION. What remains:
+  - **A3:** cross-node shuffle and scratch (B2).
+  - **A4:** producer, offsets and Spark Kafka reader (B1/B2).
+  - **A5:** live foreign-state and partial-marker refusal (T3, deferred by the owner).
+  - **A6:** failed-driver blocking and stop proof (T4, to be folded into a controlled
+    B2 failure test).
+- **A2:** no remaining gap. It still awaits the owner decision.
+
+Evidence: [record](../verification/stage_a_foundation.md#stage-a-closeout-audit-t1-and-t2--2026-12-08).
 | B1 Freeze bounded cloud inputs | IMPLEMENTED; LOCALLY VERIFIED | `serving/real.py` `prepare_deployment`, `prepare -- real-slot`, `contract-from-logs`, prepared-contract staging | `tests/test_real_prepare.py`; native broker offset check | Real-slot acquisition, prepare and staging in the cluster |
 | B2 Execute existing pipeline | IMPLEMENTED; PENDING CLOUD VERIFICATION | Driver Job (existing M06) plus executor-placement evidence | Canonical M06 path: earlier local E2E and real-slot evidence; placement reader validated on real Spark JSON in the Spark kit | Completed driver; all sources complete; executors on two distinct nodes |
 | B3 Independent correctness and publication | IMPLEMENTED; PENDING CLOUD VERIFICATION | `reference` Job (canonical `processing.batch.reference`), M07 `serving` Job, verify Job reader digests | Reference/M07 local evidence; Job ordering and access tests | Reference PASS and verified publication in the cluster |

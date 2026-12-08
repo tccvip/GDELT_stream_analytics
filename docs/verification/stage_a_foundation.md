@@ -545,3 +545,76 @@ git-ignored): `.local-data/deployment/stage-a-live-20261208-attempt3/`.
 - **Throwaway test pods:** the TLS and role checks used temporary pods carrying the
   health Job's labels; they were deleted afterwards.
 
+## Stage A closeout audit, T1 and T2 — 2026-12-08
+
+**The audit corrects the attempt-3 record above.**
+
+1. **Persistence.** The "Persistence" row shows identity and health-response
+   consistency, not data persistence. The ClickHouse schema and Grafana state were
+   not covered.
+2. **Spark recovery defect.**
+   - After the master pod was replaced (04:38 UTC), both workers kept retrying the old
+     master pod IP until Spark gave up ("All masters are unresponsive! Giving up.").
+   - They exited with code 1 and the kubelet restarted them at 04:52 and 04:53: about
+     14 minutes with no usable workers.
+   - TCP readiness stayed green throughout, and the post-replacement health Job does
+     not inspect Spark.
+3. **Cause.** Standalone workers reconnect to the master's *advertised* address (its pod
+   IP) unless `spark.worker.preferConfiguredMasterAddress` is set.
+4. **Fix: `9e5d8f8`.**
+   - The worker StatefulSet sets
+     `SPARK_WORKER_OPTS=-Dspark.worker.preferConfiguredMasterAddress=true`; the key
+     exists in the image's Spark 4.1.3.
+   - **Local reproduction:** the master advertised its own IP and was replaced at a new
+     IP. The control worker stayed on the old IP; the fixed worker re-registered by
+     name.
+
+Other audit results:
+
+- **8-vCPU guardrails (live GCP):** 2 VMs, both e2-standard-4, in one pool; autoscaling
+  and auto-provisioning off; managed instance group target 2, not autoscaled;
+  maxSurge 0, maxUnavailable 1; `CPUS_ALL_REGIONS` 8/12.
+- **Secrets:** no secret value appears in any evidence file. 24 actual values were
+  searched across 77 files.
+- **Mirrors:** identical to the upstream amd64 manifests.
+
+**Attempt 4: `eee8e193…`, config `989459a7…`, deployed after the owner approved retiring
+attempt 3.**
+
+Retirement of attempt 3:
+- final `collect`;
+- a fingerprint showing no data beyond initialization (1 SQL row, 0 objects, 0 records);
+- an evidence checksum manifest (`EVIDENCE-SHA256SUMS`, 54 files);
+- deletion of only the 6 inventoried PVCs, PVs and disks.
+
+| Check | Result |
+|---|---|
+| Bring-up | `preflight`, `apply`, placement (one unstarted pod moved), 26 Secrets; 8/8 Ready, 0 restarts |
+| `initialize` / `health` | READY / `HEALTHY_DEPENDENCIES_ONLY`, 8333 `BLOCKED` |
+| Fix active | Both worker JVM command lines contain `-Dspark.worker.preferConfiguredMasterAddress=true`; both registered with `spark://spark-master.gdelt-cloud.svc.cluster.local:7077` |
+| **T1** master replacement | New master pod on a new IP (`10.116.0.42` → `10.116.0.49`). Both workers re-registered through the DNS address **36.6 s** after deletion (about 10 s after the new master started). Worker UIDs unchanged; restart counts 0/0/0 |
+| T1 probe | Previous result archived on the PVC (`evidence/worker-probe-app-20261208095534-0000.json`, exported locally); probe Job retired after `collect`; re-run **PASS** on `spark-workers-0` and `spark-workers-1` |
+| **T2** persistence | All five stateful pods replaced (new UIDs, 0 restarts). Read-only fingerprints identical in every section, detailed below |
+
+T2 fingerprint coverage:
+- **PostgreSQL:** role OIDs and salted password-hash digests, database and table OIDs,
+  row content, the READY marker.
+- **SeaweedFS:** bucket creation dates, object listings.
+- **Kafka:** cluster ID, topic IDs, configs, 14 ACLs, offsets.
+- **ClickHouse:** table UUIDs, metadata times, rows, users, grants.
+- **Grafana:** admin-user and dashboard `created` timestamps.
+- **Epoch volume:** file hashes.
+
+Evidence: `.local-data/deployment/stage-a-live-20261208-attempt4/`, holding
+`checks/t2-*.json`, `20–25-*`, and the `checks/` scripts.
+
+**Limitations.**
+- **T2 data volume.** T2 covered initialization data only. It is repeated after B1
+  writes real data.
+- **Spark health.** Readiness probes still do not prove Spark worker registration;
+  check master and worker logs after any Spark pod replacement.
+- **Lost scripts.** The attempt-3 TLS and role check scripts were not preserved (the
+  session scratchpad was cleared). Their outputs are preserved.
+
+Stage A remains **OPEN** (see roadmap §8).
+
