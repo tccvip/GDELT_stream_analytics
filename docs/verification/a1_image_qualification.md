@@ -395,3 +395,24 @@ owner.
 Limitations: one host (container hostnames, not nodes); no Kubernetes scheduling,
 NetworkPolicy, CSI or in-cluster DNS. SeaweedFS plaintext 8333 is still LISTENING in the
 pod (open hardening item). Registry publication: **NOT DONE**.
+
+## Final image after live Stage A attempt 1 — 2026-12-08
+
+This supersedes `2135e4b` / `sha256:f5e28983…` as the Stage A image. The only
+packaged change is `deployment/kubernetes.py` (`b4d712e`):
+`enableServiceLinks: false` on every pod template, and Grafana's CA taken from
+`gdelt-grafana-tls/ca.crt`. Both defects were found on GKE
+([foundation guide](../operations/deployment_foundation.md)). The processing
+artifact `8ed97716…6575` is unchanged.
+
+| Item | Value |
+|---|---|
+| Source revision | `b4d712e9ec00e56e85b7dc340b5320306a017db7` |
+| Image | `sha256:bacf9adf983cbde5b4e60819fb3abf0293dfcb679313b5022496aded459e264c`; the Artifact Registry digest is identical (OCI index: `linux/amd64` plus attestation) |
+| Storage | `gdelt-a1s-dbcc48941f63` (`stage-a-storage-20261208T034753Z`): **PASS** |
+| Spark Standalone | `stage-a-spark-20261208T035135Z`: **PASS** (two workers, probe and executors on two hosts, wrong secret refused) |
+| Full initializer | `stage-a-initializer-20261208T035135Z`: **PASS** (initialize, READY rerun, changed config refused, checks before and after) |
+
+The Docker kits cannot reproduce Kubernetes Service-link injection; the live
+cluster is the gate for that (lessons L-010).
+

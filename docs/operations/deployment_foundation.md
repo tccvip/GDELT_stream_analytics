@@ -193,7 +193,59 @@ Grafana through `kubectl port-forward`; there is no LoadBalancer.
 The $300 does **not** cover 90 days of continuous operation. Scale to zero whenever
 idle.
 
-### Provisioning runbook (owner-reviewed; nothing here has been executed)
+### Provisioning runbook (owner-reviewed; blocks 1–10 executed 2026-12-08)
+
+**Execution record (2026-12-08, owner-approved per block; private values and full
+evidence are kept in the git-ignored profile directory).**
+- **Blocks 1–3:** APIs enabled; Private Google Access on `default` (10.128.0.0/20);
+  node service account granted `roles/container.defaultNodeServiceAccount`.
+- **Block 4:** `gdelt-router` and `gdelt-nat` (AUTO_ONLY IP, all subnet ranges).
+- **Block 5:** `gdelt-trial` RUNNING. Before creation, stable's default was
+  1.35.8-gke.1796003, within kubectl 1.36's skew; the candidate config validated
+  with that version.
+- **Constraints as reported by the cluster:** STABLE channel, ADVANCED_DATAPATH
+  (Dataplane V2), private nodes over PSC (no peering), one authorized /32, one pool
+  of 2 × e2-standard-4 with pd-balanced 50 GB boot disks, autoscaling and NAP off,
+  maxSurge 0 / maxUnavailable 1, Saturday window.
+- **Block 6:** `stage-ab` exclusion 2026-12-08 → 2027-01-07. Its options are empty
+  because `no_upgrades` is the default scope.
+- **Block 7:** server `v1.35.8-gke.1796003`; both nodes Ready with both labels and no
+  external IPs; allocatable 3920m / 13,591,680 Ki (≈ 12.96 GiB) each, matching the
+  offline 3.92 CPU / 12.9 GiB assumption.
+- **Block 8:** `gdelt-retain` as specified.
+- **Block 9:** repository `gdelt` (us-central1, Docker), node reader binding, Docker
+  credential helper configured.
+- **Block 10:** six images pushed. The application's registry digest is the
+  qualified A1 image `sha256:f5e28983…` itself: an OCI index of one `linux/amd64`
+  manifest plus a build attestation. The five service mirrors received new registry
+  digests (single-platform manifests).
+- **Private config:** `/PRIVATE/cloud.json` filled in. Only `context`,
+  `kubernetes_version`, the six registry references and a fresh Kafka cluster ID
+  differ from the candidate. `validate-config` reports VALID.
+- **Live `preflight --cluster`:** passes (cluster `1.35.8-gke.1796003`, one worker per
+  node). Real kube-system requests exceed the offline assumption: 0.87 CPU / 1,324 Mi
+  on one node and 0.67 / 984 Mi on the other, against about 0.55 / 700 Mi assumed. The
+  extra comes from cluster singletons (kube-state-metrics, Managed Prometheus, event
+  exporter). The services node therefore has only about 0.14 CPU and 0.9 GiB of
+  request headroom.
+- **Stage A material:** generated fresh by the owner; `validate` VALID (25 Secrets +
+  `gdelt-s3-server`, 144 public roots, owner-only).
+- **Live Stage A attempt 1 (namespace `gdelt-cloud`, image `f5e28983…`):**
+  `apply` (62 resources, 6 PVCs bound) and `install-secrets` (26) succeeded. Stopped
+  before `initialize` at the first failure:
+  - **Placement.** The scheduler spread the services across both nodes, leaving no
+    node with 4 GiB for a Job. The `gdelt.io/services` label was removed from one node
+    so that every service schedules on the other. The config is unchanged. If GKE
+    recreates that node, it gets the pool label back, so re-check.
+  - **spark-master** crashed on the injected `SPARK_MASTER_PORT=tcp://IP:7077`
+    (Service links).
+  - **grafana** crashed with `argument list too long`: the Stage A trust bundle
+    (217,278 bytes) passed as an environment variable.
+  - **Fix:** `b4d712e`. New image `sha256:bacf9adf…`, with storage, Spark and
+    initializer kits PASS; its registry digest equals the local ID. Only
+    `images.application` changes in the config; the existing material still
+    validates. The attempt-1 namespace carries the old config fingerprint and must be
+    replaced (owner approval) before retrying from `apply`.
 
 **Owner-confirmed inputs (2026-12-08):**
 - **Project:** Free Trial, no paid billing.
