@@ -805,7 +805,7 @@ The file was not modified after any cloud output was observed.
 | **B1 run 5** | Epoch `3c94976d5be9`, staged contract `fd8843a1…`. Archives, publications and per-partition end offsets identical across runs 1/3/4/5; EXCLUSIVE 11,192 = 11,192; the 14 GKG-translingual rejects persisted by row number (85 … 2527), all `INVALID_UTF8` | PASS |
 | **B2** | See below | PASS |
 | **B3** | Reference PASS on all six checks; all actuals equal the pre-execution expectations (see below) | PASS |
-| **B4** | Verify PASS; identical completed retry UNCHANGED (see below) | PASS on the deployed API; browser check open |
+| **B4** | Verify PASS; identical completed retry UNCHANGED (see below) | PASS (API and owner browser check) |
 
 **B2 detail:**
 - Driver Job 09:22:19–09:33:27, run 621 s, exit 0, Spark stopped.
@@ -846,9 +846,17 @@ The file was not modified after any cloud output was observed.
 - **"Incomplete staging cannot become active":** shown by the local M07
   fault-injection fixtures (`serving/tests/test_publication.py`, partial stage hidden
   then retry; lost-marker resume), not by a live fault.
-- **Not yet shown:** "visible dashboard". The verifier checks the HTTP dashboard and
-  the real datasource query API only, and makes no claim about browser rendering. The
-  owner's browser smoke check through port-forward remains.
+- **Visible dashboard: owner browser check PASS** (2026-12-09, about 10:00–10:15 UTC).
+  - **Method:** Firefox through `kubectl port-forward svc/grafana`, logged in as the
+    Viewer verifier account, dashboard `gdelt-phase4`.
+  - **Result:** the A01–A07 panels rendered against publication `b97337cf…`.
+  - **A02:** once stayed on "loading". The Grafana log shows a browser-cancelled query
+    (`status=499`, 09:58:57). Replaying the panel query through the same API and account
+    gave 19 rows in 0.9 s with no error, and A02 rendered after a dashboard refresh.
+  - **Known cosmetic limitation:** the A05 geomap's default CARTO basemap is fetched by
+    the browser from the internet and shows "API key required". The coordinate points
+    themselves render. A basemap change is deferred to a later deployment (owner
+    decision).
 
 **Not claimed:**
 - Stage A stays OPEN (T3 deferred; A6 failed-driver blocking and stop proof).
