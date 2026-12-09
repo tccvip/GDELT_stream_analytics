@@ -351,3 +351,37 @@ Evidence: `.local-data/c4-rollout-20261209/` (checksummed).
   lines each) between 20:11:16 and 20:11:59. All were the old table retrying its merge
   before the `ALTER` landed. **None since.**
 - **Monitoring:** samples every 5 min for 4 h (`70-monitor.jsonl`); final numbers below.
+
+## C5 isolated live refusal checks (2026-12-09)
+
+**Harness:** `deployment/live_checks/c5_isolated_recovery.py` (`78a3f30`). It runs the
+**deployed** `recover()` (image `a40f8995…`, revision `57e36e9`; `recover()` is identical
+at HEAD) in a one-off Job built from the driver template: same identity, NetworkPolicy
+and credentials.
+
+**Isolation:**
+- Work roots are scratch copies of epoch `ddfaef79411f`'s contract and checkpoint offsets,
+  held in an emptyDir.
+- The epoch volume is mounted **read-only**.
+- Control is read through a wrapper that **forbids `release_owner`**.
+- Each case compares the real owner, claim head and dirty-row count before and after.
+
+**Real inputs:** the live Kubernetes proof (3 terminated driver-labelled pods on Ready
+nodes), the live Spark proof (no application, 2 workers), real control reads and real
+Kafka offsets.
+
+| Case | Injected state | Observed | Result |
+|---|---|---|---|
+| Baseline (all real) | none | resolves (marker in scratch only); owner not released (not RUNNING) | PASS |
+| Stale identity | marker `config_sha256` = 0…0 | "Stale identity: … different config, artifact or contract" | PASS |
+| Remote PID only | proof without driver pods, plus `remote_pid` | "Ambiguous driver loss: … pod is not in the Kubernetes proof" | PASS |
+| Expired claim | overlay: claim head expired 1 min ago plus one pending dirty row | "Expired claim bound to pending work …" | PASS |
+| Missing offsets | `events` partition 0 offset 4,881 → 10,004,881 (beyond the log end) | "Checkpoint offsets expired/truncated; explicit Bronze replay required" | PASS |
+
+- In every case the real control state was unchanged, and no refusal wrote a resolution
+  marker. Job exit 0.
+- The temporary Job and ConfigMap were removed after the log and pod identity were saved
+  (`.local-data/c5-isolated-20261209/`).
+- **Limits:** the expired claim and the offset overrun are **injected** states. The live
+  parts are the deployed code path, the proofs, control reads and Kafka metadata.
+- **Node loss (H2) stays deferred**, as instructed.
