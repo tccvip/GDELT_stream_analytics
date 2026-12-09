@@ -193,7 +193,32 @@ class Supervisor:
             return state
 
 
-def deployment_supervisor(root='/work/acquisition', **options):
+def prune_landing(paths, metadata, row):
+    """C1: after Bronze verified and registered these bytes, drop the landing copy.
+
+    A receipt is written atomically first; `archive_source` accepts a missing landing archive
+    only with this receipt. Never prunes a row that is not REGISTERED or whose bytes differ.
+    Returns bytes freed.
+    """
+    from ingestion.downloader.sources import Source
+    source = Source(**metadata['source'])
+    if row.get('state') != 'REGISTERED' or row.get('sha256') != metadata['sha256'] or not row.get('object_uri'):
+        return 0
+    archive = paths.bronze / source.key / metadata['archive']
+    receipt = paths.manifests / 'sources' / source.key / 'pruned.json'
+    if not archive.exists():
+        return 0
+    size = archive.stat().st_size
+    if size != metadata['compressed_size']:
+        raise ValueError('Landing archive size differs from its registration; not pruning')
+    atomic_json(receipt, {'state': 'REGISTERED', 'file_version_id': row['id'], 'sha256': row['sha256'],
+                          'compressed_size': size, 'object_uri': row['object_uri'], 'manifest_ref': row.get('manifest_ref'),
+                          'verified_by': 'Bronze.promote (remote bytes verified before REGISTERED/reuse)', 'pruned_at': now()})
+    archive.unlink()
+    return size
+
+
+def deployment_supervisor(root='/work/acquisition', prune=True, **options):
     """Bind the supervisor to the existing coordinator, Bronze promotion and conflict view."""
     from ingestion.coordinator import run as acquire_run
     from ingestion.downloader import Client
@@ -207,16 +232,21 @@ def deployment_supervisor(root='/work/acquisition', **options):
     settings = Settings.environment(control_role='INGESTION');control = Control(settings.control_dsn)
     bronze = Bronze(settings, Objects(settings, role='BRONZE'), control)
     paths = resolve_paths(root)
+    from ingestion.downloader.index_cache import IndexCache
+    index_cache = IndexCache(paths.manifests / 'index-cache')  # C1: verified append-only fetch, bounded retention
 
     def acquire(start, end):
-        return acquire_run(root, Client(), start=start, end=end, operation='historical')
+        return acquire_run(root, Client(), start=start, end=end, operation='historical', index_cache=index_cache)
 
     def promote(source):
         found = {key(m['source']): m for m in registrations(paths)}
         metadata = found.get(key(source))
         if metadata is None:
             raise ValueError('Archived source has no landing registration')
-        return bronze.promote(metadata, paths.bronze / Source(**metadata['source']).key / metadata['archive'])
+        row = bronze.promote(metadata, paths.bronze / Source(**metadata['source']).key / metadata['archive'])
+        if prune:
+            prune_landing(paths, metadata, row)
+        return row
 
     def bronze_conflicts(file_ids):
         return {f: [v['id'] for v in versions] for f in set(file_ids)
