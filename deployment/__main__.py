@@ -249,6 +249,34 @@ def contract_from_logs(c,text,output):
     return {'output':str(output),'prepared_epoch':found['prepared_epoch'],'contract_sha256':found['contract_sha256']}
 
 
+def recover_attempt(c,args):
+    """C5 control-machine half: Kubernetes stop proof -> immutable ConfigMap -> in-cluster recover Job."""
+    import hashlib
+    from .recovery import kube_proof
+    epoch=check_epoch(args.epoch)
+    owned(c)
+    pods=kube(c,['get','pods','-o','json'])['items'];nodes=kube(c,['get','nodes','-o','json'])['items']
+    active=[p['metadata']['name'] for p in pods if p['metadata'].get('labels',{}).get('job-name')
+            and p['metadata']['labels'].get('app.kubernetes.io/component')!='driver' and p['status'].get('phase') in ('Pending','Running')]
+    if active:raise ValueError('Running Job pods prevent recovery: '+','.join(sorted(active)))
+    proof=kube_proof(pods,nodes,fenced=tuple(args.fenced_node))
+    raw=canonical(proof).decode();digest=hashlib.sha256(raw.encode()).hexdigest()
+    cm={'apiVersion':'v1','kind':'ConfigMap','metadata':{'name':'gdelt-recovery-proof-'+digest[:12],'namespace':c['namespace'],
+        'labels':{'gdelt.io/deployment':c['deployment_id']},'annotations':{'gdelt.io/epoch':epoch or 'legacy'}},
+        'immutable':True,'data':{'proof.json':raw}}
+    j=copy.deepcopy(render(c)['jobs']['driver']);j['metadata']['name']='gdelt-recover'
+    j['metadata'].setdefault('annotations',{})['gdelt.io/epoch']=epoch or 'legacy'
+    t=j['spec']['template'];t['spec']['containers'][0]['command'][-1]='recover'
+    if epoch:t['spec']['containers'][0]['args']=['--epoch',epoch]
+    t['spec']['volumes'].append({'name':'recovery','configMap':{'name':cm['metadata']['name']}})
+    t['spec']['containers'][0]['volumeMounts'].append({'name':'recovery','mountPath':'/run/recovery','readOnly':True})
+    if not args.execute:return {'action':'PLAN_ONLY','proof_sha256':digest,'proof':proof,'job':j}
+    if kube(c,['get','job','gdelt-recover','--ignore-not-found','-o','json']):raise ValueError('A recover Job exists; preserve and retire it first')
+    if not kube(c,['get','configmap',cm['metadata']['name'],'--ignore-not-found','-o','json']):kube(c,['create','-f','-','-o','json'],body=cm)
+    kube(c,['create','-f','-','-o','json'],body=j)
+    return {'action':'CREATED','proof_sha256':digest,'configmap':cm['metadata']['name'],'job':'gdelt-recover'}
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--config',type=Path)
@@ -265,6 +293,8 @@ def main(argv=None):
         if mode in ('ingestion','prepare','serving','verify'):j.add_argument('arguments',nargs=argparse.REMAINDER)
     st=sub.add_parser('stage-contract');st.add_argument('--contract',type=Path,required=True);st.add_argument('--execute',action='store_true');st.add_argument('--epoch')
     for name in ('status','recovery-assessment'):sub.add_parser(name)
+    ra=sub.add_parser('recover-attempt',help='C5: prove stop of an unresolved driver attempt and resolve it in-cluster')
+    ra.add_argument('--epoch');ra.add_argument('--fenced-node',action='append',default=[]);ra.add_argument('--execute',action='store_true')
     logs=sub.add_parser('logs');logs.add_argument('pod');logs.add_argument('--tail',type=int,default=200)
     extract=sub.add_parser('contract-from-logs');extract.add_argument('pod');extract.add_argument('--output',type=Path,required=True)
     collect=sub.add_parser('collect');collect.add_argument('--output',type=Path,required=True)
@@ -329,6 +359,7 @@ def main(argv=None):
                     else:kube(c,['create','-f','-','-o','json'],body=cm)
                     result=kube(c,['create','-f','-','-o','json'],body=j)
                 else:result={'action':'PLAN_ONLY','contract_sha256':__import__('hashlib').sha256(raw.encode()).hexdigest(),'job':j}
+            elif args.command=='recover-attempt':result=recover_attempt(c,args)
             elif args.command=='contract-from-logs':
                 owned(c)
                 r=subprocess.run(['kubectl','--context',c['context'],'-n',c['namespace'],'logs',args.pod],capture_output=True)

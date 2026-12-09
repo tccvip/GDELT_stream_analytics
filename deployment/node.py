@@ -127,6 +127,19 @@ def stage_contract(c,source=Path('/run/contract/contract.json'),work=Path('/work
         return {'staged_sha256':__import__('hashlib').sha256(raw).hexdigest()}
 
 
+def attempts(work):
+    """H1: driver attempt markers (STARTED/FINISHED/FAILED) and their recovery resolutions."""
+    root=Path(work)/'execution'/'attempts';found=[]
+    for p in sorted(root.glob('*.json')) if root.is_dir() else []:
+        if p.name.endswith('.resolved.json'):continue
+        value=json.loads(p.read_text());value['resolved']=(root/(p.stem+'.resolved.json')).is_file();found.append(value)
+    return sorted(found,key=lambda a:a['started_at'])
+
+
+def unresolved_attempts(work):
+    return [a for a in attempts(work) if a['state'] in ('STARTED','FAILED') and not a['resolved']]
+
+
 def completed_execution(work=Path('/work')):
     """The staged epoch's M06 driver finished: exit 0, Spark stopped, contract bound to a COMPLETE epoch."""
     contract=work/'contract.json'
@@ -138,6 +151,10 @@ def completed_execution(work=Path('/work')):
     last=max((json.loads(r.read_text()) for r in runs),key=lambda r:r['started_at'])
     if last.get('exit_status')!=0 or not last.get('spark_stopped') or last.get('query_epoch')!=value['query_epoch']:
         raise ValueError('The latest M06 execution for this epoch did not complete successfully')
+    recorded=attempts(work)
+    if unresolved_attempts(work):raise ValueError('An unresolved driver attempt exists; prove stop with recover-attempt')
+    if recorded and (recorded[-1]['state']!='FINISHED' or recorded[-1].get('run_id')!=last['run_id']):
+        raise ValueError('The latest driver attempt did not finish this execution')
     return value,last
 
 
@@ -259,7 +276,20 @@ def driver(c,work=Path('/work')):
         'pod':os.environ.get('POD_NAME'),'pod_uid':os.environ.get('POD_UID'),'node':os.environ.get('NODE_NAME'),
         'at':datetime.now(timezone.utc).isoformat(),'contract_sha256':__import__('hashlib').sha256(contract.read_bytes()).hexdigest()}
     atomic_json(work/'evidence'/(uuid4().hex+'.json'),identity)
-    run(contract,str(work/'execution'),'/opt/ivy',available_now=True)
+    # H1: a durable attempt marker before native work; an abrupt crash leaves it STARTED.
+    blocked=unresolved_attempts(work)
+    if blocked:raise ValueError('Unresolved driver attempt '+blocked[0]['attempt_id']+'; prove stop with recover-attempt before retrying')
+    attempt={'attempt_id':uuid4().hex,'state':'STARTED','started_at':datetime.now(timezone.utc).isoformat(),**identity,
+             'query_epoch':value['query_epoch']}
+    marker=work/'execution'/'attempts'/(attempt['attempt_id']+'.json');atomic_json(marker,attempt)
+    try:
+        run(contract,str(work/'execution'),'/opt/ivy',available_now=True)
+    except BaseException as exc:
+        atomic_json(marker,{**attempt,'state':'FAILED','failed_at':datetime.now(timezone.utc).isoformat(),'error_type':type(exc).__name__})
+        raise
+    runs=[json.loads(r.read_text()) for r in (work/'execution'/'runs').glob('*.json') if not r.name.endswith(('.stopped-proof.json','.recovered.json'))]
+    last=max(runs,key=lambda r:r['started_at'])
+    atomic_json(marker,{**attempt,'state':'FINISHED','finished_at':datetime.now(timezone.utc).isoformat(),'run_id':last['run_id']})
     record_placement(c,work)
 
 
@@ -327,7 +357,7 @@ def supervise(arguments,root='/work/acquisition',factory=None):
 
 
 def main(argv=None):
-    p=argparse.ArgumentParser();p.add_argument('mode',choices=['spark-master','spark-worker','initialize','health','driver','ingestion','stage-contract','probe','prepare','serving','reference','verify'])
+    p=argparse.ArgumentParser();p.add_argument('mode',choices=['spark-master','spark-worker','initialize','health','driver','recover','ingestion','stage-contract','probe','prepare','serving','reference','verify'])
     p.add_argument('arguments',nargs=argparse.REMAINDER);args=p.parse_args(argv)
     try:
         c=load(os.environ['GDELT_CONFIG'])
@@ -342,6 +372,25 @@ def main(argv=None):
                      '--host',os.environ['POD_IP'],'--port','7077' if cls=='Master' else '7078']
             if cls=='Worker':command+=['--cores','2','--memory','4g',f'spark://spark-master.{domain}:7077']
             os.execv(command[0],command)
+        elif args.mode=='recover':
+            # C5: resolve an unresolved driver attempt from recorded Kubernetes + live Spark stop proof.
+            epoch,rest=take_epoch(args.arguments);work=epoch_root(epoch)
+            if rest:raise ValueError('recover accepts only --epoch')
+            from datetime import datetime,timezone
+            from urllib.request import urlopen
+            from storage.control import Control
+            from storage.manifests import artifact
+            from processing.streaming.runtime import validate_source
+            from .recovery import recover
+            proof=json.loads(Path('/run/recovery/proof.json').read_text())
+            control=Control(os.environ['M04_CANONICAL_DSN'])
+            try:
+                result=recover(work,proof,control=control,config_sha256=fingerprint(c),artifact=artifact()[1],
+                               fetch=lambda url:json.load(urlopen(url,timeout=10)),
+                               master_url=f'http://spark-master.{domain}:8080/json/',validate_offsets=validate_source,
+                               now=datetime.now(timezone.utc))
+            finally:control.close()
+            print(json.dumps(result,sort_keys=True),flush=True)
         elif args.mode in ('driver','stage-contract','reference','serving','verify'):
             epoch,rest=take_epoch(args.arguments);work=epoch_root(epoch)
             if args.mode=='driver':
