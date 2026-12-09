@@ -432,9 +432,15 @@ The five service mirrors in Artifact Registry have manifest digests **equal** to
 upstream linux/amd64 manifests of the local images the kits used: identical config and
 layers (audit, 2026-12-08).
 | `sha256:fd0eebb1007f977fd23127de021e93bb22ca63fbcfc4ce19a3252524f1a9ccf4` | `29cc26d`: stage-contract lock root is a `Path` | `stage-a-storage-20261208T101103Z` / `stage-a-spark-20261208T101332Z` / `stage-a-initializer-20261208T101332Z`: all PASS | Live attempt 5; superseded |
-| `sha256:b4252303c2a6aa6ea6bf22fb1e2718ad24a140558720558bbde13abadb03f5d8` | `1a5a537`: package JARs registered on remote executors (`storage/spark.py`); **new processing artifact `6b1dd2ba…`** | `stage-a-storage-20261208T112600Z` / `stage-a-spark-20261208T112900Z` (incl. new `executor_kafka_read`: 30/30 records, 3 partitions) / `stage-a-initializer-20261208T112900Z`: all PASS | **Current live image** (attempt 6, config `37de6bcd…`) |
+| `sha256:b4252303c2a6aa6ea6bf22fb1e2718ad24a140558720558bbde13abadb03f5d8` | `1a5a537`: package JARs registered on remote executors (`storage/spark.py`); **new processing artifact `6b1dd2ba…`** | `stage-a-storage-20261208T112600Z` / `stage-a-spark-20261208T112900Z` (incl. new `executor_kafka_read`: 30/30 records, 3 partitions) / `stage-a-initializer-20261208T112900Z`: all PASS | Live attempt 6; superseded |
 
 The Spark kit's `executor_kafka_read` check (added in `d8f2174`/`ff2f1ab`) reproduced the GKE B2 defect on a red image
 (`ClassNotFoundException: org.apache.spark.sql.kafka010.KafkaSourceRDDPartition` on the remote executor) and passes
 with the fix.
 
+| Image | Revision and change | Kits | Use |
+|---|---|---|---|
+| `sha256:499503b5db9d03ade8e77360e87df28964442ed2705f50b466968e491923cb66` | `9ae3ffe`: ADR-004 D1–D3 (source-row accounting, GKG identity `m04-v2`, bounded reference); **new processing artifact `a758851f…`** | `stage-a-storage-20261209T045148Z` / `stage-a-spark-20261209T045409Z` (`executor_kafka_read` 30/30) / `stage-a-initializer-20261209T045409Z`: all PASS | Live attempt 7 (config `8e778825…`); superseded |
+| `sha256:ecce96883d2daf89b4b1945b9c3c146726369860709715c3fe58143a36f0f501` | `47368fe`: `deployment/node.py` dispatcher fix (`verify` mode was shadowed by a local import); processing artifact unchanged `a758851f…` | `stage-a-storage-20261209T085136Z` / `stage-a-spark-20261209T085455Z` (`executor_kafka_read` 30/30) / `stage-a-initializer-20261209T085455Z`: all PASS | **Current live image** (attempt 8, config `deb8eca7…`) |
+
+Both registry digests equal the qualified local image IDs.

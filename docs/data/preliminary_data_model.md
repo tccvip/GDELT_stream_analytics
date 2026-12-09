@@ -60,10 +60,10 @@ Only fully acknowledged publication batches advance a contiguous accepted-row ch
 | Control ingestion ledger | Dataset/feed/source URL/content checksum | Expected size/MD5 when available, SHA-256, state, attempts, error, row count, published progress |
 | Silver events | One canonical `GLOBALEVENTID`; feed retained as provenance | Reported day, first-observed timestamp, actors, CAMEO codes, action country/coordinates, quality flags |
 | Silver mentions | One source mention occurrence, using a fingerprint of typed fields | Event ID, first-event-observed timestamp, mention update timestamp, source/document, sentence/offsets, confidence, tone |
-| Silver documents | One `GKGRECORDID`; business article key is collection + exact document identifier | Observation timestamp, source, distinct theme/person/org arrays, locations, tone, translation metadata |
+| Silver documents | One `(GKGRECORDID, collection, exact DocumentIdentifier)` (identity policy `m04-v2`, [ADR-004](../architecture/adr/ADR-004-validation-and-identity-contracts.md) D2); `RECORD_ID_REUSED` flags a record ID shared by several documents | Observation timestamp, source, distinct theme/person/org arrays, locations, tone, translation metadata |
 | Silver event_document | Distinct `(event_id, document_key)` for event-article attention | First/last observation, mention occurrences and quality, optional GKG match |
 | Silver document_dimension | Distinct `(document_key, observation_time, dimension_type, dimension_value)` | Theme/person/org membership, raw and normalized labels |
-| Silver quarantine | Source checksum + row number + validation rule | Original byte reference, reason, parser version, resolution status |
+| Silver quarantine | Source row `(file_version_id, row_number)` + validation rule; typed rejects on both paths, parser rejects on the archive path (the stream path persists their identity in the publication binding, ADR-004 D1) | Original byte reference, reason, parser version, resolution status |
 | Control canonical operations | Stable query-epoch/batch or batch-run/manifest operation ID | Intent, old/new dirty keys, per-table commit receipts, input snapshot vector, unresolved-commit status |
 | Gold window metrics | `(metric, dimensions, time_basis, window_start, window_end, publication_id)` | Absolute value, source population, input cutoff, completeness, writer, generation |
 | Gold baselines | `(dimension, width, UTC comparison slot, baseline_version)` | Training interval, support, mean/stddev share, denominator policy, cutoff |
@@ -104,6 +104,22 @@ The initial label projection uses the base GKG Themes/Persons/Organizations fiel
 Implement full typed equality/fingerprinting with the canonical-storage/deduplication consumer, not in the first single-row parser. Width validation alone does not establish analytical correctness; extend fixtures as projected fields and real-source edge cases are added. Routine mapping clarifications update the module/tests and this document. Significant changes to architecture or metric meaning use ADRs; there is no per-field approval gate.
 
 ## Identity, deduplication and joins
+
+**Implemented contract (ADR-004, identity policy `m04-v2`).**
+
+- **Source-row identity** `(file_version_id, row_number)` is distinct from canonical
+  business identity. Every row of a selected source has exactly one disposition:
+  ACCEPTED (observation), TYPED_REJECT (quarantine) or PARSER_REJECT. Parser rejects
+  are persisted as `[row_number, reason]` and re-derivable from Bronze.
+- **GKG canonical identity** is `identity('gkg-v2', GKGRECORDID, collection_id,
+  DocumentIdentifier)`. Translingual GKG serials restart after roughly 2,870 records,
+  so a record ID can name two different documents. Each document stays a separate
+  canonical row, flagged `RECORD_ID_REUSED`.
+- **Conflict rule:** identical payloads collapse; a conflicting full payload under the
+  same key is DISPUTED, shown by the explicit order
+  `(observed_at, feed, file_version_id, row_number)`.
+- **Known limit:** a corrected URL under the same record ID counts as a second, flagged
+  document.
 
 Store event IDs as 64-bit integers or lossless strings; CAMEO codes and GKG IDs as strings. Proposed canonical event identity is `GLOBALEVENTID`, matching the upstream globally unique record concept, subject to a cross-feed audit. Preserve every raw source/feed reference. Equal IDs with equal typed content collapse to one fact; equal IDs with conflicting content become a disputed identity, retaining all variants and excluding that identity from strict analytical counts until a versioned resolution. A later discovered conflict retracts prior contributions through dirty-window repair. Different IDs are different GDELT records even if they appear to describe one real incident; no semantic incident deduplication is claimed.
 

@@ -751,3 +751,115 @@ The `reference` Job (an independent rebuild from frozen Bronze into `p3_ref_ecda
 Evidence: `stage-b-canary-20261208-run3/20–24-*`, `23-iceberg-counts.json` (62 files with
 checksums).
 
+## Attempts 7–8: ADR-004 implementation and B1–B4 — 2026-12-09
+
+**Implementation** (`9ae3ffe`, ADR-004 D1–D3) and fix (`47368fe`):
+- Full suite: 329 tests OK (37 opt-in skipped).
+- `RUN_ADR004_SPARK=1` ADR tests: 8 OK.
+- Hand-check suites: 8 + 11 OK.
+- M07 publication fixtures: 7 OK.
+- Images are recorded in [A1 qualification](a1_image_qualification.md). Processing
+  artifact `a758851f…`.
+
+**Expectations were fixed before execution.** `b3-expectations-m04-v2.json` (SHA-256
+`6e61008e…`, written 2026-12-09T04:51Z) was derived from the frozen Bronze archives by
+the production normalizer plus an independent Python cross-check:
+- GKG: 4,329 canonical rows, 0 disputed, 481 reused record IDs (962 rows);
+- events: 2,121; mentions: 4,742;
+- 14 `INVALID_UTF8` parser rejects in GKG translingual.
+
+The file was not modified after any cloud output was observed.
+
+### Attempt 7 (image `499503b5…`, config `8e778825…`)
+
+- **Retiring attempt 6:** owner-approved; final `collect`, checksums, then deletion of
+  only the 6 inventoried PVCs, PVs and disks.
+- **Bring-up:** 8/8 Ready; initialize READY; health HEALTHY with 8333 `BLOCKED`; probe
+  PASS on two hosts.
+- **B1 run 4:** epoch `198431f5bf76`, staged contract `d7721e43…`. Identical to runs 1
+  and 3; EXCLUSIVE 11,192.
+- **B2:** driver 05:20:56–05:31:27; Gold `6218cc45…`.
+- **B3:** reference PASS on all six checks; all actuals equal the expectations.
+  Publication `cd0d5b1e…`.
+- **Verify failed twice** with `TypeError`, in about 4 s.
+  - **Cause:** a function-local `from deployment.runtime import verify` in `node.main`
+    shadowed `node.verify`. It is a dispatcher defect predating ADR-004, and no local
+    test drove `verify` through `main()`.
+  - **Diagnosis:** a throwaway pod with the verify Job's spec ran `node.verify`
+    directly and completed, which isolated the dispatcher.
+  - **Fix:** `47368fe`, with a red-green regression test.
+- **Why the namespace was retired:**
+  - `apply` refuses an in-place config change ("explicit reviewed update required").
+    The owner chose a fresh deployment over adding an update path.
+  - Before retirement: two collects; the epoch volume's evidence copied off-cluster as
+    `epoch-volume-evidence.tar.gz`, with acquisition archives listed by SHA-256; 33 +
+    218 files checksummed.
+  - Then deletion of only the 6 inventoried PVCs, PVs and disks; no unexpected disks
+    were found.
+
+### Attempt 8 (image `ecce9688…`, config `deb8eca7…`)
+
+| Task | Live evidence | Result |
+|---|---|---|
+| Bring-up | 8/8 Ready; every application pod on `ecce9688…`; initialize READY; health HEALTHY with 8333 `BLOCKED`; probe PASS (`spark-workers-0`, `spark-workers-1`) | PASS |
+| **B1 run 5** | Epoch `3c94976d5be9`, staged contract `fd8843a1…`. Archives, publications and per-partition end offsets identical across runs 1/3/4/5; EXCLUSIVE 11,192 = 11,192; the 14 GKG-translingual rejects persisted by row number (85 … 2527), all `INVALID_UTF8` | PASS |
+| **B2** | See below | PASS |
+| **B3** | Reference PASS on all six checks; all actuals equal the pre-execution expectations (see below) | PASS |
+| **B4** | Verify PASS; identical completed retry UNCHANGED (see below) | PASS on the deployed API; browser check open |
+
+**B2 detail:**
+- Driver Job 09:22:19–09:33:27, run 621 s, exit 0, Spark stopped.
+- Executors on `10.116.0.28` and `10.116.1.51`.
+- 6/6 sources complete; processed offsets equal B1's end offsets on all 9 partitions.
+- Silver: GKG 4,329 VALID with 962 `RECORD_ID_REUSED` rows; events 2,121; mentions
+  4,742; 0 duplicates.
+- Gold `3d582aea…` (windows 56,910, baselines 38,799, bursts 38,799), manifest
+  `25687b4e…`.
+- Owner STOPPED; 6 + 6 operations COMPLETE; repair COMPLETE; 0 rebuild or pending
+  markers; 6/6 micro-batches.
+
+**B3 detail:**
+- Accounting: 6 sources, 0 violations.
+- Re-normalization: 11,192 rows, 0 mismatches.
+- Canonical recompute: 0 differences in either direction; the occurrence invariant
+  holds.
+- Identity: 481 reused IDs / 962 rows, 0 disputed.
+- Batch Gold `3a414eb9…` against stream Gold: 0 mismatches on windows, baselines and
+  bursts (atol 1e-10, rtol 1e-9; only `generation_id` excluded).
+- `serving publish`: active publication `b97337cf…`.
+
+**B4 detail:**
+- **Verifier account:** Viewer only (`isGrafanaAdmin` false; admin-only API 403, while
+  the admin control call gives 200).
+- **Verify:**
+  - datasource OK;
+  - 22 panel and filter queries against publication `b97337cf…`, median 0.09 s, max
+    2.28 s;
+  - empty-filter and unavailable-scope checks;
+  - 134 evidence files, manifest `834a9618…`.
+- **Identical completed retry** (`serving publish` again, then `verify -- retry`):
+  - `retry-comparison.json` gives `UNCHANGED` (publication ID, source generation,
+    counts, canonical counts and scope);
+  - the control-store serving sequence stays 1, with a single ACTIVE publication
+    record;
+  - 138 evidence files, manifest `a6d18c8a…`.
+- **"Incomplete staging cannot become active":** shown by the local M07
+  fault-injection fixtures (`serving/tests/test_publication.py`, partial stage hidden
+  then retry; lost-marker resume), not by a live fault.
+- **Not yet shown:** "visible dashboard". The verifier checks the HTTP dashboard and
+  the real datasource query API only, and makes no claim about browser rendering. The
+  owner's browser smoke check through port-forward remains.
+
+**Not claimed:**
+- Stage A stays OPEN (T3 deferred; A6 failed-driver blocking and stop proof).
+- No task is marked ACCEPTED here; acceptance is the owner's decision.
+- One-slot data has no eligible history, so ranked bursts are empty by design
+  (`expect_ranked=False`).
+
+**Evidence:**
+- `.local-data/deployment/stage-b-canary-20261209-run4/` (attempt 7, 218 files);
+- `.local-data/deployment/stage-b-canary-20261209-run5/` (attempt 8, 225 files;
+  `EVIDENCE-SHA256SUMS` SHA-256 `74916fa7…`);
+- `.local-data/deployment/stage-a-live-20261209-attempt7/` and `-attempt8/`;
+- `.local-data/audits/r03-identity-audit-20261208/`.
+

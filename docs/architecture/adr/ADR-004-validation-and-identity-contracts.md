@@ -1,6 +1,7 @@
 # ADR-004: Source-row accounting, GKG identity and bounded reference validation
 
-- Status: **Accepted (direction); implementation pending.**
+- Status: **Accepted (direction); implemented** in `9ae3ffe` (2026-12-09) and executed live
+  in Stage B attempt 8 ([record](../../verification/stage_a_foundation.md#attempts-78-adr-004-implementation-and-b1b4--2026-12-09)).
 - Date: 2026-12-09.
 - Decision owner: project owner/user.
 - Approval evidence: owner message of 2026-12-09: "I approve the direction of all three

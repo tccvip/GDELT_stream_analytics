@@ -510,10 +510,20 @@ Evidence: [record](../verification/stage_a_foundation.md#stage-a-closeout-audit-
   shown live.
 - **A3:** cross-node execution is shown live.
 - **Stage A remains OPEN** (T3 deferred; A6 release path).
-| B1 Freeze bounded cloud inputs | IMPLEMENTED; LOCALLY VERIFIED | `serving/real.py` `prepare_deployment`, `prepare -- real-slot`, `contract-from-logs`, prepared-contract staging | `tests/test_real_prepare.py`; native broker offset check | Real-slot acquisition, prepare and staging in the cluster |
-| B2 Execute existing pipeline | IMPLEMENTED; PENDING CLOUD VERIFICATION | Driver Job (existing M06) plus executor-placement evidence | Canonical M06 path: earlier local E2E and real-slot evidence; placement reader validated on real Spark JSON in the Spark kit | Completed driver; all sources complete; executors on two distinct nodes |
-| B3 Independent correctness and publication | IMPLEMENTED; PENDING CLOUD VERIFICATION | `reference` Job (canonical `processing.batch.reference`), M07 `serving` Job, verify Job reader digests | Reference/M07 local evidence; Job ordering and access tests | Reference PASS and verified publication in the cluster |
-| B4 Grafana and repeated read/retry | IMPLEMENTED; PENDING CLOUD VERIFICATION | Verify Job (Grafana API panels via verifier account), `verify -- retry` comparison | M07 partial-staging/resume fixtures (`serving/tests/test_publication.py`); retry-comparison tests | Deployed Grafana panels, browser check via port-forward, retry UNCHANGED |
+
+**Stage B on `m04-v2` (2026-12-09, attempts 7–8).** See [record](../verification/stage_a_foundation.md#attempts-78-adr-004-implementation-and-b1b4--2026-12-09).
+
+- B1–B3 pass live on attempt 8, image `ecce9688…`. B3 actuals equal the expectations
+  fixed before execution.
+- B4: verify PASS, and the identical completed retry is UNCHANGED (serving sequence
+  stays 1).
+- What remains: the owner's browser check of the visible dashboard. "Incomplete staging
+  cannot become active" is shown by local fault-injection fixtures only.
+- Stage A remains OPEN; Stage B results do not change that.
+| B1 Freeze bounded cloud inputs | CLOUD VERIFIED (runs 1, 3, 4, 5 identical); owner acceptance pending | `serving/real.py` `prepare_deployment`, `prepare -- real-slot`, `contract-from-logs`, prepared-contract staging | `tests/test_real_prepare.py`; native broker offset check | Real-slot acquisition, prepare and staging in the cluster |
+| B2 Execute existing pipeline | CLOUD VERIFIED (attempt 8; canonical facts confirmed by B3); owner acceptance pending | Driver Job (existing M06) plus executor-placement evidence | Canonical M06 path: earlier local E2E and real-slot evidence; placement reader validated on real Spark JSON in the Spark kit | Completed driver; all sources complete; executors on two distinct nodes |
+| B3 Independent correctness and publication | CLOUD VERIFIED (ADR-004 reference PASS; actuals equal pre-execution expectations); owner acceptance pending | `reference` Job (ADR-004 D3 bounded reference, `processing.batch.reference`), M07 `serving` Job, verify Job reader digests | Reference/M07 local evidence; Job ordering and access tests | Reference PASS and verified publication in the cluster |
+| B4 Grafana and repeated read/retry | CLOUD VERIFIED except the owner's browser check (verify PASS; retry UNCHANGED) | Verify Job (Grafana API panels via verifier account), `verify -- retry` comparison | M07 partial-staging/resume fixtures (`serving/tests/test_publication.py`); retry-comparison tests | Deployed Grafana panels, browser check via port-forward, retry UNCHANGED |
 | C1 Supervised acquisition | NOT STARTED | — | — | Note: the deployment `ingestion` Job's `incremental`/`replay` publish directly to the topics, outside Bronze/B1; do not use them for Stage B (B1 exclusivity would fail closed) |
 | C2 Frozen planner/admission | NOT STARTED | B1 is single-slot only | — | — |
 | C3 Successor continuity qualification | NOT STARTED | — | — | — |
@@ -535,10 +545,12 @@ must show in the cluster.
 complete. Remaining work is cloud-only: provisioning (separate approval), registry
 publication of this image, then the Stage A gates and Stage B tasks in their order.
 
-## 9. ADR-004 implementation plan (2026-12-09; for review, not started)
+## 9. ADR-004 implementation plan (2026-12-09; implemented and executed)
 
-Status: ADR-004 is accepted (direction). Implementation, image rebuild, redeployment
-and cloud deletion each still need their own go-ahead.
+Status: ADR-004 is accepted (direction) and implemented (`9ae3ffe`; dispatcher fix
+`47368fe`). Steps 1–7 below ran with owner approval on 2026-12-09: attempt 7 then,
+after the `verify` dispatcher defect, attempt 8. Results: [record](../verification/stage_a_foundation.md#attempts-78-adr-004-implementation-and-b1b4--2026-12-09).
+The plan text below is kept as approved.
 
 **Affected modules**
 
