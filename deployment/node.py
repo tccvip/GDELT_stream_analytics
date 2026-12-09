@@ -31,6 +31,10 @@ def configure(c):
         M04_SPARK_MASTER=f'spark://spark-master.{domain}:7077',M04_SCRATCH='/work/scratch',
         M07_CLICKHOUSE_URL=f'https://clickhouse.{domain}:8443',SPARK_DAEMON_MEMORY='512m',
         SPARK_LOCAL_IP=os.environ.get('POD_IP','127.0.0.1'))
+    if c.get('bronze_store'):
+        # ADR-005: Bronze objects and manifests on GCS through Workload Identity (no key material).
+        os.environ.update(M04_BRONZE_SCHEME='gs',M04_BRONZE_BUCKET=c['bronze_store']['bucket'],
+                          M04_GCS_PROJECT=c['bronze_store']['project'])
     private=Path('/run/gdelt');private.mkdir(exist_ok=True)
     for role in ('admin','bronze','owner'):
         root=Path('/run/credentials/object-'+role)

@@ -249,11 +249,40 @@ def render(c):
             persistent(template,cont,'epoch','/work')
         jobs[mode]=job('gdelt-'+mode,template)
         template['spec']['serviceAccountName']='gdelt-'+(mode if mode in ('initialize','health','ingestion') else 'driver')
+        # ADR-005: prepare promotes landings into Bronze, so with GCS it runs as the only writer identity.
+        if mode=='prepare' and c.get('bronze_store'):template['spec']['serviceAccountName']='gdelt-ingestion'
         if mode in ('serving','probe'):template['metadata']['labels']['app.kubernetes.io/component']='driver'
         if mode in ('serving','probe','reference'):template['metadata']['labels'][SPARK_DRIVER]='true'
     objects.extend(network_policies(resource,labels))
+    if c.get('bronze_store'):bronze_on_gcs(c,objects,resource,labels)
     return {'foundation':{'apiVersion':'v1','kind':'List','items':objects},'jobs':jobs,
             'config_sha256':fingerprint(c)}
+
+
+# ADR-005 (proposed). Workload Identity: the GKE metadata server answers on these addresses; the
+# Dataplane V2 and >=1.21 variants are all allowed so node upgrades do not break token fetches
+# (GKE network-policy documentation; confirm against current docs before the first apply).
+GKE_METADATA=(('169.254.169.254/32',(80,8080)),('169.254.169.252/32',(987,988)))
+# private.googleapis.com VIPs; requires a Cloud DNS private zone mapping *.googleapis.com to them.
+PRIVATE_GOOGLE_APIS=('199.36.153.8/30',)
+BRONZE_WRITERS=('gdelt-ingestion','gdelt-prepare')
+BRONZE_READERS=('driver','spark-worker','gdelt-reference')
+
+
+def bronze_on_gcs(c,objects,resource,labels):
+    """Bind KSAs to the writer/reader Google service accounts and allow only the egress GCS needs."""
+    b=c['bronze_store']
+    accounts={'gdelt-ingestion':b['writer_gsa'],'gdelt-driver':b['reader_gsa'],'gdelt-worker':b['reader_gsa']}
+    for item in objects:
+        if item['kind']=='ServiceAccount' and item['metadata']['name'] in accounts:
+            item['metadata'].setdefault('annotations',{})['iam.gke.io/gcp-service-account']=accounts[item['metadata']['name']]
+    if b['google_apis']=='private':apis=[{'ipBlock':{'cidr':cidr}} for cidr in PRIVATE_GOOGLE_APIS]
+    else:apis=[{'ipBlock':{'cidr':'0.0.0.0/0','except':['10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','169.254.0.0/16','127.0.0.0/8']}}]
+    egress=[{'to':[{'ipBlock':{'cidr':cidr}}],'ports':[{'port':port,'protocol':'TCP'} for port in ports]} for cidr,ports in GKE_METADATA]
+    egress.append({'to':apis,'ports':[{'port':443,'protocol':'TCP'}]})
+    objects.append(resource('NetworkPolicy','gdelt-google-apis',{'podSelector':{'matchLabels':labels,'matchExpressions':[
+        {'key':'app.kubernetes.io/component','operator':'In','values':list(BRONZE_WRITERS+BRONZE_READERS)}]},
+        'policyTypes':['Egress'],'egress':egress}))
 
 
 def role_secrets(role):

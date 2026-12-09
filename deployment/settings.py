@@ -35,7 +35,9 @@ def validate(c):
     required={'deployment_id','namespace','context','kubernetes_version','cluster_dns','storage_class',
               'images','image_pull_secrets','node_selectors','storage','resources','kafka_cluster_id',
               'topic_prefix','topic_partitions','retention_hours','application_artifact','region'}
-    if set(c)!=required:raise ValueError('Configuration keys differ: '+','.join(sorted(set(c)^required)))
+    optional={'bronze_store'}
+    if set(c)-optional!=required:raise ValueError('Configuration keys differ: '+','.join(sorted((set(c)-optional)^required)))
+    if 'bronze_store' in c:bronze_store(c['bronze_store'])
     for field in ('deployment_id','namespace'):
         if not re.fullmatch('[a-z][a-z0-9-]{0,39}',c[field]):raise ValueError('Invalid '+field)
     if not c['context'] or c['context']=='REQUIRED':raise ValueError('Explicit kube context required')
@@ -79,6 +81,23 @@ def validate(c):
         raise ValueError('Initial worker envelope requires >=2 cores and 6Gi requested memory')
     if memory(c['resources']['driver']['requests']['memory'])<4*1024**3:
         raise ValueError('Initial driver envelope requires >=4Gi requested memory')
+
+
+# ADR-005 (proposed): Bronze on GCS for a new deployment only. Absent means SeaweedFS Bronze (ADR-002).
+GSA_PATTERN=r'[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com'
+
+
+def bronze_store(b):
+    if not isinstance(b,dict) or set(b)!={'scheme','bucket','project','writer_gsa','reader_gsa','google_apis'}:
+        raise ValueError('bronze_store requires scheme, bucket, project, writer_gsa, reader_gsa and google_apis')
+    if b['scheme']!='gs':raise ValueError('bronze_store scheme must be gs')
+    if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]',b['bucket']) or b['bucket'].startswith('goog'):
+        raise ValueError('Invalid GCS bucket name')
+    if not re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]',b['project']):raise ValueError('Invalid GCP project ID')
+    for key in ('writer_gsa','reader_gsa'):
+        if not re.fullmatch(GSA_PATTERN,b[key]):raise ValueError('Invalid Google service account: '+key)
+    if b['writer_gsa']==b['reader_gsa']:raise ValueError('Bronze writer and reader identities must differ')
+    if b['google_apis'] not in ('private','public'):raise ValueError('google_apis must be private or public')
 
 
 def cpu(value):
