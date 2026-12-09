@@ -192,3 +192,42 @@ class RecoverAttemptCommandTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StopDriverTests(unittest.TestCase):
+    """A hung driver is stopped only by kubelet-confirmed graceful deletion on a Ready node."""
+    def record(self, **kw):
+        return {'schema': 'gdelt-c5-stop-record-v1', 'uid': 'u9', 'pod': 'gdelt-driver-h', 'node': 'n1', 'method': 'graceful-delete',
+                'node_ready_before': True, 'node_ready_after': True, 'removed_confirmed': True, **kw}
+
+    def test_graceful_stop_record_proves_a_removed_pod(self):
+        proof = kube_proof([], nodes(('n1', True)), stopped=[self.record()])
+        [p] = proof['driver_pods'];self.assertEqual((p['uid'], p['stopped_by']), ('u9', 'graceful-delete'))
+
+    def test_force_deletion_or_unready_node_is_never_proof(self):
+        for bad, message in [({'method': 'force-delete'}, 'graceful'), ({'node_ready_before': False}, 'Ready'),
+                             ({'removed_confirmed': False}, 'removal'), ({}, 'still present')]:
+            pods = [pod(uid='u9')] if not bad else []
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                kube_proof(pods, nodes(('n1', True)), stopped=[self.record(**bad)])
+        with self.assertRaisesRegex(ValueError, 'not Ready'):
+            kube_proof([], nodes(('n1', False)), stopped=[self.record()])
+
+    def test_stop_driver_deletes_gracefully_and_records_confirmation(self):
+        from deployment.__main__ import stop_driver
+        c = configuration();state = {'pods': [pod(uid='u9', name='gdelt-driver-h', phase='Running', terminated=False)], 'calls': []}
+
+        def kube(cfg, args, **kw):
+            state['calls'].append((args, kw))
+            if args[:2] == ['get', 'pods']: return {'items': state['pods']}
+            if args[:2] == ['get', 'nodes']: return {'items': nodes(('n1', True))}
+            if args[:2] == ['delete', 'pod']:
+                assert '--grace-period=0' not in args and '--force' not in args and kw.get('parse') is False
+                state['pods'] = [];return None
+            raise AssertionError(args)
+        with tempfile.TemporaryDirectory() as t, patch('deployment.__main__.kube', side_effect=kube), patch('deployment.__main__.owned'):
+            plan = stop_driver(c, False, Path(t) / 'r.json')
+            self.assertEqual(plan['action'], 'PLAN_ONLY');self.assertEqual(state['pods'][0]['metadata']['uid'], 'u9')
+            out = stop_driver(c, True, Path(t) / 'r.json', sleep=lambda s: None)
+            record = json.loads((Path(t) / 'r.json').read_text())
+        self.assertEqual((out['action'], record['method'], record['removed_confirmed'], record['node_ready_after']), ('STOPPED', 'graceful-delete', True, True))

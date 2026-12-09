@@ -22,7 +22,7 @@ from pathlib import Path
 PROOF_SCHEMA = 'gdelt-c5-stop-proof-v1'
 
 
-def kube_proof(pods, nodes, *, fenced=(), at=None):
+def kube_proof(pods, nodes, *, fenced=(), stopped=(), at=None):
     """Pods/Nodes as returned by the API. Raises when stop is not proven at the Kubernetes level."""
     drivers = [p for p in pods if p['metadata'].get('labels', {}).get('app.kubernetes.io/component') == 'driver'
                and p['metadata'].get('labels', {}).get('job-name')]
@@ -46,6 +46,22 @@ def kube_proof(pods, nodes, *, fenced=(), at=None):
             else:
                 problems.append(f'node {node} of driver pod {record["pod"]} is absent; pass it as fenced only after stopping the VM')
         records.append(record)
+    # A hung driver is stopped by graceful deletion: the API server removes the pod object only after
+    # the kubelet confirms its containers terminated. Force deletion skips that and never counts.
+    present = {p['metadata']['uid'] for p in pods}
+    for r in stopped:
+        if r.get('schema') != 'gdelt-c5-stop-record-v1' or r.get('method') != 'graceful-delete':
+            problems.append(f"stop record for {r.get('pod')} is not a graceful deletion");continue
+        if not (r.get('node_ready_before') and r.get('node_ready_after')):
+            problems.append(f"stop record for {r.get('pod')}: node was not Ready during deletion");continue
+        if not r.get('removed_confirmed'):
+            problems.append(f"stop record for {r.get('pod')}: removal not confirmed");continue
+        if r['uid'] in present:
+            problems.append(f"stopped pod {r['pod']} is still present");continue
+        if not ready.get(r['node']):
+            problems.append(f"node {r['node']} of stopped pod {r['pod']} is not Ready now");continue
+        records.append({'pod': r['pod'], 'uid': r['uid'], 'node': r['node'], 'stopped_by': 'graceful-delete',
+                        'removed_at': r.get('removed_at'), 'record_sha256': r.get('record_sha256')})
     for name in fenced:
         if name in ready:
             problems.append(f'node {name} is claimed fenced but still registered')

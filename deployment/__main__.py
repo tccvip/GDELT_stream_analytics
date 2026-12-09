@@ -249,6 +249,38 @@ def contract_from_logs(c,text,output):
     return {'output':str(output),'prepared_epoch':found['prepared_epoch'],'contract_sha256':found['contract_sha256']}
 
 
+def stop_driver(c,execute,record,*,sleep=None,timeout=300):
+    """C5: gracefully delete the running driver pod (never --force) and record kubelet-confirmed removal."""
+    import hashlib,time
+    sleep=sleep or time.sleep
+    owned(c)
+    pods=[p for p in kube(c,['get','pods','-o','json'])['items'] if p['metadata'].get('labels',{}).get('job-name')=='gdelt-driver'
+          and p['status'].get('phase') in ('Pending','Running')]
+    if len(pods)!=1:raise ValueError('Expected exactly one running driver pod; found '+str(len(pods)))
+    p=pods[0];name,uid,node=p['metadata']['name'],p['metadata']['uid'],p['spec'].get('nodeName')
+    ready=lambda:any(n['metadata']['name']==node and any(x['type']=='Ready' and x['status']=='True' for x in n['status'].get('conditions',[]))
+                     for n in kube(c,['get','nodes','-o','json'])['items'])
+    plan={'pod':name,'uid':uid,'node':node,'method':'graceful-delete'}
+    if not execute:return {'action':'PLAN_ONLY',**plan}
+    if Path(record).exists():raise ValueError('Stop record exists; preserve it')
+    before=ready()
+    if not before:raise ValueError('Node is not Ready: graceful deletion cannot be confirmed; fence the node instead')
+    requested=__import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat()
+    kube(c,['delete','pod',name,'--wait=true'],parse=False)
+    deadline=time.monotonic()+timeout
+    while any(x['metadata']['uid']==uid for x in kube(c,['get','pods','-o','json'])['items']):
+        if time.monotonic()>deadline:raise TimeoutError('Pod object not removed; termination unconfirmed')
+        sleep(5)
+    value={'schema':'gdelt-c5-stop-record-v1',**plan,'deletion_requested_at':requested,
+           'removed_at':__import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat(),
+           'removed_confirmed':True,'node_ready_before':before,'node_ready_after':ready(),
+           'basis':'API server removes a gracefully deleted pod only after the kubelet reports its containers terminated'}
+    value['record_sha256']=hashlib.sha256(canonical(value)).hexdigest()
+    Path(record).parent.mkdir(parents=True,exist_ok=True)
+    with Path(record).open('xb') as f:f.write(canonical(value)+b'\n')
+    return {'action':'STOPPED',**value}
+
+
 def recover_attempt(c,args):
     """C5 control-machine half: Kubernetes stop proof -> immutable ConfigMap -> in-cluster recover Job."""
     import hashlib
@@ -259,7 +291,8 @@ def recover_attempt(c,args):
     active=[p['metadata']['name'] for p in pods if p['metadata'].get('labels',{}).get('job-name')
             and p['metadata']['labels'].get('app.kubernetes.io/component')!='driver' and p['status'].get('phase') in ('Pending','Running')]
     if active:raise ValueError('Running Job pods prevent recovery: '+','.join(sorted(active)))
-    proof=kube_proof(pods,nodes,fenced=tuple(args.fenced_node))
+    stopped=[json.loads(Path(p).read_text()) for p in getattr(args,'stop_record',[])]
+    proof=kube_proof(pods,nodes,fenced=tuple(args.fenced_node),stopped=stopped)
     raw=canonical(proof).decode();digest=hashlib.sha256(raw.encode()).hexdigest()
     cm={'apiVersion':'v1','kind':'ConfigMap','metadata':{'name':'gdelt-recovery-proof-'+digest[:12],'namespace':c['namespace'],
         'labels':{'gdelt.io/deployment':c['deployment_id']},'annotations':{'gdelt.io/epoch':epoch or 'legacy'}},
@@ -295,6 +328,9 @@ def main(argv=None):
     for name in ('status','recovery-assessment'):sub.add_parser(name)
     ra=sub.add_parser('recover-attempt',help='C5: prove stop of an unresolved driver attempt and resolve it in-cluster')
     ra.add_argument('--epoch');ra.add_argument('--fenced-node',action='append',default=[]);ra.add_argument('--execute',action='store_true')
+    ra.add_argument('--stop-record',action='append',default=[],type=Path)
+    sd=sub.add_parser('stop-driver',help='C5: gracefully stop a hung driver pod and record kubelet-confirmed removal')
+    sd.add_argument('--record',type=Path,required=True);sd.add_argument('--execute',action='store_true')
     logs=sub.add_parser('logs');logs.add_argument('pod');logs.add_argument('--tail',type=int,default=200)
     extract=sub.add_parser('contract-from-logs');extract.add_argument('pod');extract.add_argument('--output',type=Path,required=True)
     collect=sub.add_parser('collect');collect.add_argument('--output',type=Path,required=True)
@@ -360,6 +396,7 @@ def main(argv=None):
                     result=kube(c,['create','-f','-','-o','json'],body=j)
                 else:result={'action':'PLAN_ONLY','contract_sha256':__import__('hashlib').sha256(raw.encode()).hexdigest(),'job':j}
             elif args.command=='recover-attempt':result=recover_attempt(c,args)
+            elif args.command=='stop-driver':result=stop_driver(c,args.execute,args.record)
             elif args.command=='contract-from-logs':
                 owned(c)
                 r=subprocess.run(['kubectl','--context',c['context'],'-n',c['namespace'],'logs',args.pod],capture_output=True)
