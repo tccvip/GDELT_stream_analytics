@@ -63,9 +63,12 @@ where immutable source bytes live durably.
    (`storage/silver.py` `archive_rows`).
    - Add a narrowly scoped egress policy for ingestion, driver, Spark workers and
      reference pods: TCP 443 to Google APIs, plus the GKE metadata endpoint.
-   - **The exact metadata-server address and port under Dataplane V2 must be confirmed
-     against current GKE documentation before rendering.** This is an open item, not a
-     verified fact.
+   - **Resolved in `529378d`** (see the [attempt-9 plan](../../operations/attempt9_deployment_plan.md) §3.1–3.2):
+     NetworkPolicy `gdelt-google-apis` allows the GKE metadata server (169.254.169.254/32
+     on 80/8080, 169.254.169.252/32 on 987/988) and 443 to `private.googleapis.com`
+     (199.36.153.8/30, needs a Cloud DNS private zone), or public Google APIs as a
+     fallback. The sources were search summaries of the GKE documentation; re-check them
+     before apply.
 
 ## Consequences
 
@@ -103,6 +106,17 @@ where immutable source bytes live durably.
 4. Push the new image to Artifact Registry.
 5. Deploy a **new frozen deployment** with `M04_BRONZE_SCHEME=gs` and the egress policy.
    No migration and no in-place change to attempt 8.
+
+## Amendment (2026-12-09, still Proposed)
+
+- **Deployment support:** implemented behind an optional `bronze_store` config block
+  (`529378d`); without it the render is byte-identical.
+- **Single writer identity:** the `prepare` Job (which promotes landings into Bronze)
+  runs as `gdelt-ingestion` in GCS mode, so only one KSA maps to the writer GSA.
+- **Disk quota:** with GCS Bronze, attempt 9's SeaweedFS volume can be 10 Gi. That keeps
+  total SSD at 240 / 250 GB while attempt 8's disks are retained.
+- **Rollout:** the full procedure, cutover and open items (O1–O5) are in the
+  [attempt-9 plan](../../operations/attempt9_deployment_plan.md).
 
 ## Evidence
 
