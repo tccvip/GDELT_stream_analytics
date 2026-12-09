@@ -1,10 +1,13 @@
 # ADR-003: Kubernetes deployment with explicit frozen epochs
 
-- Status: **Proposed; awaiting owner decision**.
-- Date: 2026-12-04.
+- Status: **Accepted** (2026-12-09). The original proposal text below is unchanged;
+  the heading "Proposed decision" is kept for history.
+- Date: 2026-12-04 (proposed); 2026-12-09 (accepted).
 - Decision owner: project owner/user.
-- Approval evidence: D01 design work was authorized; the choices below have not
-  yet been accepted. D02–D04 and infrastructure execution remain unauthorized.
+- Approval evidence: in the 2026-12-07/08 sessions the owner approved cloud provisioning
+  and the live Stage A deployment that implements this architecture. On 2026-12-09 the
+  owner explicitly asked to mark this ADR Accepted if its content matches the approved
+  deployment. See "Acceptance record" below.
 
 ## Context
 
@@ -66,3 +69,31 @@ and restore must pass the design's deployment gates before operational claims.
 Provider, budget, coverage/cadence, retention, availability/recovery objectives
 and access policy require owner input. This proposal does not supersede accepted
 ADRs, change analytical definitions or authorize dynamic source admission.
+
+## Acceptance record (2026-12-09)
+
+The decision matches the deployed and approved architecture:
+- Spark Standalone on GKE with client-mode Python driver Jobs;
+- identical digest-pinned driver/worker images;
+- two worker hosts with required anti-affinity, and serialized Spark applications;
+- the unchanged SeaweedFS/PostgreSQL/Iceberg/Kafka/ClickHouse/Grafana boundaries;
+- a managed Kubernetes control plane;
+- frozen epochs with a fresh Silver namespace per epoch, publication only through M07,
+  and no checkpoint migration;
+- single-holder (RWO) execution volumes, no automatic retries (`backoffLimit 0`), and
+  private TLS/mTLS service paths.
+
+Notes, none of which changes the decision:
+- **Provider:** "select no provider" was superseded by the owner's later, separate
+  choice of the GCP Free Trial two-node profile, recorded in
+  `docs/planning/gcp_feasibility_assessment.md` and the deployment foundation guide.
+- **PostgreSQL:** it is in-cluster, as the proposal allowed ("conditionally managed").
+- **Backups:** the quiescent cross-system backup bundle is **not implemented**
+  (roadmap D3, out of the current scope). No backup or restore capability is claimed.
+
+**ADR acceptance is not task acceptance.** Accepting this ADR accepts the
+architecture. It does **not** accept any roadmap task. The Stage A tasks (A1 to A6)
+remain governed by their own acceptance criteria and status in
+`docs/planning/minimum_cloud_implementation.md` §8, where Stage A is still **OPEN**.
+ADR-004 changes the validation and identity contracts used within this architecture.
+

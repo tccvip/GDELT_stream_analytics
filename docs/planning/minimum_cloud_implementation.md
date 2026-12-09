@@ -203,10 +203,28 @@ manifest/unit checks alone cannot satisfy this exit.
 
 | Task | Classification | Reuse / smallest change | Acceptance |
 |---|---|---|---|
-| B1 Freeze bounded cloud inputs | Required for first deployment | Existing historical acquisition, `storage promote/freeze/coverage-*`; adapt `serving.real.prepare` for explicit cloud configuration and guarded one-shot use | Remote registered archive/manifests verified; actual source versions, coverage, artifact, topic IDs/managed epoch, initial offsets, namespaces, endpoints/as-of and PVC bindings frozen before processing |
-| B2 Execute existing pipeline | Required for first deployment | Existing `processing run`, M06 factory and pipeline; no alternate Silver or analytics path | Every selected source complete; offsets/checkpoints/receipts agree; canonical facts correct; final Gold accepted, repairs settled, owner stopped; worker execution observed on distinct hosts |
-| B3 Independent correctness and publication | Required for first deployment | Existing `processing reference`, hand checks and local E2E comparison policy; existing `serving publish/resume` and reader client | Bronze-to-canonical multiset comparison and Gold comparison pass; approved eligibility/tolerances unchanged; pinned export matches accepted generation; persisted SQL authorization/activation and fresh-process reader digest agree |
+| B1 Freeze bounded cloud inputs | Required for first deployment | Existing historical acquisition, `storage promote/freeze/coverage-*`; adapt `serving.real.prepare` for explicit cloud configuration and guarded one-shot use | Remote registered archive/manifests verified; actual source versions, coverage, artifact, topic IDs/managed epoch, initial offsets, namespaces, endpoints/as-of and PVC bindings frozen before processing; per-source parser-reject identities `(row_number, reason)` persisted in the publication binding (ADR-004 D1) |
+| B2 Execute existing pipeline | Required for first deployment | Existing `processing run`, M06 factory and pipeline; no alternate Silver or analytics path | Every selected source complete; offsets/checkpoints/receipts agree; completion-time source-row accounting passes for every selected source (ADR-004 D1.4); canonical facts correct (established in B3); final Gold accepted, repairs settled, owner stopped; worker execution observed on distinct hosts |
+| B3 Independent correctness and publication | Required for first deployment | Bounded batch Gold reference, canonical self-consistency audits and audit-time source-row accounting (ADR-004 D3); hand checks; local archive/transport parity qualification; existing `serving publish/resume` and reader client | (1) Audit-time source-row accounting passes for every selected source: Bronze row recount, exactly one disposition per row, every parser reject re-derived from Bronze with the same reason; (2) canonical self-consistency passes: observations re-normalize from `source_fields`, canonical relations equal their recomputation, occurrence invariant holds; (3) bounded batch Gold over the pinned accepted canonical Silver equals the accepted generation within approved tolerances, all differences reported; (4) hand-calculated fixture checks pass and local archive/transport parity qualification (ADR-004 V5) passes for the image's processing artifact; approved eligibility/tolerances unchanged; pinned export matches accepted generation; persisted SQL authorization/activation and fresh-process reader digest agree |
 | B4 Grafana and repeated read/retry | Required for first deployment | Existing provisioning, `serving.dashboard.verify`, real-data harness and browser smoke procedure | Fresh deployed datasource and panel results match same publication; visible dashboard; identical completed retry changes no logical facts or serving sequence; incomplete staging cannot become active |
+
+**Revision note (ADR-004, accepted 2026-12-09).** The B1, B2 and B3 acceptance text
+above was revised. The superseded B3 criterion, preserved verbatim:
+*"Bronze-to-canonical multiset comparison and Gold comparison pass; approved
+eligibility/tolerances unchanged; pinned export matches accepted generation; persisted
+SQL authorization/activation and fresh-process reader digest agree."*
+
+The per-epoch cloud Bronze-to-Silver re-ingest is replaced; no correctness requirement
+is dropped:
+- **Source-row integrity:** loss, duplication and rejects are proven per row (D1),
+  with mandatory Bronze re-derivation.
+- **Canonical correctness:** self-consistency audits, plus the local archive/transport
+  parity qualification.
+- **Streaming Gold correctness:** the bounded batch Gold reference.
+- **Shared-code bugs:** hand-calculated fixtures.
+
+The GKG identity policy changes to `m04-v2` (ADR-004 D2), so epochs and evidence
+before and after the change are compared only within one policy version.
 
 Start from one explicit real GDELT slot already supported by `serving.real`: all
 three datasets and both feeds, six verified HTTP archives, on a dedicated
@@ -232,7 +250,7 @@ entry points, not commands executed by this assessment:
 | Bounded acquisition / registration | `python -m ingestion --root <landing> historical --start <UTC> --end <UTC>` then `python -m storage promote --root <landing>`; constrain the selected datasets/feeds explicitly |
 | New real-slot execution binding | `python -m serving.real prepare --directory <new-epoch-directory> --slot <YYYYMMDDhhmmss>` after configuration/security adaptation; it prepares topics, freezes and publishes selected registered input |
 | M06 drain | `python -m processing run --contract <contract.json> --directory <runtime> --available-now --ivy <frozen-cache>` |
-| Independent reconstruction | `python -m processing reference --contract <contract.json> --directory <new-reference-directory> --ivy <frozen-cache>` |
+| Independent validation (ADR-004 D3, to be implemented) | `python -m processing reference …` becomes the bounded Gold reference plus self-consistency audits and audit-time source-row accounting; exact interface is defined in implementation |
 | M07 accepted-generation export/activation | `python -m serving publish --gold-namespace <frozen-gold> --directory <publication-evidence> --ivy <frozen-cache>` |
 | Resume already authorized serving intent | `python -m serving resume --gold-namespace <frozen-gold> --directory <publication-evidence>` |
 | Existing integrated real-slot verification | `python -m serving.real verify --directory <new-epoch-directory>` after its expected command/evidence records have been produced by the adapted harness |
@@ -244,14 +262,14 @@ exit status, runtime and binding identity. Run reference/export Spark sessions
 serially after M06 completes. An `available-now` exit alone is not evidence that
 every frozen source, scheduled endpoint or repair completed.
 
-`processing reference` independently reads Bronze and reconstructs canonical
-facts, but reuses M05 definitions; retain separate arithmetic/fixture checks and
-do not call this an independently implemented analytical engine. Its generic
-exact Silver comparison does not reconcile parser-only archive quarantine with
-streaming evidence automatically. Profile source dispositions first. If rejects
-occur, use the explicit local E2E parser/typed-reject reconciliation with provenance
-and multiplicity checks; add a focused comparison adapter if needed. Never remove
-dirty rows after observing a mismatch merely to obtain PASS.
+Before ADR-004, `processing reference` re-read Bronze, rebuilt Silver and compared
+every relation exactly. That stopped on parser-only archive quarantine, R03, in the
+first cloud run. Under ADR-004 the reference reuses M05 definitions over the
+**accepted canonical Silver**, so it checks incremental-versus-batch Gold and is not an
+independently implemented analytical engine. Hand-calculated checks therefore remain
+mandatory. Parser rejects are reconciled by persisted identity and Bronze
+re-derivation. Never remove dirty rows after observing a mismatch merely to obtain
+PASS.
 
 **Stage B exit:** a cloud execution report records frozen identities, source
 provenance, actual tasks on both hosts, expected-versus-actual canonical/Gold/CH
@@ -516,3 +534,51 @@ must show in the cluster.
 **Readiness:** local preparation for Stage A and the first Stage B execution is
 complete. Remaining work is cloud-only: provisioning (separate approval), registry
 publication of this image, then the Stage A gates and Stage B tasks in their order.
+
+## 9. ADR-004 implementation plan (2026-12-09; for review, not started)
+
+Status: ADR-004 is accepted (direction). Implementation, image rebuild, redeployment
+and cloud deletion each still need their own go-ahead.
+
+**Affected modules**
+
+| Module / file | Change | Decision |
+|---|---|---|
+| `storage/normalize.py` | `POLICY = 'm04-v2'`; GKG `business_key = identity('gkg-v2', record_id, collection_id, document_identifier)` | D2 |
+| `storage/silver.py` | Canonical rule: deterministic displayed variant `(observed_at, feed, file_version_id, row_number)`; `RECORD_ID_REUSED` into `quality_flags`; uses the `POLICY` constant | D2 |
+| `storage/bronze/remote.py` | Batch binding policy versions from `POLICY` (no literal) | D2.5 |
+| `processing/streaming/pipeline.py` | Batch policy check from `POLICY` (no literal) | D2.5 |
+| `storage/publication.py` | Persist `rejected: [[row_number, reason], …]` in `bound` | D1.3 |
+| `processing/streaming/control.py` | Completion-time accounting alongside the existing digest | D1.4 |
+| `processing/batch/reference.py`, `processing/comparison.py` | Replace with V1 bounded Gold reference, V2 audits, V3 audit-time accounting, V6 all-difference reporting | D3 |
+| `storage/gold.py` | Report `RECORD_ID_REUSED` count and eligibility exclusion counts (no formula change) | D2.2 |
+| `deployment/node.py`, `deployment/kubernetes.py`, `deployment/__main__.py` | Reference Job runs the new validation; role access narrows to canonical and catalog read plus isolated Gold write and Bronze read; `verify` consumes the new result | D3 |
+| `serving/real.py` | Contract and evidence unchanged except the new validation result reference | D3 |
+| Docs | Data model (identity, dispositions), module docs, deployment guide, verification records, when implemented | all |
+
+**Required tests:** as listed in ADR-004, "Required fixtures and tests" (items 1–9).
+They are written with the implementation, red before green.
+
+**Artifact, image and data impact**
+- **New processing artifact:** `storage/` and `processing/` change. That means a new
+  image, all three kits, a push, and a new `cloud.json`. The material is unaffected.
+- **No in-place migration.** Bronze is unchanged and reused. Every new epoch freezes a
+  new batch under `m04-v2` and builds fresh namespaces; mixed policies are refused.
+  `m04-v1` local and cloud evidence is retained as historical record.
+- **Kafka:** the topics and data contract are unchanged.
+
+**Minimum deployment and reprocessing plan,** each cloud step with owner approval:
+1. Implement D1, D2 and D3 with tests. Run the full suite and the extended local
+   qualification (V4 and V5).
+2. Rebuild the image and run the storage, Spark and initializer kits. Push, and update
+   the configuration.
+3. Retire the attempt-6 namespace with the existing safeguards: final collect,
+   fingerprint, checksums, then deletion of only the inventoried PVCs, PVs and disks.
+4. Bring up a fresh deployment, then run initialize, health and probe.
+5. Run B1 on slot `20261207120000`, which contains the serial restart and 14 parser
+   rejects, so it exercises D1 and D2. Then stage the contract and run B2.
+6. Run the new B3 (V1–V3 and V6), then `serving publish`. Compare with the `m04-v2`
+   expectations from the audit (GKG: 4,329 canonical rows, 0 disputed, 481 IDs
+   flagged).
+7. Run B4 (Grafana, retry) as already defined.
+
