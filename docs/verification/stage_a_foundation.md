@@ -843,9 +843,37 @@ The file was not modified after any cloud output was observed.
   - the control-store serving sequence stays 1, with a single ACTIVE publication
     record;
   - 138 evidence files, manifest `a6d18c8a…`.
-- **"Incomplete staging cannot become active":** shown by the local M07
-  fault-injection fixtures (`serving/tests/test_publication.py`, partial stage hidden
-  then retry; lost-marker resume), not by a live fault.
+- **"Incomplete staging cannot become active": live fault-injection PASS**
+  (2026-12-09, 10:15–10:24 UTC; local fixtures in `serving/tests/test_publication.py`
+  also pass).
+
+  **Method:**
+  - **Candidate:** a separate publication from the B3 reference Gold, namespace
+    `p4_refgold_3c94976d5be9`, generation `3a414eb9…`. It is ACCEPTED and COMPLETE, with
+    no open repairs. It has its own scope and sequence, and becomes publication
+    `35a3a8c0…`.
+  - **Execution:** each step ran the unmodified `serving publish` CLI and its existing
+    `--fault` option. Each ran in a one-off pod built from the `gdelt-serving` Job spec:
+    same image `ecce9688…`, roles and NetworkPolicy, and the same runtime identity
+    check.
+  - **Evidence after every transition:**
+    - publisher-side control records, sequence heads, activations and raw staging
+      counts;
+    - row digests of the active `b97337cf…`;
+    - the reader view through the Grafana datasource API as the Viewer verifier.
+
+  | Step | Candidate `35a3a8c0…` | Reader view | Active `b97337cf…` |
+  |---|---|---|---|
+  | S0 baseline | Absent; no sequence | Only `p4_real` scope; candidate 0 rows; raw table denied (`497`) | ACTIVE seq 1; digests windows `f585bde4…` 56,910, baselines `dd8e29a5…` 38,799, bursts `96557ac7…` 38,799 |
+  | T1 `--fault STAGED:windows` | `InterruptedError`; PLANNED; windows staged (56,910), baselines and bursts not; no sequence; no activation | Unchanged: candidate 0 rows in `released_*`/`active_*`; dashboard scope list `p4_real` only; raw table denied | Unchanged (control record, sequence head, digests) |
+  | T2 `--fault VALIDATED` | `InterruptedError`; fully staged and digest-checked, VALIDATED 10:20:39; no sequence; no activation | Unchanged, as T1 | Unchanged |
+  | T3 retry, no fault | Contract completion: AUTHORIZED, then ACTIVE seq 1 in its own scope (10:23:35); distinct keys equal the inventory; retry inserts deduplicated | Candidate exactly 56,910 / 38,799 / 38,799; scope list `p4_real` first (dashboard default unchanged), then `p4_refgold` | Unchanged |
+
+  **Consequence:** the dashboard scope list now offers a second entry, `p4_refgold_…`.
+  The default is still `p4_real_…`, and the dashboard itself was not altered.
+  Evidence is in `stage-b-canary-20261209-run5/b4-fault/` (28 files, including
+  `step.py`, `reader_view.py`, the per-step JSON, the CLI's own failure and success
+  records, and a `collect`).
 - **Visible dashboard: owner browser check PASS** (2026-12-09, about 10:00–10:15 UTC).
   - **Method:** Firefox through `kubectl port-forward svc/grafana`, logged in as the
     Viewer verifier account, dashboard `gdelt-phase4`.
@@ -866,8 +894,8 @@ The file was not modified after any cloud output was observed.
 
 **Evidence:**
 - `.local-data/deployment/stage-b-canary-20261209-run4/` (attempt 7, 218 files);
-- `.local-data/deployment/stage-b-canary-20261209-run5/` (attempt 8, 225 files;
-  `EVIDENCE-SHA256SUMS` SHA-256 `74916fa7…`);
+- `.local-data/deployment/stage-b-canary-20261209-run5/` (attempt 8, 265 files including
+  `b4-fault/`; `EVIDENCE-SHA256SUMS` SHA-256 `c7d1cfd8…`);
 - `.local-data/deployment/stage-a-live-20261209-attempt7/` and `-attempt8/`;
 - `.local-data/audits/r03-identity-audit-20261208/`.
 
