@@ -100,3 +100,107 @@ rows/min since the 14:52 truncation). At about 20k rows the failure recurs: **ex
 around 20:25 UTC on 2026-12-09.** Until the fix is applied (or the diagnostic truncation
 repeated, owner-approved), ClickHouse writes and possibly Grafana queries will fail
 intermittently.
+
+## C3 — processing efficiency (in progress)
+
+**Profile** (existing epoch evidence: control-DB operations and Spark progress;
+`c3/profile.json`, `c3/profile-analysis.txt`):
+
+| | Epoch 1 (12 sources) | Epoch 2 (24 sources) |
+|---|---|---|
+| Driver run | 1,170 s | 3,208 s (first batch 729 s includes the crash and recovery) |
+| Micro-batches | 11 (≈2,000 Kafka records each) | 22 |
+| Silver MERGE per batch | 30 → 50 s | 29 → 82 s |
+| Gold generation per batch | 38 → 88 s (261 cells) | 45 → 149 s (522 cells) |
+| Outside batches | 24 s | 29 s |
+
+**Root cause:** every micro-batch copy-on-write merges the cumulative Silver tables and
+recomputes a full Gold generation. Per-batch cost grows with cumulative size, and the
+batch count grows with records, so total time grows roughly quadratically. The batch
+count comes from the contract's `max_offsets = min(2000, accepted//2)`, a Phase 4 harness
+value (`343b8a6`) with no recorded resource rationale.
+
+**Change, uncommitted pending measurement:** the C2 planner uses
+`frozen_max_offsets = min(accepted, 50000)`, with an optional
+`prepare -- epoch --max-offsets N` override. No M06 or algorithm change.
+
+**Incident (my error, 2026-12-09 17:0x):** I edited `ingestion/` files for C1 while the
+first local before/after runs were executing. `ingestion/` is part of the processing
+artifact. Run B refused to start ("changed artifact"), and run A stopped at micro-batch 3
+("Input artifact/policy differs"). The guards worked; no mixed output was accepted. Both
+runs are invalid, and their partial local namespaces stay as local debris. **Rule from
+now on: never modify `ingestion/`, `storage/` or `processing/` while a measured run
+executes.**
+- The C1 work in progress is in `git stash@{0}` ("C1 WIP: index cache"). Restore it with
+  `git stash pop` after the C3 runs.
+
+## C1 — design notes (written while C3 runs execute; implementation follows)
+
+**GDELT master lists (probed 2026-12-09, `c1/gdelt-head.txt`):**
+- Served from Google Cloud Storage: `ETag` = MD5, `x-goog-generation`,
+  `x-goog-hash: md5=…, crc32c=…`, `accept-ranges: bytes`, 130,260,766 bytes.
+- A conditional GET returns **304** with 0 bytes; a tail range returns **206** with exactly
+  the requested bytes.
+- **Design (stashed as WIP):** `ingestion/downloader/index_cache.py`. Append-range fetch
+  with `If-None-Match`, verified against the whole-object MD5 and stored length, with a
+  full-download fallback; per-run provenance JSON instead of full copies; one gzip
+  snapshot per list per UTC day, `keep_days` = 3.
+
+**Landing pruning:** `archive_source` re-hashes the local archive for any registered
+source, so pruning needs an explicit receipt. Write `pruned.json` (object URI, SHA-256,
+size, file-version ID, verification time) only after `Bronze.promote` returns REGISTERED
+and the remote bytes re-verify. `archive_source` then accepts "registered + pruned
+receipt with a matching checksum" without a local file.
+
+**GCS Bronze (hybrid):**
+- **Backend:** `storage/objects.py` gains a backend chosen per URI scheme. `s3://` stays
+  boto3 on SeaweedFS (curated/Iceberg); `gs://` uses the native `google-cloud-storage`
+  client with Application Default Credentials, i.e. Workload Identity. No keys in images
+  or configuration.
+- **Create-only and checksums:** create-only via `if_generation_match=0`; checksums via
+  the server MD5/CRC32C plus a local SHA-256 on read-back (stored as object metadata as
+  today).
+- **Location:** the Bronze scheme comes from configuration (`M04_BRONZE_URI`, default
+  `s3://gdelt-bronze`). Existing manifests keep their `s3://` URIs; there is no migration
+  or rewrite. A new deployment registers new versions to `gs://`.
+- **Local verification:** the `fake-gcs-server` emulator via `STORAGE_EMULATOR_HOST`.
+- **New dependency:** `google-cloud-storage`, pinned in the image's wheelhouse. A1 needs
+  requalifying.
+
+### C3 result (committed `84b04d3`; local qualification only)
+
+Local before/after on the same frozen slot (`20261106001500`, 6 sources, 8,559 records):
+two independent epochs (A3, B3) on the local compose stack, pinned JDK, `local[1]`
+(`c3/local/`).
+
+| Measure | A3: `min(2000, accepted//2)` | B3: `min(accepted, 50000)` |
+|---|---|---|
+| Micro-batches / Gold generations | 5 / 5 | 1 / 1 |
+| Wall time | 221 s | **82 s** |
+| Peak memory (driver JVM + Python, sampled) | 2,526 MB | 2,456 MB |
+| Silver objects / bytes | 107 / 83.0 MB | 23 / 38.7 MB |
+| Gold objects / bytes | 63 / 4.0 MB | 15 / 1.1 MB |
+
+**Equivalence** (`c3/local/compare-summary.txt`): all 5 Silver tables and the final Gold
+generation (windows 44,730, baselines 27,783, bursts 27,783) are identical in row counts
+and order-independent content hashes. Excluded: `ingested_at` (Silver) and
+`generation_id` (Gold) only.
+
+**Local incidents, all resolved:**
+- The first two attempts were invalidated by my artifact edit, see above.
+- Their interrupted run left the **local** canonical owner RUNNING. It was released with
+  the existing `release-owner` API and the exact token, after verifying the stopped proof
+  and that PID 382067 was absent (`owner-release-local.json`). Local only.
+- The pinned JDK (`17.0.21.0.3`) had to be used; the system JDK is refused by the
+  runtime guard.
+
+**Not yet shown:**
+- The 24-source epoch-2 scale in one batch; the local memory budget doesn't allow it.
+  The projected speedup is larger there, because the cost being removed grows with batch
+  count × cumulative size, but that's an estimate.
+- Live qualification on GKE: the next deployment's C2 epoch reference check (final Gold
+  equals single-pass batch Gold) is the acceptance gate.
+
+**Unchanged, a proposal only:** each micro-batch still recomputes a full Gold generation,
+and the Silver MERGE is copy-on-write. Both matter for *continuous* streaming domains.
+Changing them would alter M06 or storage semantics and needs a separate proposal.
