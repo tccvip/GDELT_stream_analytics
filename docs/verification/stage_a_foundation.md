@@ -899,3 +899,158 @@ The file was not modified after any cloud output was observed.
 - `.local-data/deployment/stage-a-live-20261209-attempt7/` and `-attempt8/`;
 - `.local-data/audits/r03-identity-audit-20261208/`.
 
+## Stage A closeout on attempt 8 — 2026-12-09
+
+Scope: close the remaining Stage A gaps on the existing deployment (image
+`ecce9688…`, config `deb8eca7…`) without rerunning B1–B4.
+- Live constraints: two e2-standard-4 nodes, no new VMs, no change to processing
+  behavior.
+- Earlier live evidence is reused where it already meets a criterion.
+- Every service and Spark pod has the same UID, 0 restarts and the same node before
+  and after all the tests below.
+
+### A2: live resource snapshot (attempt 8)
+
+`a2-live-summary.txt`:
+- **Placement** follows the documented cordon procedure: the services and
+  `spark-workers-0` are on `d6bx`; `spark-workers-1` and the Job slot are on `q4f2`.
+  Workers are on distinct nodes.
+- **Jobs:** all 10 use `backoffLimit 0` with `restartPolicy Never` and no TTL.
+- **Volumes and exposure:** 0 hostPath volumes; ClusterIP Services only; 6
+  `gdelt-retain` PVCs, all bound.
+- **Containers:** every one has requests, limits and a digest-pinned image.
+- **Fit:** requests are 3.00 / 3.92 vCPU on `d6bx` and 2.00 / 3.92 on `q4f2`.
+
+### A3: cross-node shuffle and scratch, from B2's executor logs (no new run)
+
+The executor `stderr` files of B2 application `app-20261209092255-0001` were read
+from the worker work directories (`a3-shuffle/`).
+- **One executor per node:** executor 1 on `spark-workers-0` and executor 0 on
+  `spark-workers-1`.
+- **Remote shuffle:** `ShuffleBlockFetcherIterator` reports remote blocks, which can
+  only come from the other node: 296 of 678 fetches (1,455 blocks) and 273 of 610
+  (1,176 blocks).
+- **Scratch:** block managers created their directories under `/work/spark/…`, the
+  worker scratch volume.
+- **Driver address:** both executors registered with the driver by Service name,
+  `spark-driver.gdelt-cloud.svc.cluster.local:7090`.
+
+### A5 / T3: live initializer fail-closed tests (disposable namespace)
+
+**Setup** (`stage-a-t3-20261209/`):
+- Namespace `gdelt-t3`, test config `ecb4b7dc…` (deployment `gdelt-t3-01`), fresh
+  material from `deployment.material` (validated).
+- Rendered resources only: the namespace, all NetworkPolicies, PostgreSQL's
+  ConfigMaps, StatefulSet and Services. PostgreSQL data used `emptyDir`, so no
+  retained disk was created.
+- Secrets came from the toolkit's `install-secrets`.
+
+**Method:**
+- Each case started from a fresh PostgreSQL and seeded its state with `psql`.
+- The real `initialize` Job ran on image `ecce9688…`, followed by a pod from the
+  same Job spec that prints the exception message. The messages are fixed strings
+  in `deployment/initialize.py`.
+
+| Case | Seeded state | Initializer result | Job | State after |
+|---|---|---|---|---|
+| C0 control | Empty | SQL check passed; stopped at the absent object service (`EndpointConnectionError`) before any claim | Failed once, `backoffLimit 0`, exit 1 | Byte-identical; no marker, schema or lock |
+| F1 foreign state | `control` database | `ValueError`: "Existing SQL state is not a fresh installation" | As C0 | Byte-identical; foreign DB preserved |
+| P1 partial marker | `installation` row (`gdelt-t3-01`, own config, `INITIALIZING`) | `ValueError`: "Interrupted initialization requires operator reconciliation; no automatic adoption" | As C0 | Byte-identical; marker still INITIALIZING |
+| X1 foreign marker | `installation` row (other identity, READY) | `ValueError`: "Foreign installation or changed configuration" | As C0 | Byte-identical |
+
+- **State fingerprints:** databases, roles, schemas, marker and advisory locks. In C0
+  and F1 the marker field holds psql's "relation does not exist" error, which itself
+  shows the marker is absent.
+- **Cleanup:** the namespace was deleted after the 39 evidence files were
+  checksummed; there were no PVCs or PVs.
+- **Other live refusals during this work:**
+  - `apply` against a namespace whose config fingerprint differs: "Namespace
+    configuration differs; explicit reviewed update required" (attempt 7);
+  - preflight with a cordoned node: "Two distinct Ready untainted compute nodes
+    required";
+  - `install-secrets` with a wrong material path: "Missing/unsafe Secret input".
+
+### A6: controlled live driver failure (same frozen epoch, new run)
+
+**Design:**
+- The toolkit holds one frozen epoch per namespace. A second epoch needs a second
+  full stack, which exceeds the 8-vCPU limit.
+- A rerun of the complete epoch `3c94976d5be9` claims no canonical owner and writes
+  no canonical state: its timer tick returns IDLE and there are no new offsets. This
+  was shown live, below.
+- The failure was therefore injected into such a run. All control tables (payload
+  digests) and all epoch-volume file hashes were fingerprinted at every step.
+
+**Steps** (`stage-a-a6-20261209/`, 98 files):
+
+1. **Before:** owner STOPPED; operations 6 Silver + 7 Gold, all COMPLETE; 0 pending
+   dirty markers; repair COMPLETE; checkpoint `e5049704…`. The completed
+   `gdelt-driver` Job was retired only after its log was collected.
+2. **Unplanned run.** The first injection attempt missed: the watcher polled
+   `localhost`, but the Spark UIs bind to the pod IP. The driver completed normally
+   (run `692c60fe`).
+   - Fingerprint: no control-table row changed, the checkpoint was unchanged, and
+     only its own run and evidence files were added.
+   - This shows a rerun of the same contract has no duplicate effects.
+3. **Injected crash.**
+   - Application `app-20261209105743-0009` was RUNNING with 4 cores and one executor
+     on each worker.
+   - At 10:57:55.9 UTC the driver's Spark JVM (pid 71; PID 1 is the Python wrapper)
+     received SIGKILL, the signal the kernel OOM killer sends.
+   - The driver pod exited 1 (`ConnectionRefusedError` at the wrapper).
+4. **Failed driver blocked, no automatic retry:**
+   - Job Failed (`PodFailurePolicy`), `failed 1`, `active 0`, no completion time;
+     still one pod after 60 s; 0 restarts.
+   - A new `serving` Job is refused: "Another epoch-volume operation is unresolved".
+   - A second `driver` create is refused because the failed Job still exists.
+   - `recovery-assessment`: `MANUAL_FENCING_REVIEW_REQUIRED`, owner release
+     `NEVER_AUTOMATIC`.
+5. **Stop proof:**
+   - The master shows no active applications; the application is FINISHED.
+   - Both workers moved their executor from running to finished.
+   - A process scan of both worker pods finds only the Worker daemon JVM and 0
+     executor JVMs. An earlier scan miscounted its own command line; it was
+     corrected and both outputs are kept.
+6. **Unresolved-operation state:** none was created. The owner stayed STOPPED and
+   every operation COMPLETE; heads and checkpoint were unchanged. The only new file is
+   the driver's pre-run identity record.
+7. **Recovery per the runbook.** After the stop proof and `collect`, the failed Job
+   was retired and the same contract and image resumed: run `f59a82c4`, Complete,
+   executors on both hosts.
+   - Against the original "before" fingerprint: 0 control-table changes, checkpoint
+     unchanged, only run and evidence files added.
+   - Downstream prerequisites are restored.
+
+**Findings and limits:**
+- **Abrupt crash leaves no run record.** The driver's `finally` block never ran, so
+  the volume's latest run record stays the earlier successful run. Between failure
+  and operator review, the only thing blocking epoch Jobs is the retained failed
+  Kubernetes Job. The runbook already requires stop proof before removing it. No code
+  was changed in this scope; a volume-level "attempt started" marker would close the
+  gap.
+- **Failure while holding the owner:** covered live only by attempt 5's real B2
+  failure (older image): owner left RUNNING and unresolved, stop proof recorded,
+  epoch Jobs refused.
+- **Node loss and fencing** were not exercised, since that would disrupt one of the
+  deployment's two nodes.
+
+### A1–A6 acceptance matrix (proposed; owner decision)
+
+| Task | Criterion (roadmap §4) | Live evidence | Proposed status | Remaining gaps |
+|---|---|---|---|---|
+| A1 | Same image path for driver and workers; pins and bridge/JAR hashes verified; Python task imports project, boto3, pyspark; no host dependency | Kits PASS for every image ([A1 record](a1_image_qualification.md)); attempt 8: all application pods on `ecce9688…`; probe PASS on both workers; B2 executors on both nodes | ACCEPTED (proposed) | — |
+| A2 | Explicit images, requests/limits, mounts, DNS, anti-affinity; no hostPath or public DB listeners; no automatic driver retries; resource sums fit | Attempt-8 snapshot above; 8333 `BLOCKED`; live A6 failure: 1 pod, no retry | ACCEPTED (proposed) | Placement needs the documented cordon step (limitation, not a gap) |
+| A3 | Driver host/bind/ports, Python paths, scratch, cores/memory and shuffle resolve consistently; malformed settings reject; no contract or identity overrides | B2 executors registered by driver Service name; cross-node remote shuffle; scratch on `/work/spark`; driver validates artifact, Kafka binding and contract (B2, A6 runs); malformed-setting rejection by local unit tests | ACCEPTED (proposed) | Malformed-setting rejection is local-only (configuration validation, not cluster behavior) |
+| A4 | Producer, metadata IDs, offset probes and Spark reader on one principal policy; denied credentials and certificates fail; no passwords in logs | B1 producer, topic-ID binding and end offsets (runs 1–5); B2 executors read every offset; attempt-3 TLS and role negatives (governing code and material unchanged since; enforcement re-shown by attempt-8 `health`); secret scans 0 | ACCEPTED (proposed) | — |
+| A5 | Refuses wrong cluster/namespace, nonempty foreign state, missing secret/mount/runtime or insufficient resources; creates only new resources; rerun verifies without reset | T3 above (foreign state, partial and foreign markers, empty control); refusals of namespace config drift, node count and missing Secret input; READY rerun and T2 persistence (attempts 3–6) | ACCEPTED (proposed) | Missing-mount and runtime refusal shown by kits and local tests, not as a live negative |
+| A6 | Captures identities, source/binding hashes, checkpoints and results; failed driver stays blocked; operator can prove stop or leave unresolved safely | Live A6 test above; attempt-5 owner-held failure; `collect` at every step; driver identity records; executor placement; B4 evidence manifests | ACCEPTED (proposed) | Abrupt-crash run-record gap (documented); node-loss fencing not exercised |
+
+**Stage A exit** (roadmap): the exact image runs on two independent workers;
+S3/JDBC/Kafka/ClickHouse semantic health and the TLS and role negatives pass;
+persistent paths and locks survive ordinary pod replacement (T2, attempts 4–6,
+including B1 and B2 data); identities and raw evidence are recorded.
+
+**Recommendation:** Stage A meets its acceptance criteria and can be formally
+accepted, with the limitations listed above. Stage A stays OPEN until the owner
+decides.
+

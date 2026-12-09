@@ -511,6 +511,22 @@ Evidence: [record](../verification/stage_a_foundation.md#stage-a-closeout-audit-
 - **A3:** cross-node execution is shown live.
 - **Stage A remains OPEN** (T3 deferred; A6 release path).
 
+**Stage A closeout (2026-12-09, attempt 8).** See
+[record](../verification/stage_a_foundation.md#stage-a-closeout-on-attempt-8--2026-12-09).
+
+- New live evidence:
+  - A2: resource snapshot;
+  - A3: cross-node shuffle and scratch, from B2's executor logs;
+  - A5 / T3: foreign-state, partial-marker and foreign-marker refusals in a
+    disposable namespace;
+  - A6: controlled driver JVM crash. The Job failed without retry, epoch Jobs were
+    refused, stop was proven, no canonical state changed, and recovery had no
+    duplicate effects.
+- A1–A6 are all proposed ACCEPTED, with recorded limitations: the abrupt-crash
+  run-record gap, node-loss fencing not exercised, and the cordon-based placement
+  step.
+- **Stage A stays OPEN pending the owner's acceptance decision.**
+
 **Stage B on `m04-v2` (2026-12-09, attempts 7–8).** See [record](../verification/stage_a_foundation.md#attempts-78-adr-004-implementation-and-b1b4--2026-12-09).
 
 - B1–B3 pass live on attempt 8, image `ecce9688…`. B3 actuals equal the expectations
