@@ -204,3 +204,31 @@ and order-independent content hashes. Excluded: `ingested_at` (Silver) and
 **Unchanged, a proposal only:** each micro-batch still recomputes a full Gold generation,
 and the Silver MERGE is copy-on-write. Both matter for *continuous* streaming domains.
 Changing them would alter M06 or storage semantics and needs a separate proposal.
+
+### C1 implementation progress (2026-12-09/10)
+
+| Commit | Change | Tests |
+|---|---|---|
+| `4af049a` | `IndexCache`: verified append-range fetch of GDELT master lists; per-run provenance; bounded daily snapshots | `tests/test_index_cache.py` (7), against a local GCS-like origin |
+| `9af0f05` | `archive_source` accepts pruned landings only with a matching REGISTERED receipt | `tests/test_landing_prune.py` (5) |
+| `1534463` | Supervisor enables the cache and prunes after verified registration | included above |
+| `abcf37a` | GCS Bronze backend (`google-cloud-storage` 3.18.0, ADC/Workload Identity only, create-only `if_generation_match=0`), `M04_BRONZE_SCHEME` | `tests/test_objects_gcs.py` (7, including 2 opt-in emulator tests; fake-gcs-server 1.52.2 pinned by digest) |
+
+Full suite at `abcf37a`: 409 OK (41 skipped, opt-in).
+
+**Live GDELT check of the cache** (public HTTPS, from this machine;
+`c1/gdelt-live/measure.out`): the initial full fetch, then the immediate repeat and the
+periodic polls all returned **304 with 0 bytes downloaded**. A 206 append is still
+pending the next GDELT list update.
+
+**Image consequence (important for resuming):** stage images are source-only overlays on
+the qualified A1 base, and `deployment/stage_image.py reseal` **refuses any change** to
+`requirements.txt` or `storage/requirements.txt`. The GCS closure (19 new wheels) therefore
+needs a **new A1 base image** (`deployment/package.py prepare`, docker build) and A1
+requalification. Until it exists, none of the three kits can qualify HEAD.
+- Qualified A1 inputs available locally: base `ubuntu:26.04@sha256:59ece4bf…`, APT
+  snapshot `20261203T000000Z`, Python 3.14.4 source, JDK debs
+  (`.local-data/audits/native-unblock-20261129`), Ivy (`.local-data/phase3/ivy`), the
+  wheelhouse (`a1-qualification-20261204/context-v4/inputs/wheels`) and the CA deb.
+- **Next step:** build a new wheelhouse (qualified wheels plus the 19 GCS wheels, all
+  hash-verified), run `package prepare --dry-run`, then build, then run the kits.
