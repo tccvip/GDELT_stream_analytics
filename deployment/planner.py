@@ -35,6 +35,21 @@ DATASETS = ('events', 'mentions', 'gkg')
 FEEDS = ('main', 'translingual')
 SLOT = timedelta(minutes=15)
 FINAL = ('COMPLETE',)
+# C3: a frozen epoch (`availableNow`) only consumes its final Gold generation, yet every micro-batch
+# rewrites the cumulative Silver tables and recomputes a full Gold generation. With the former
+# min(2000, accepted//2) cap, epoch 2 (43,245 records) ran 22 batches whose per-batch cost grew with
+# cumulative size (Silver 29 -> 82 s, Gold 45 -> 149 s): total time grew roughly quadratically.
+# Final Silver/Gold do not depend on batching (every epoch's reference compares them to a
+# single-pass batch Gold). Bound a single batch instead; the operator may lower it.
+FROZEN_EPOCH_MAX_OFFSETS = 50000
+
+
+def frozen_max_offsets(accepted, override=None):
+    if override is not None:
+        if isinstance(override, bool) or not isinstance(override, int) or override < 1:
+            raise ValueError('max_offsets override must be a positive integer')
+        return max(1, min(accepted, override))
+    return max(1, min(accepted, FROZEN_EPOCH_MAX_OFFSETS))
 
 
 def slot_time(s):
@@ -153,7 +168,7 @@ def set_epoch_state(domain, path, key, **fields):
     atomic_json(path, domain)
 
 
-def prepare_epoch(c, name, cutoff, *, create_start=None, base=Path('/work')):
+def prepare_epoch(c, name, cutoff, *, create_start=None, base=Path('/work'), max_offsets=None):
     """In-cluster C2 step (prepare Job identity): admit, record immutably, freeze, publish, contract."""
     from storage.local import locked
     from serving.real import TERMINAL
@@ -202,7 +217,7 @@ def prepare_epoch(c, name, cutoff, *, create_start=None, base=Path('/work')):
                               'ends': manifest['ends'], 'epoch_manifest_sha256': sha}, sort_keys=True), flush=True)
             try:
                 result = publish_epoch(c, manifest, [sources[a['key']]['manifest'] for a in manifest['admitted']],
-                                       bronze, base / 'prepared' / key)
+                                       bronze, base / 'prepared' / key, max_offsets=max_offsets)
             except BaseException as exc:
                 set_epoch_state(domain, path, key, state='FAILED', error_type=type(exc).__name__)
                 raise
@@ -212,7 +227,7 @@ def prepare_epoch(c, name, cutoff, *, create_start=None, base=Path('/work')):
             control.close()
 
 
-def publish_epoch(c, manifest, selected, bronze, directory):
+def publish_epoch(c, manifest, selected, bronze, directory, max_offsets=None):
     """B1's freeze/publish/offsets/exclusivity steps for a cumulative selection; prepared lifecycle unchanged."""
     from confluent_kafka.admin import AdminClient
     from ingestion.publisher.kafka import KafkaPublisher, KafkaSettings
@@ -249,7 +264,7 @@ def publish_epoch(c, manifest, selected, bronze, directory):
                     'batch_id': batch['id'], 'publications': {p['source_version']: p['id'] for p in publications},
                     'silver_namespace': manifest['silver_namespace'], 'gold_namespace': manifest['gold_namespace'],
                     'initial_offsets': start, 'ends': manifest['ends'], 'as_of': now(),
-                    'max_offsets': max(1, min(2000, accepted // 2))}
+                    'max_offsets': frozen_max_offsets(accepted, max_offsets)}
         validate(c, contract)
         atomic_json(directory / 'contract.json', contract)
         atomic_json(directory / 'input.json', {'started_at': state['started_at'], 'finished_at': now(), 'command': sys.argv,

@@ -114,8 +114,39 @@ class PrepareBindingTests(unittest.TestCase):
         seen = []
         with patch.object(node, 'load', return_value={'application_artifact': 'a'}), patch.object(node, 'configure', return_value='d'), \
                 patch('deployment.runtime.verify', return_value={'processing_artifact': 'a'}), \
-                patch('deployment.planner.prepare_epoch', side_effect=lambda c, d, t, create_start=None: seen.append((d, t, create_start))), \
+                patch('deployment.planner.prepare_epoch', side_effect=lambda c, d, t, create_start=None, max_offsets=None: seen.append((d, t, create_start))), \
                 patch.dict(os.environ, {'GDELT_CONFIG': '/dev/null'}):
             self.assertEqual(node.main(['prepare', 'epoch', '--domain', 'cday', '--cutoff', '20261209110000', '--create-start', '20261209103000']), 0)
             self.assertEqual(node.main(['prepare', 'epoch', '--domain', 'cday', '--cutoff', '20261209113000']), 0)
         self.assertEqual(seen, [('cday', '20261209110000', '20261209103000'), ('cday', '20261209113000', None)])
+
+
+class BatchSizingTests(unittest.TestCase):
+    """C3: a frozen epoch is consumed in as few micro-batches as the bound allows."""
+    def test_default_consumes_epoch_in_one_batch_up_to_bound(self):
+        from deployment.planner import frozen_max_offsets, FROZEN_EPOCH_MAX_OFFSETS
+        self.assertEqual(frozen_max_offsets(43245), 43245)            # epoch 2: one batch instead of 22
+        self.assertEqual(frozen_max_offsets(21575), 21575)
+        self.assertEqual(frozen_max_offsets(10 ** 6), FROZEN_EPOCH_MAX_OFFSETS)
+        self.assertEqual(frozen_max_offsets(0), 1)
+
+    def test_operator_override_is_bounded_and_positive(self):
+        from deployment.planner import frozen_max_offsets
+        self.assertEqual(frozen_max_offsets(43245, override=2000), 2000)
+        self.assertEqual(frozen_max_offsets(500, override=2000), 500)
+        for bad in (0, -1, True, 1.5):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                frozen_max_offsets(43245, override=bad)
+
+    def test_prepare_epoch_passes_override_from_cli(self):
+        import os
+        from unittest.mock import patch
+        from deployment import node
+        seen = []
+        with patch.object(node, 'load', return_value={'application_artifact': 'a'}), patch.object(node, 'configure', return_value='d'), \
+                patch('deployment.runtime.verify', return_value={'processing_artifact': 'a'}), \
+                patch('deployment.planner.prepare_epoch', side_effect=lambda c, d, t, create_start=None, max_offsets=None: seen.append(max_offsets)), \
+                patch.dict(os.environ, {'GDELT_CONFIG': '/dev/null'}):
+            node.main(['prepare', 'epoch', '--domain', 'cday', '--cutoff', '20261209113000', '--max-offsets', '5000'])
+            node.main(['prepare', 'epoch', '--domain', 'cday', '--cutoff', '20261209113000'])
+        self.assertEqual(seen, [5000, None])

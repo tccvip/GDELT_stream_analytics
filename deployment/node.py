@@ -451,9 +451,10 @@ def main(argv=None):
             options=argparse.ArgumentParser(prog='epoch')
             options.add_argument('--domain',required=True);options.add_argument('--cutoff',required=True)
             options.add_argument('--create-start')
+            options.add_argument('--max-offsets',type=int)
             selected=options.parse_args(args.arguments[1:])
             from .planner import prepare_epoch
-            prepare_epoch(c,selected.domain,selected.cutoff,create_start=selected.create_start)
+            prepare_epoch(c,selected.domain,selected.cutoff,create_start=selected.create_start,max_offsets=selected.max_offsets)
         elif args.mode=='prepare':
             from storage.cli import main as storage
             if not args.arguments or args.arguments[0] not in ('promote','freeze','publish','coverage-plan','coverage-show','coverage-record','coverage-reconcile'):raise ValueError('Expected an existing source-registration/publication command')
