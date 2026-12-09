@@ -356,12 +356,23 @@ def main(argv=None):
             elif args.mode=='verify':
                 if rest not in ([],['retry']):raise ValueError('verify accepts only an optional retry argument')
                 verify(c,work,retry=rest==['retry'])
+                from .completion import domain_of,verified
+                if domain_of(work) and rest!=['retry']:print(json.dumps({'domain_epoch':verified(work)['state']}),flush=True)
             else:
                 if len(rest)!=1 or rest[0] not in ('publish','resume','refresh'):raise ValueError('Expected publish, resume or refresh')
                 value=json.loads((work/'contract.json').read_text())
+                from .completion import authorize,domain_of,published
+                if domain_of(work):
+                    # C4: only a complete final scope of the domain's latest epoch may authorize serving.
+                    completed_execution(work)
+                    from storage.control import Control
+                    control=Control(os.environ['M04_CANONICAL_DSN'])
+                    try:authorize(work,control)
+                    finally:control.close()
                 from serving.__main__ import main as serving
                 sys.argv=['serving',rest[0],'--gold-namespace',value['gold_namespace'],'--directory',str(work/'serving'),'--ivy','/opt/ivy']
                 serving()
+                if domain_of(work) and rest[0]=='publish':print(json.dumps({'domain_epoch':published(work)['state']}),flush=True)
         elif args.mode=='probe':
             from deployment.runtime import probe
             # Machine-readable result in the Job log as well as on the epoch volume.
@@ -384,6 +395,14 @@ def main(argv=None):
             from serving.real import prepare_deployment
             from .contract import validate as validate_contract
             prepare_deployment(c,selected.slot,PREPARED,supersede=selected.supersede,validate=lambda v:validate_contract(c,v))
+        elif args.mode=='prepare' and args.arguments[:1]==['epoch']:
+            # C2: admit and freeze the next cumulative epoch of one domain, then publish and emit its contract.
+            options=argparse.ArgumentParser(prog='epoch')
+            options.add_argument('--domain',required=True);options.add_argument('--cutoff',required=True)
+            options.add_argument('--create-start')
+            selected=options.parse_args(args.arguments[1:])
+            from .planner import prepare_epoch
+            prepare_epoch(c,selected.domain,selected.cutoff,create_start=selected.create_start)
         elif args.mode=='prepare':
             from storage.cli import main as storage
             if not args.arguments or args.arguments[0] not in ('promote','freeze','publish','coverage-plan','coverage-show','coverage-record','coverage-reconcile'):raise ValueError('Expected an existing source-registration/publication command')
