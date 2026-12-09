@@ -314,3 +314,40 @@ From this machine, over public HTTPS, 14 polls per list across roughly 3.5 hours
 
 **Resume point:** local work is complete through step 7 of the work order. Next is the
 owner's review of the final report; no live step is pending without approval.
+
+## C4 live rollout on attempt 8 (owner-approved, 2026-12-09)
+
+Evidence: `.local-data/c4-rollout-20261209/` (checksummed).
+
+**Pre-checks** (at `d696c7b`):
+- The field-level rendered-vs-live diff shows the only real change is ConfigMap
+  `gdelt-clickhouse` (`cloud.xml`). The other differences are empty lists the API server
+  drops (`02-live-vs-rendered-paths.txt`).
+- The `cloud.xml` delta is exactly the inserted `<metric_log><settings>…</settings></metric_log>`;
+  other keys are equal.
+- A server-side dry run of the whole foundation shows no workload `generation` would
+  change, so no pod rolls (`03-cloudxml-and-dryrun.txt`).
+
+**Preserved before the change:**
+- `metric_log`: DDL, parts (18,752 rows in 6 Compact parts), memory metrics, server
+  settings and 6 h of logs.
+- Project tables `gdelt_serving.*`: rows plus two order-independent hashes each
+  (`24-project-checksums-before.jsonl`).
+- `collect` output (`30-collect-before/`).
+
+**Rollout** (times UTC):
+
+| Step | Result |
+|---|---|
+| `apply --execute` | 62 resources applied; workload generations unchanged; no pod restarted |
+| Cordon `q4f2`, delete `clickhouse-0` (20:11:02), Ready (20:11:29), uncordon | **27 s** gap; same node `d6bx`; same PV |
+| `SYSTEM FLUSH LOGS` | New `metric_log` (new UUID) carries the vertical settings; the old table is kept as `metric_log_0` (UUID `5b00c103…`, 19,093 rows) with the old settings; project row counts unchanged |
+| `ALTER TABLE system.metric_log_0 MODIFY SETTING …` (20:11:56) | OK |
+| `OPTIMIZE TABLE system.metric_log_0 FINAL`, the merge that had failed every minute | **OK in 51 s:** 19,093 rows into 1 Wide part; tracker peak **327 MB** (previously failing at 2.70 GiB); resident 1.10 GB |
+| `verify --epoch ddfaef79411f -- retry` | **PASS:** M06/M07/M08 (Grafana panels through the Viewer-only verifier); publication `f0cf9769…` unchanged; 153 evidence files; manifest `a610cacc…` |
+| Project checksums after | **Identical** (5 tables) |
+
+- **Errors around the cutover:** the new container logged 51 `Code 241` events (2 log
+  lines each) between 20:11:16 and 20:11:59. All were the old table retrying its merge
+  before the `ALTER` landed. **None since.**
+- **Monitoring:** samples every 5 min for 4 h (`70-monitor.jsonl`); final numbers below.
