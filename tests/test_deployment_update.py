@@ -46,6 +46,8 @@ class Cluster:
                     p['spec']['containers'][0]['image'] = image;p['metadata']['uid'] += '-new'
             return body
         if args[:2] == ['delete', 'pod']:
+            if kw.get('parse', True):
+                raise ValueError('kubectl delete prints text, not JSON')
             for p in self.pods:
                 if p['metadata']['name'] == args[2]:
                     p['spec']['containers'][0]['image'] = c['images']['application'];p['metadata']['uid'] += '-new'
@@ -115,6 +117,34 @@ class UpdateImageTests(unittest.TestCase):
         self.assertEqual(len(deletes), 2)
         self.assertTrue(all(p['image'] == new['images']['application'] for p in result['spark_pods_after']))
         self.assertEqual(len({p['node'] for p in result['spark_pods_after'] if 'workers' in p['name']}), 2)
+
+    def test_unfinished_roll_is_resumed_not_reported_as_no_change(self):
+        new = new_image(self.live)
+        cluster = Cluster(new)  # configuration already applied ...
+        for p in cluster.pods:   # ... but one worker still runs the old image
+            if p['metadata']['name'] == 'spark-workers-1':
+                p['spec']['containers'][0]['image'] = self.live['images']['application']
+        plan = update_image(new, False, cluster)
+        self.assertEqual((plan['action'], plan['pending_pods']), ('RESUME_PLAN', ['spark-workers-1']))
+        result = update_image(new, True, cluster, sleep=lambda s: None)
+        self.assertEqual(result['action'], 'RESUMED')
+        self.assertEqual([c[2] for c in cluster.calls if c[0] == 'apply'], [])
+        self.assertEqual([c for c in cluster.calls if c[0] == 'delete'][0][1], 'pod')
+        self.assertTrue(all(p['image'] == new['images']['application'] for p in result['spark_pods_after']))
+        self.assertEqual(update_image(new, True, cluster)['action'], 'NO_CHANGE')
+        busy = Cluster(new, jobs=[('gdelt-driver', {})])
+        busy.pods[2]['spec']['containers'][0]['image'] = 'old'
+        with self.assertRaisesRegex(ValueError, 'Unresolved Jobs'):
+            update_image(new, True, busy)
+
+    def test_kube_can_return_unparsed_text_for_delete(self):
+        from unittest.mock import patch
+        from deployment.__main__ import kube
+        done = type('R', (), {'returncode': 0, 'stdout': b'pod "x" deleted\n'})()
+        with patch('deployment.__main__.subprocess.run', return_value=done):
+            self.assertIsNone(kube(self.live, ['delete', 'pod', 'x'], parse=False))
+            with self.assertRaises(ValueError):
+                kube(self.live, ['delete', 'pod', 'x'])
 
 
 if __name__ == '__main__':

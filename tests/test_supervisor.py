@@ -137,6 +137,15 @@ class SupervisorTests(unittest.TestCase):
         s = self.sup().run(max_cycles=1)
         self.assertEqual(s['consecutive_failures'], 0);self.assertEqual(s['cursor'], '20261209113000')
 
+    def test_restart_after_crash_records_unclean_exit(self):
+        self.sup().run(start='20261209100000', max_cycles=1)
+        state = self.state();state['state'] = 'RUNNING';state['run_started_at'] = 'crashed-run'
+        (self.root / 'supervisor' / 'state.json').write_text(json.dumps(state))  # as left by a SIGKILL
+        s = self.sup().run(max_cycles=1)
+        self.assertEqual(len(s['unclean_exits']), 1)
+        self.assertEqual(s['unclean_exits'][0]['previous_run_started_at'], 'crashed-run')
+        self.assertEqual(len(self.sup().run(max_cycles=1).get('unclean_exits', [])), 1)  # clean stops add nothing
+
     def test_safe_stop_and_single_supervisor(self):
         sup = self.sup();sup.dir.mkdir(parents=True)
         (sup.dir / 'STOP').write_text('operator request')

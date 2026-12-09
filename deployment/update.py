@@ -98,8 +98,19 @@ def wait_ready(c, kube, select, image, sleep, timeout):
 def update_image(c, execute, kube, *, sleep=time.sleep, timeout=600):
     validate(c)
     live = live_configuration(c, kube)
+    image = c['images']['application']
     if fingerprint(live) == fingerprint(c):
-        return {'action': 'NO_CHANGE', 'config_sha256': fingerprint(c)}
+        # Configuration applied: finish an interrupted roll (master recreate or OnDelete workers).
+        pods = spark_pods(kube(c, ['get', 'pods', '-o', 'json'])['items'])
+        pending = sorted(identity(p)['name'] for p in pods if p['spec']['containers'][0]['image'] != image)
+        if not pending:
+            return {'action': 'NO_CHANGE', 'config_sha256': fingerprint(c)}
+        quiescent(c, kube)
+        if not execute:
+            return {'action': 'RESUME_PLAN', 'config_sha256': fingerprint(c), 'pending_pods': pending,
+                    'spark_pods_before': [identity(p) for p in pods]}
+        return {'action': 'RESUMED', 'config_sha256': fingerprint(c), 'pending_pods': pending,
+                **roll(c, kube, pods, image, sleep, timeout)}
     check_scope(live, c)
     changes = rendered_changes(live, c)
     allowed = ALLOWED_KINDS | {('Namespace', c['namespace'])}
@@ -114,13 +125,22 @@ def update_image(c, execute, kube, *, sleep=time.sleep, timeout=600):
         return {'action': 'PLAN_ONLY', **plan}
     items = [i for k, i in _items(c).items() if k in set(changes)]
     kube(c, ['apply', '-f', '-', '-o', 'json'], body={'apiVersion': 'v1', 'kind': 'List', 'items': items})
-    image = c['images']['application']
+    return {'action': 'UPDATED', **plan, **roll(c, kube, spark_pods(before), image, sleep, timeout)}
+
+
+def roll(c, kube, pods, image, sleep, timeout):
+    """Master (Recreate) first, then each worker not yet on the image, one at a time."""
     component = lambda name: (lambda p: p['metadata'].get('labels', {}).get('app.kubernetes.io/component') == name)
     wait_ready(c, kube, component('spark-master'), image, sleep, timeout)
-    workers = sorted(identity(p)['name'] for p in spark_pods(before)
+    workers = sorted(identity(p)['name'] for p in pods
                      if p['metadata']['labels']['app.kubernetes.io/component'] == 'spark-worker')
+    current = {identity(p)['name']: p['spec']['containers'][0]['image']
+               for p in spark_pods(kube(c, ['get', 'pods', '-o', 'json'])['items'])}
     for name in workers:
-        kube(c, ['delete', 'pod', name, '--wait=true'])
+        if current.get(name) == image:
+            wait_ready(c, kube, lambda p, n=name: p['metadata']['name'] == n, image, sleep, timeout)
+            continue
+        kube(c, ['delete', 'pod', name, '--wait=true'], parse=False)
         wait_ready(c, kube, lambda p, n=name: p['metadata']['name'] == n, image, sleep, timeout)
     after = spark_pods(kube(c, ['get', 'pods', '-o', 'json'])['items'])
     if not after or any(p['spec']['containers'][0]['image'] != image for p in after):
@@ -128,5 +148,5 @@ def update_image(c, execute, kube, *, sleep=time.sleep, timeout=600):
     nodes = [identity(p)['node'] for p in after if p['metadata']['labels']['app.kubernetes.io/component'] == 'spark-worker']
     if len(set(nodes)) != len(nodes):
         raise ValueError('Workers share a node after the update')
-    return {'action': 'UPDATED', **plan, 'spark_pods_after': [identity(p) for p in after],
+    return {'spark_pods_after': [identity(p) for p in after],
             'note': 'Confirm worker registration with the probe Job after the update'}

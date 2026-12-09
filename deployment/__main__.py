@@ -13,12 +13,14 @@ from .settings import SECRET_KEYS, ROOT, canonical, example, fingerprint, load, 
 from .kubernetes import render
 
 
-def kube(c,args,*,body=None,missing=False):
+def kube(c,args,*,body=None,missing=False,parse=True):
     command=['kubectl','--context',c['context'],'--namespace',c['namespace'],*args]
     result=subprocess.run(command,input=None if body is None else canonical(body),capture_output=True)
     if result.returncode:
         # Kubernetes error output can include Secret request bodies. Never echo it.
         raise RuntimeError('kubectl '+args[0]+' failed; inspect access/resource prerequisites directly')
+    # Some verbs (delete) print text, not JSON; callers opt out of parsing explicitly.
+    if not parse:return None
     return json.loads(result.stdout) if result.stdout.strip() else None
 
 

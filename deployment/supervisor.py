@@ -157,7 +157,12 @@ class Supervisor:
     def run(self, *, start=None, max_cycles=None, until=None, stop=lambda: False):
         self.dir.mkdir(parents=True, exist_ok=True)
         with locked(self.dir):
-            state = self.load(start);state['state'] = 'RUNNING';state['run_started_at'] = now();self.save(state)
+            state = self.load(start)
+            if state['state'] == 'RUNNING':
+                # The lock is free, so the previous holder is dead: it exited without STOPPED (crash/SIGKILL).
+                state.setdefault('unclean_exits', []).append({'detected_at': now(), 'previous_run_started_at': state.get('run_started_at'),
+                                                              'cursor': state['cursor'], 'cycles': state['cycles']})
+            state['state'] = 'RUNNING';state['run_started_at'] = now();self.save(state)
             ran = 0
             while True:
                 if self.stop_requested(stop):
