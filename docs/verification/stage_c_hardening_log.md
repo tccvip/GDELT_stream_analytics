@@ -31,6 +31,11 @@ read this file, `git status`, `git log`, and the evidence directory before doing
 |---|---|---|---|
 | 2026-12-09 | Baseline and log created | done | — |
 | 2026-12-09 16:45 | **C4 diagnosed, fixed, regression-tested** | done (local) | `5fd38f5`; evidence `c4/` |
+| 2026-12-09 | C3 profiled; bounded micro-batch sizing for frozen epochs | done (local) | `84b04d3`; evidence `c3/` |
+| 2026-12-09 | C1: index cache, landing prune, supervisor wiring, GCS backend | done (local) | `4af049a`, `9af0f05`, `1534463`, `abcf37a`; evidence `c1/` |
+| 2026-12-09 17:27 | New A1 base image (GCS closure) built and self-checked | done (local) | `0633169`; `c1/a1/` |
+| 2026-12-09 17:47 | Kits at `3be1e78`: storage, Spark and initializer all **PASS** | done (local) | `3be1e78`; see "Image qualification" |
+| 2026-12-10 | ADR-005 proposed; deployment plan written; **stopped for owner review** | done | this file |
 
 ## C4 — ClickHouse `system.metric_log` (state: implemented locally, NOT applied live)
 
@@ -232,3 +237,80 @@ requalification. Until it exists, none of the three kits can qualify HEAD.
   wheelhouse (`a1-qualification-20261204/context-v4/inputs/wheels`) and the CA deb.
 - **Next step:** build a new wheelhouse (qualified wheels plus the 19 GCS wheels, all
   hash-verified), run `package prepare --dry-run`, then build, then run the kits.
+
+### Live GDELT cache measurement (final)
+
+From this machine, over public HTTPS, 14 polls per list across roughly 3.5 hours
+(`c1/gdelt-live/measure.out`):
+
+| Response | Count |
+|---|---|
+| 200, full (initial fetch) | 2 |
+| 304, not modified | 24 |
+| 206, appended | **2** |
+
+- The appends added 321 bytes (`masterfilelist.txt`) and 357 bytes (translation); each
+  was verified against GCS's whole-object MD5 and length, and the generation advanced.
+- **Bytes downloaded after the initial fetch: 678**, against 3.55 GB with the old
+  full-download behavior.
+- The retained cache was 326 MB: the two current lists plus a daily gzip snapshot. The
+  measurement cache was removed afterwards; its file listing is kept.
+
+## Image qualification (A1 rebuild for C1)
+
+- **Why a new base:** `stage_image reseal` refuses changed runtime pins.
+- **New A1 base:** `sha256:b7674f7d…`, local only, tags `gdelt-driver` and
+  `gdelt-worker` `:a1-c1gcs-20261209`.
+  - Built from the qualified A1 inputs, re-verified byte-for-byte, plus 19 new wheels
+    whose SHA-256 match PyPI's published digests (`c1/a1/pypi-provenance.txt`).
+  - The in-build `pip --require-hashes`, `pip check` and offline Spark probe passed, as did
+    the service-free self-check.
+  - The A1 record is `deployment/images/a1-qualified-inputs.json`; the previous record is
+    kept as `a1-qualified-inputs-20261204.json`.
+- **Toolkit fix `3be1e78`:** the storage kit's lineage check hard-coded the old A1 image
+  ID (first storage run: `ValueError`, "locator changed"). It now reads the A1 record.
+- **Kits at `3be1e78`, source overlay `sha256:62fc21d2…`, artifact `ed2d3faa…`:**
+
+| Kit | Result | Evidence |
+|---|---|---|
+| Storage | **PASS** (setup, bootstrap, register, write, verify) | `.local-data/deployment/stage-a-storage-20261209T173424Z` |
+| Spark | **PASS** (6/6; 2 workers; Kafka read 30/30) | `.local-data/deployment/stage-a-spark-20261209T174243Z` |
+| Initializer | **PASS** (7/7; rendered `cloud.xml` includes the C4 `metric_log` settings) | `.local-data/deployment/stage-a-initializer-20261209T174243Z` |
+
+- **Environment incident (not a product failure):** the first Spark and initializer
+  attempt at `3be1e78` (`…T173643Z`) failed on a **full disk** (464 MB free). The logs show
+  `No space left on device` and SeaweedFS `no volume server capacity`.
+  - Freed 1.4 GB, removing only this session's own duplicates: copied build-context
+    inputs and duplicate qualified wheels, listings kept. Also removed the two failed runs'
+    kit volumes, after their logs were preserved.
+  - Reran both kits at the same revision and image: PASS.
+  - The **host disk is the binding constraint** for further local qualification (about
+    2.2 GB free afterwards).
+- The earlier run at `0633169` (Spark and initializer PASS) is superseded by the
+  `3be1e78` runs.
+
+## Deployment plan (prepared; nothing executed; each step needs owner approval)
+
+**Order and coupling**
+
+| # | Change | Vehicle | Touches attempt 8? | Approval needed |
+|---|---|---|---|---|
+| 1 | **C4** `metric_log` vertical-merge settings | Guarded `apply --execute` (ConfigMap only), ClickHouse pod replacement, `ALTER … metric_log_0` (see the C4 section) | Yes: live config change and pod restart, about 20–30 s serving gap | Live ClickHouse change and restart |
+| 2 | **C3** bounded `max_offsets` for frozen epochs | The processing artifact changes, so **only a new frozen deployment** works. U0 refuses: `deployment/update.py` `check_scope` raises "Processing artifact change requires a new frozen deployment". | Not in place: a new deployment (attempt 9) or a deliberate retire-and-redeploy | Image push; new deployment |
+| 3 | **C1** index cache and landing prune | Same new deployment as #2 (processing artifact plus new A1 base) | As #2 | Same as #2 |
+| 4 | **C1** Bronze on GCS | **New frozen deployment only**, per ADR-005 | No in-place change | ADR-005, bucket, Workload Identity and IAM, network policy, push, deploy |
+
+**Caveats to resolve before executing:**
+- **C4 is independent:** it ships alone through `apply`. **Re-run the read-only diff at the
+  revision used:** the earlier diff was taken at `5fd38f5`, and the deployment code has
+  since changed (supervisor, planner).
+- **#2/#3 cannot use U0.** They change the processing artifact (`ed2d3faa…` against
+  attempt 8's), which ADR-003 amendment 1 deliberately excludes from in-place updates.
+  They can ship together with #4 in one new frozen deployment, or without #4 (with
+  `M04_BRONZE_SCHEME=s3`) if ADR-005 is not accepted.
+- **Image push:** to Artifact Registry, the same digest-pinned path as attempt 8
+  (`docs/operations/deployment_packaging.md`). Image size is about 4.3 GB.
+- **Not prepared:** migration of existing Bronze, which is excluded by the owner.
+
+**Resume point:** local work is complete through step 7 of the work order. Next is the
+owner's review of the final report; no live step is pending without approval.
