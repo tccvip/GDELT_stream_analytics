@@ -81,6 +81,9 @@ class Settings:
     catalog_user: str = 'm04_catalog'
     catalog_password: str = field(default='', repr=False)
     max_archive_bytes: int = 536870912
+    # C1 hybrid: Bronze archives/manifests may live in GCS (gs://) while Iceberg stays on S3/SeaweedFS.
+    bronze_scheme: str = 's3'
+    gcs_project: str = ''
 
     @classmethod
     def environment(cls, control_role=None):
@@ -89,7 +92,8 @@ class Settings:
                    'scratch': 'M04_SCRATCH', 'master': 'M04_SPARK_MASTER',
                    'namespace': 'M04_NAMESPACE', 'control_dsn': 'M04_CONTROL_DSN',
                    'catalog_uri': 'M04_CATALOG_URI', 'catalog_user': 'M04_CATALOG_USER',
-                   'catalog_password': 'M04_CATALOG_PASSWORD'}
+                   'catalog_password': 'M04_CATALOG_PASSWORD', 'bronze_scheme': 'M04_BRONZE_SCHEME',
+                   'gcs_project': 'M04_GCS_PROJECT'}
         values = {k: os.environ[v] for k, v in mapping.items() if v in os.environ}
         if control_role is not None:
             if control_role not in ('INGESTION', 'CANONICAL'):
@@ -105,6 +109,12 @@ class Settings:
             raise ValueError('Namespace must be a lowercase SQL identifier')
         if not self.warehouse.startswith('s3://'):
             raise ValueError('An S3 warehouse is required; no local fallback')
+        if self.bronze_scheme not in ('s3', 'gs'):
+            raise ValueError('Bronze scheme must be s3 or gs')
+
+    def bronze_uri(self, key):
+        """Absolute Bronze object URI; existing s3:// manifests keep their recorded URIs."""
+        return f'{self.bronze_scheme}://{self.bronze_bucket}/{key}'
 
     def scratch_path(self):
         path = Path(self.scratch).resolve()
