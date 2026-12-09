@@ -74,6 +74,29 @@ def configure(c):
 PREPARED=Path('/work/prepared')
 
 
+def epoch_root(epoch=None,base=Path('/work')):
+    """Legacy single-epoch layout is `/work`; C2 domain epochs live in `/work/epochs/<key>`."""
+    if epoch is None:return base
+    import re
+    if not re.fullmatch('[0-9a-f]{12}',str(epoch)):raise ValueError('Epoch key must be 12 lowercase hex characters')
+    return base/'epochs'/epoch
+
+
+def prepared_root(work):
+    """Prepared epochs stay in the shared `<base>/prepared` for both layouts."""
+    work=Path(work)
+    return work.parent.parent/'prepared' if work.parent.name=='epochs' else work/'prepared'
+
+
+def take_epoch(arguments):
+    """Split an optional leading `--epoch KEY` from Job arguments."""
+    arguments=list(arguments or [])
+    if arguments[:1]==['--epoch']:
+        if len(arguments)<2:raise ValueError('--epoch requires a key')
+        return arguments[1],arguments[2:]
+    return None,arguments
+
+
 def prepared_contract(raw,value,root=None):
     """Only a COMPLETE B1 epoch's exact contract bytes may be staged on this volume."""
     root=PREPARED if root is None else Path(root)
@@ -93,7 +116,9 @@ def stage_contract(c,source=Path('/run/contract/contract.json'),work=Path('/work
     with locked(work/'staging-lock'):  # a Path: locked() calls root.mkdir (a str failed on GKE, 2026-12-08)
         raw=source.read_bytes();value=json.loads(raw)
         validate_contract(c,value)
-        prepared_contract(raw,value,work/'prepared')
+        prepared_contract(raw,value,prepared_root(work))
+        if work.parent.name=='epochs' and value['query_epoch']!=work.name:raise ValueError('Contract epoch differs from the epoch root')
+        work.mkdir(parents=True,exist_ok=True)
         target=work/'contract.json'
         if target.exists():
             if target.read_bytes()!=raw:raise ValueError('Frozen contract already exists; cannot rebind')
@@ -107,7 +132,7 @@ def completed_execution(work=Path('/work')):
     contract=work/'contract.json'
     if not contract.is_file():raise ValueError('No staged epoch contract')
     raw=contract.read_bytes();value=json.loads(raw)
-    prepared_contract(raw,value,work/'prepared')
+    prepared_contract(raw,value,prepared_root(work))
     runs=[r for r in (work/'execution'/'runs').glob('*.json') if not r.name.endswith(('.stopped-proof.json','.recovered.json'))]
     if not runs:raise ValueError('No M06 driver execution record on this volume')
     last=max((json.loads(r.read_text()) for r in runs),key=lambda r:r['started_at'])
@@ -191,7 +216,7 @@ def verify(c,work=Path('/work'),retry=False):
                 'executor_placement':json.loads(placement.read_text()),
                 'note':'Kubernetes Job/pod status, exit codes and timing are captured by deployment collect'}
     result=run(work,verify_only=True,identities=identities,paths={'contract':work/'contract.json',
-        'input':work/'prepared'/value['query_epoch']/'input.json','runtime':work/'execution',
+        'input':prepared_root(work)/value['query_epoch']/'input.json','runtime':work/'execution',
         'publication':work/'serving','output':output})
     if retry:
         original=json.loads(first.read_text())
@@ -208,14 +233,15 @@ def verify(c,work=Path('/work'),retry=False):
                       'evidence_manifest_sha256':digest,'evidence_files':len(manifest)},sort_keys=True),flush=True)
 
 
-def driver(c):
+def driver(c,work=Path('/work')):
     from storage.manifests import artifact
     from storage.local import atomic_json
     from storage.control import Control
     from processing.streaming.runtime import run
-    contract=Path('/work/contract.json');value=json.loads(contract.read_text())
+    contract=work/'contract.json';value=json.loads(contract.read_text())
     from .contract import validate as validate_contract
     validate_contract(c,value)
+    prepared_contract(contract.read_bytes(),value,prepared_root(work))
     expected=f'kafka.{c["namespace"]}.svc.{c["cluster_dns"]}:9093'
     if value['artifact']!=c['application_artifact'] or artifact()[1]!=c['application_artifact']:
         raise ValueError('Execution/image artifact differs')
@@ -232,9 +258,9 @@ def driver(c):
     identity={'config_sha256':fingerprint(c),'artifact':artifact()[1],
         'pod':os.environ.get('POD_NAME'),'pod_uid':os.environ.get('POD_UID'),'node':os.environ.get('NODE_NAME'),
         'at':datetime.now(timezone.utc).isoformat(),'contract_sha256':__import__('hashlib').sha256(contract.read_bytes()).hexdigest()}
-    atomic_json(Path('/work/evidence')/(uuid4().hex+'.json'),identity)
-    run(contract,'/work/execution','/opt/ivy',available_now=True)
-    record_placement(c)
+    atomic_json(work/'evidence'/(uuid4().hex+'.json'),identity)
+    run(contract,str(work/'execution'),'/opt/ivy',available_now=True)
+    record_placement(c,work)
 
 
 def executor_placement(c,started,finished,fetch=None,application='gdelt-m04'):
@@ -316,18 +342,31 @@ def main(argv=None):
                      '--host',os.environ['POD_IP'],'--port','7077' if cls=='Master' else '7078']
             if cls=='Worker':command+=['--cores','2','--memory','4g',f'spark://spark-master.{domain}:7077']
             os.execv(command[0],command)
-        elif args.mode=='driver':driver(c)
-        elif args.mode=='stage-contract':
-            print(json.dumps(stage_contract(c)))
+        elif args.mode in ('driver','stage-contract','reference','serving','verify'):
+            epoch,rest=take_epoch(args.arguments);work=epoch_root(epoch)
+            if args.mode=='driver':
+                if rest:raise ValueError('driver accepts only --epoch')
+                driver(c,work)
+            elif args.mode=='stage-contract':
+                if rest:raise ValueError('stage-contract accepts only --epoch')
+                print(json.dumps(stage_contract(c,work=work)))
+            elif args.mode=='reference':
+                if rest:raise ValueError('reference accepts only --epoch')
+                reference(c,work)
+            elif args.mode=='verify':
+                if rest not in ([],['retry']):raise ValueError('verify accepts only an optional retry argument')
+                verify(c,work,retry=rest==['retry'])
+            else:
+                if len(rest)!=1 or rest[0] not in ('publish','resume','refresh'):raise ValueError('Expected publish, resume or refresh')
+                value=json.loads((work/'contract.json').read_text())
+                from serving.__main__ import main as serving
+                sys.argv=['serving',rest[0],'--gold-namespace',value['gold_namespace'],'--directory',str(work/'serving'),'--ivy','/opt/ivy']
+                serving()
         elif args.mode=='probe':
             from deployment.runtime import probe
             # Machine-readable result in the Job log as well as on the epoch volume.
             print(json.dumps(probe(argparse.Namespace(master=os.environ['M04_SPARK_MASTER'],ivy=Path('/opt/ivy'),min_hosts=2,
                 partitions=16,output=Path('/work/worker-probe.json'))),sort_keys=True),flush=True)
-        elif args.mode=='reference':reference(c)
-        elif args.mode=='verify':
-            if args.arguments not in ([],['retry']):raise ValueError('verify accepts only an optional retry argument')
-            verify(c,retry=args.arguments==['retry'])
         elif args.mode=='initialize':
             from .initialize import initialize
             initialize(c)
@@ -352,12 +391,6 @@ def main(argv=None):
             if extra[0]=='promote':extra+=['--root','/work/acquisition']
             if extra[0]=='publish':extra+=['--bootstrap-servers',f'kafka.{domain}:9093','--topic-prefix',c['topic_prefix']]
             storage(extra)
-        elif args.mode=='serving':
-            if len(args.arguments)!=1 or args.arguments[0] not in ('publish','resume','refresh'):raise ValueError('Expected publish, resume or refresh')
-            value=json.loads(Path('/work/contract.json').read_text())
-            from serving.__main__ import main as serving
-            sys.argv=['serving',args.arguments[0],'--gold-namespace',value['gold_namespace'],'--directory','/work/serving','--ivy','/opt/ivy']
-            serving()
         elif args.mode=='ingestion' and args.arguments[:1]==['supervise']:
             # C1: bounded supervised acquisition (download, validate, Bronze promotion; never Kafka).
             print(json.dumps(supervise(args.arguments[1:]),sort_keys=True),flush=True)

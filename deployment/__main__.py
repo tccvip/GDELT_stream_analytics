@@ -149,15 +149,33 @@ PREREQUISITES={'serving':('gdelt-driver',),'reference':('gdelt-driver',),
 EPOCH_COMPONENTS=('gdelt-initialize','gdelt-health','gdelt-ingestion','gdelt-prepare','gdelt-stage-contract','gdelt-reference','gdelt-verify')
 
 
-def succeeded(c,name):
-    """A Job finished successfully: completionTime set (success only) and a succeeded pod."""
+EPOCH_SCOPED=('driver','reference','serving','verify')
+
+
+def epoch_of(value):
+    """Epoch a Job or ConfigMap belongs to; objects created before epoch roots are 'legacy'."""
+    return ((value or {}).get('metadata',{}).get('annotations') or {}).get('gdelt.io/epoch','legacy')
+
+
+def check_epoch(epoch):
+    import re
+    if epoch is not None and not re.fullmatch('[0-9a-f]{12}',epoch):raise ValueError('Epoch key must be 12 lowercase hex characters')
+    return epoch
+
+
+def succeeded(c,name,epoch=None):
+    """A Job finished successfully for the same epoch: completionTime set (success only) and a succeeded pod."""
     value=kube(c,['get','job',name,'--ignore-not-found','-o','json'])
     status=(value or {}).get('status',{})
-    return bool(status.get('completionTime')) and status.get('succeeded',0)>=1 and not status.get('failed')
+    return (bool(status.get('completionTime')) and status.get('succeeded',0)>=1 and not status.get('failed')
+            and epoch_of(value)==(epoch or 'legacy'))
 
 
 def job(c,mode,args):
     spec=render(c)['jobs'][mode]
+    epoch=check_epoch(getattr(args,'epoch',None))
+    if epoch is not None and mode not in EPOCH_SCOPED:raise ValueError('--epoch applies only to driver, reference, serving and verify')
+    spec['metadata'].setdefault('annotations',{})['gdelt.io/epoch']=epoch or 'legacy'
     if mode=='verify':
         extra=[x for x in (getattr(args,'arguments',None) or []) if x!='--']
         if extra not in ([],['retry']):raise ValueError('verify accepts only an optional retry argument')
@@ -173,6 +191,9 @@ def job(c,mode,args):
         if mode=='ingestion' and extra[0] in ('incremental','replay'):
             extra+=['--bootstrap-servers',f'kafka.{c["namespace"]}.svc.{c["cluster_dns"]}:9093','--topic-prefix',c['topic_prefix']]
         spec['spec']['template']['spec']['containers'][0]['args']=extra
+    if epoch is not None:
+        container=spec['spec']['template']['spec']['containers'][0]
+        container['args']=['--epoch',epoch]+list(container.get('args') or [])
     if not args.execute:return {'action':'PLAN_ONLY','job':spec}
     owned(c)
     # CREATE, never apply/delete/retry: a retained old Job blocks a second launch.
@@ -183,7 +204,7 @@ def job(c,mode,args):
             old=kube(c,['get','job',other,'--ignore-not-found','-o','json'])
             if old and not old.get('status',{}).get('completionTime'):raise ValueError('Another epoch-volume operation is unresolved')
         for prerequisite in PREREQUISITES.get(mode,()):
-            if not succeeded(c,prerequisite):
+            if not succeeded(c,prerequisite,epoch):
                 raise ValueError(f'M06 must complete successfully ({prerequisite}) before the {mode} Job')
     return kube(c,['create','-f','-','-o','json'],body=spec)
 
@@ -240,8 +261,9 @@ def main(argv=None):
     s=sub.add_parser('install-secrets');s.add_argument('--directory',required=True);s.add_argument('--execute',action='store_true')
     for mode in ('initialize','health','driver','ingestion','prepare','serving','probe','reference','verify'):
         j=sub.add_parser(mode);j.add_argument('--execute',action='store_true')
+        if mode in EPOCH_SCOPED:j.add_argument('--epoch',help='C2 domain epoch key; omit for the legacy single-epoch layout')
         if mode in ('ingestion','prepare','serving','verify'):j.add_argument('arguments',nargs=argparse.REMAINDER)
-    st=sub.add_parser('stage-contract');st.add_argument('--contract',type=Path,required=True);st.add_argument('--execute',action='store_true')
+    st=sub.add_parser('stage-contract');st.add_argument('--contract',type=Path,required=True);st.add_argument('--execute',action='store_true');st.add_argument('--epoch')
     for name in ('status','recovery-assessment'):sub.add_parser(name)
     logs=sub.add_parser('logs');logs.add_argument('pod');logs.add_argument('--tail',type=int,default=200)
     extract=sub.add_parser('contract-from-logs');extract.add_argument('pod');extract.add_argument('--output',type=Path,required=True)
@@ -282,19 +304,25 @@ def main(argv=None):
                 raw=args.contract.read_text();value=json.loads(raw)
                 from .contract import validate as validate_contract
                 validate_contract(c,value)
-                cm={'apiVersion':'v1','kind':'ConfigMap','metadata':{'name':'gdelt-epoch-contract','namespace':c['namespace'],
-                    'labels':{'gdelt.io/deployment':c['deployment_id']}},'immutable':True,'data':{'contract.json':raw}}
+                epoch=check_epoch(args.epoch)
+                if epoch is not None and value['query_epoch']!=epoch:raise ValueError('Contract epoch differs from --epoch')
+                cm_name='gdelt-epoch-contract'+('-'+epoch if epoch else '')
+                cm={'apiVersion':'v1','kind':'ConfigMap','metadata':{'name':cm_name,'namespace':c['namespace'],
+                    'labels':{'gdelt.io/deployment':c['deployment_id']},'annotations':{'gdelt.io/epoch':epoch or 'legacy'}},
+                    'immutable':True,'data':{'contract.json':raw}}
                 j=copy.deepcopy(render(c)['jobs']['driver']);j['metadata']['name']='gdelt-stage-contract'
+                j['metadata'].setdefault('annotations',{})['gdelt.io/epoch']=epoch or 'legacy'
                 template=j['spec']['template'];template['metadata']['labels']['app.kubernetes.io/component']='gdelt-stage-contract'
                 template['spec']['containers'][0]['command'][-1]='stage-contract'
-                template['spec']['volumes'].append({'name':'contract','configMap':{'name':'gdelt-epoch-contract'}})
+                if epoch:template['spec']['containers'][0]['args']=['--epoch',epoch]
+                template['spec']['volumes'].append({'name':'contract','configMap':{'name':cm_name}})
                 template['spec']['containers'][0]['volumeMounts'].append({'name':'contract','mountPath':'/run/contract','readOnly':True})
                 if args.execute:
                     owned(c)
                     for name in ('gdelt-'+m for m in EPOCH_JOBS):
                         existing=kube(c,['get','job',name,'--ignore-not-found','-o','json'])
                         if existing and (name=='gdelt-driver' or not existing.get('status',{}).get('completionTime')):raise ValueError('Driver or unresolved epoch-volume operation prevents staging')
-                    existing=kube(c,['get','configmap','gdelt-epoch-contract','--ignore-not-found','-o','json'])
+                    existing=kube(c,['get','configmap',cm_name,'--ignore-not-found','-o','json'])
                     if existing:
                         if existing.get('data')!=cm['data'] or existing.get('metadata',{}).get('labels',{}).get('gdelt.io/deployment')!=c['deployment_id'] or existing.get('immutable') is not True:
                             raise ValueError('Frozen contract differs or belongs to an unowned/mutable ConfigMap')

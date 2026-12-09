@@ -274,11 +274,11 @@ class PlacementAndRetryTests(EvidenceTests):
         with patch.object(node, 'load', return_value={'application_artifact': 'artifact'}), \
                 patch.object(node, 'configure', return_value='domain'), \
                 patch('deployment.runtime.verify', return_value=identity), \
-                patch.object(node, 'verify', side_effect=lambda c, retry=False: called.append(retry)), \
+                patch.object(node, 'verify', side_effect=lambda c, work, retry=False: called.append((str(work), retry))), \
                 patch.dict(os.environ, {'GDELT_CONFIG': '/dev/null'}):
             self.assertEqual(node.main(['verify']), 0)
             self.assertEqual(node.main(['verify', 'retry']), 0)
-        self.assertEqual(called, [False, True])
+        self.assertEqual(called, [('/work', False), ('/work', True)])
 
 
 class RealVerificationLayoutTests(unittest.TestCase):
