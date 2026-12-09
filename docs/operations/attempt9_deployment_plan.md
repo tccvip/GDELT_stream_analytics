@@ -190,5 +190,7 @@ no deletion. Attempt-8 data stays on its retained disks (plus optional snapshots
 - **O4** No end-to-end local test of `gs://` through the deployment kits. GCS object
   semantics are tested against the emulator (`tests/test_objects_gcs.py`); the
   deployment rendering is unit-tested (`tests/test_bronze_store_deployment.py`).
-- **O5** The attempt-9 image must be rebuilt and re-qualified at the final revision
-  before P7.
+- **O5 (closed locally):** at `03de84f`, overlay `sha256:af5a7533…` on A1 base
+  `b7674f7d…` (artifact `ed2d3faa…`) passes the storage, Spark and initializer kits
+  (`.local-data/deployment/stage-a-{storage-20261209T202833Z,spark-20261209T203105Z,initializer-20261209T203105Z}`).
+  It is not pushed. Later commits are documentation-only; rebuild if any code changes.
