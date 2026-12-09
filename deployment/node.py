@@ -232,7 +232,9 @@ def verify(c,work=Path('/work'),retry=False):
                 'verification_pod':{k:os.environ.get(k) for k in ('POD_NAME','POD_UID','NODE_NAME')},
                 'executor_placement':json.loads(placement.read_text()),
                 'note':'Kubernetes Job/pod status, exit codes and timing are captured by deployment collect'}
-    result=run(work,verify_only=True,identities=identities,paths={'contract':work/'contract.json',
+    from .completion import domain_of,verify_epoch
+    if domain_of(work):result=verify_epoch(work,identities,output)  # C2 cumulative epoch: generalized checks
+    else:result=run(work,verify_only=True,identities=identities,paths={'contract':work/'contract.json',
         'input':prepared_root(work)/value['query_epoch']/'input.json','runtime':work/'execution',
         'publication':work/'serving','output':output})
     if retry:

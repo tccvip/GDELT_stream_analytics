@@ -100,3 +100,57 @@ class DomainStateTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class VerifyEpochTests(unittest.TestCase):
+    def setUp(self):
+        from serving.projection import digest
+        self.t = tempfile.TemporaryDirectory();self.addCleanup(self.t.cleanup)
+        base = Path(self.t.name);self.work = base / 'epochs' / K;self.work.mkdir(parents=True)
+        versions = {f'v{i}': f'p{i}' for i in range(12)}
+        self.contract = {**CONTRACT, 'publications': versions, 'destination': {'topics': {}},
+                         'ends': ['2026-12-09T11:00:00+00:00', '2026-12-09T11:30:00+00:00']}
+        (self.work / 'contract.json').write_text(json.dumps(self.contract))
+        self.rows = {'windows': [{'a': 1}], 'baselines': [], 'bursts': []}
+        inventory = {n: dict(zip(('count', 'sha256'), digest(v))) for n, v in self.rows.items()}
+        self.control = Control();self.control.closed = False
+        self.control.close = lambda: setattr(self.control, 'closed', True)
+        self.control.heads['p5_s_' + K] = {'complete_source_versions': sorted(versions), 'canonical_counts': {'events': 3}}
+        self.control.heads['receipt'] = {'plan': {'publication_id': 'pub', 'inventory': inventory}}
+        self.control.rows = lambda table: list(self.control.heads.values()) if table == 'heads' else []
+        self.release = {'source_generation': 'g1', 'publication_id': 'pub'};self.ranked = False
+
+    def reader(self):
+        test = self
+
+        class Reader:
+            def query(self, sql, params=None):
+                if 'active_releases' in sql: return [test.release]
+                if 'GROUP BY eligibility' in sql: return [{'eligibility': 'RANKED' if test.ranked else 'INSUFFICIENT_HISTORY', 'rows': 1, 'max_support': 0}]
+                return test.rows[sql.split('active_')[1].split()[0]]
+        return Reader()
+
+    def verify(self):
+        from deployment.completion import verify_epoch
+        seen = {}
+        dash = lambda scope, pub, endpoint, expect_ranked: seen.update(scope=scope, endpoint=endpoint) or {'result': 'PASS'}
+        result = verify_epoch(self.work, {'driver': []}, self.work / 'verification', control=self.control, reader=self.reader(), dashboard=dash)
+        return result, seen
+
+    def test_cumulative_epoch_passes_with_latest_endpoint(self):
+        result, seen = self.verify()
+        self.assertEqual((result['result'], result['source_versions'], result['publication_id']), ('PASS', 12, 'pub'))
+        self.assertEqual(seen, {'scope': 'p5_g_cday', 'endpoint': '2026-12-09 11:30:00.000000'})
+        self.assertTrue({'publication_id', 'source_generation', 'counts', 'canonical_counts', 'scope'} <= set(result))
+        self.assertTrue((self.work / 'verification' / 'verification-result.json').is_file());self.assertTrue(self.control.closed)
+
+    def test_disagreements_refuse(self):
+        cases = {'not the accepted Gold head': lambda: self.release.update(source_generation='g0'),
+                 'does not complete exactly': lambda: self.control.heads['p5_s_' + K]['complete_source_versions'].pop(),
+                 'differ from the publication inventory': lambda: self.rows['windows'].append({'a': 2}),
+                 'must not qualify': lambda: setattr(self, 'ranked', True)}
+        for message, mutate in cases.items():
+            with self.subTest(message=message):
+                self.setUp();mutate()
+                with self.assertRaisesRegex(ValueError, message):
+                    self.verify()

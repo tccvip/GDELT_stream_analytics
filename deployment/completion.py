@@ -115,3 +115,71 @@ def verified(work):
         raise ValueError('Verification did not pass')
     return advance(work, 'COMPLETE', {'verification_result_sha256': hashlib.sha256(result.read_bytes()).hexdigest()},
                    allowed_from=('ACTIVE',))
+
+
+def verify_epoch(work, identities, output, *, control=None, reader=None, dashboard=None, clock=None):
+    """B3/B4 reader verification for a cumulative domain epoch.
+
+    The same checks as the single-slot harness (`serving.real.run(verify_only=True)`),
+    generalized to the contract's publications and its latest endpoint. It lives here so
+    `serving/` (whose digest is part of every publication ID) stays unchanged.
+    """
+    import sys
+    import time
+    from datetime import datetime
+    from storage.local import atomic_json as write
+    from serving.projection import digest
+    work, output = Path(work), Path(output)
+    contract = json.loads((work / 'contract.json').read_text())
+    started, begun = now(), time.monotonic()
+    if control is None:
+        from storage.config import Settings as StorageSettings
+        from storage.control import Control
+        control = Control(StorageSettings.environment('CANONICAL').control_dsn)
+    if reader is None:
+        from serving.config import Settings
+        from serving.clickhouse.client import Client
+        reader = Client(Settings.environment('reader'))
+    if dashboard is None:
+        from serving.dashboard.verify import run as dashboard
+    gold, versions = contract['gold_namespace'], sorted(contract['publications'])
+    try:
+        scope = {'scope': gold}
+        releases = reader.query('SELECT * FROM active_releases WHERE scope={scope:String}', scope)
+        if len(releases) != 1:
+            raise ValueError('Exactly one active release is required for the domain scope')
+        release, head = releases[0], control.get('heads', 'gold:' + gold)
+        if not head or release['source_generation'] != head['generation_id']:
+            raise ValueError('Active release is not the accepted Gold head')
+        silver = control.get('heads', contract['silver_namespace'])
+        if not silver or sorted(silver['complete_source_versions']) != versions:
+            raise ValueError('Silver head does not complete exactly the frozen population')
+        receipt = next((r for r in control.rows('heads') if r.get('plan', {}).get('publication_id') == release['publication_id']), None)
+        if receipt is None:
+            raise ValueError('No publication receipt for the active release')
+        counts = {}
+        for name, inventory in receipt['plan']['inventory'].items():
+            rows = reader.query('SELECT * FROM active_' + name + ' WHERE scope={scope:String}', scope)
+            if digest(rows) != (inventory['count'], inventory['sha256']):
+                raise ValueError('Active ' + name + ' rows differ from the publication inventory')
+            counts[name] = len(rows)
+        bursts = reader.query("SELECT eligibility,count() AS rows,max(support) AS max_support FROM active_bursts "
+                              "WHERE scope={scope:String} GROUP BY eligibility ORDER BY eligibility", scope)
+        if any(row['eligibility'] == 'RANKED' for row in bursts):
+            raise ValueError('Hours of data must not qualify a historical burst')
+        endpoint = datetime.fromisoformat(max(contract['ends'])).strftime('%Y-%m-%d %H:%M:%S.000000')
+        panels = dashboard(gold, release['publication_id'], endpoint, expect_ranked=False)
+        write(output / 'dashboard-result.json', panels)
+        result = {'result': 'PASS', 'started_at': started, 'finished_at': now(), 'command': sys.argv, 'commands': None,
+                  'execution_identities': identities, 'duration_seconds': time.monotonic() - begun, 'verification_only': True,
+                  'scope': gold, 'publication_id': release['publication_id'], 'source_generation': release['source_generation'],
+                  'topic_inventory': contract['destination'], 'checkpoint': str(work / 'execution' / 'checkpoint'),
+                  'micro_batches': len(list((work / 'execution' / 'checkpoint.batches').glob('*.complete.json'))),
+                  'counts': counts, 'canonical_counts': silver['canonical_counts'], 'baseline_eligibility': bursts,
+                  'dashboard': panels, 'endpoint': endpoint, 'source_versions': len(versions), 'ends': sorted(contract['ends']),
+                  'historical_qualification': 'Cumulative domain epoch of hours of real data; no eligible 28-day training or burst claim'}
+        write(output / 'verification-result.json', result)
+        print('Domain epoch M06/M07/M08 PASS', output, flush=True)
+        return result
+    finally:
+        control.close()
