@@ -1,6 +1,6 @@
 {
   "apt_snapshot": "20261203T000000Z",
-  "assessment": "BUILT AND SELF-CHECKED; KIT QUALIFICATION PENDING",
+  "assessment": "LOCAL KITS PASSED AT 3be1e78 (storage, Spark, initializer); NOT PUSHED, NOT DEPLOYED, NOT ACCEPTED",
   "base_image": "ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c",
   "bridge_sha256": "ccf38a253097d8e191d7ecbc55f9ee86a44f3d70ab1ebe09827c8d8ef1726314",
   "build_manifest_sha256": "963f1bde81a3b35cb9003561b8030292748628ca49fafdf490a7e38952a01ee0",
