@@ -278,8 +278,9 @@ def main(argv=None):
     p.add_argument('arguments',nargs=argparse.REMAINDER);args=p.parse_args(argv)
     try:
         c=load(os.environ['GDELT_CONFIG'])
-        from deployment.runtime import verify
-        identity=verify()
+        # Aliased: a bare local `verify` would shadow node.verify for the whole function.
+        from deployment.runtime import verify as runtime_identity
+        identity=runtime_identity()
         if identity['processing_artifact']!=c['application_artifact']:raise ValueError('Packaged artifact differs from deployment configuration')
         domain=configure(c)
         if args.mode.startswith('spark-'):

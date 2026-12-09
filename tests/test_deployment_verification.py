@@ -266,6 +266,20 @@ class PlacementAndRetryTests(EvidenceTests):
         with self.assertRaisesRegex(ValueError, 'optional retry'):
             job(configuration(), 'verify', argparse.Namespace(execute=False, arguments=['--', 'anything']))
 
+    def test_verify_mode_dispatches_to_epoch_verification_not_runtime_identity(self):
+        # Regression (B4, attempt 7): a function-local `from deployment.runtime import verify`
+        # in node.main shadowed node.verify, so `verify` Jobs failed with TypeError.
+        called = []
+        identity = {'processing_artifact': 'artifact'}
+        with patch.object(node, 'load', return_value={'application_artifact': 'artifact'}), \
+                patch.object(node, 'configure', return_value='domain'), \
+                patch('deployment.runtime.verify', return_value=identity), \
+                patch.object(node, 'verify', side_effect=lambda c, retry=False: called.append(retry)), \
+                patch.dict(os.environ, {'GDELT_CONFIG': '/dev/null'}):
+            self.assertEqual(node.main(['verify']), 0)
+            self.assertEqual(node.main(['verify', 'retry']), 0)
+        self.assertEqual(called, [False, True])
+
 
 class RealVerificationLayoutTests(unittest.TestCase):
     """serving.real.run: explicit split paths and no invented subprocess records."""
