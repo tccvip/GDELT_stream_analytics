@@ -167,7 +167,7 @@ def job(c,mode,args):
         # Destination and paths are fixed by the deployment; disallow host/private overrides.
         if any(x.split('=')[0] in ('--root','--log-dir','--bronze-dir','--manifest-dir','--intermediate-dir','--fixture-dir','--bootstrap-servers','--topic-prefix') for x in extra):
             raise ValueError('Deployment ingestion paths and Kafka binding cannot be overridden')
-        if mode=='ingestion' and extra[0] not in ('historical','incremental','replay','reprocess','resume','summary'):raise ValueError('Ingestion subcommand must be first; use deployment-managed global paths')
+        if mode=='ingestion' and extra[0] not in ('historical','incremental','replay','reprocess','resume','summary','supervise'):raise ValueError('Ingestion subcommand must be first; use deployment-managed global paths')
         if mode=='ingestion' and extra[0] in ('incremental','replay'):
             extra+=['--bootstrap-servers',f'kafka.{c["namespace"]}.svc.{c["cluster_dns"]}:9093','--topic-prefix',c['topic_prefix']]
         spec['spec']['template']['spec']['containers'][0]['args']=extra
@@ -234,6 +234,7 @@ def main(argv=None):
     pf=sub.add_parser('preflight');pf.add_argument('--cluster',action='store_true')
     r=sub.add_parser('render');r.add_argument('--output',type=Path,required=True)
     sub.add_parser('apply').add_argument('--execute',action='store_true')
+    sub.add_parser('update-image',help='Guarded in-place application-image update (ADR-003 amendment)').add_argument('--execute',action='store_true')
     s=sub.add_parser('install-secrets');s.add_argument('--directory',required=True);s.add_argument('--execute',action='store_true')
     for mode in ('initialize','health','driver','ingestion','prepare','serving','probe','reference','verify'):
         j=sub.add_parser(mode);j.add_argument('--execute',action='store_true')
@@ -259,6 +260,9 @@ def main(argv=None):
                 (args.output/'configuration.json').write_bytes(canonical(c)+b'\n')
                 result={'output':str(args.output),'config_sha256':fingerprint(c)}
             elif args.command=='install-secrets':result=secrets(c,args.directory,args.execute)
+            elif args.command=='update-image':
+                from .update import update_image
+                result=update_image(c,args.execute,kube)
             elif args.command=='apply':
                 if not args.execute:result={'action':'PLAN_ONLY','resources':[x['kind']+'/'+x['metadata']['name'] for x in render(c)['foundation']['items']]}
                 else:

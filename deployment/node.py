@@ -273,6 +273,33 @@ def record_placement(c,work=Path('/work')):
     return placement
 
 
+def supervise(arguments,root='/work/acquisition',factory=None):
+    """C1 entry point: one bounded supervisor run; SIGTERM/SIGINT or <root>/supervisor/STOP stop it between cycles."""
+    import signal,threading
+    from datetime import datetime,timedelta
+    o=argparse.ArgumentParser(prog='supervise')
+    o.add_argument('--start');o.add_argument('--max-cycles',type=int);o.add_argument('--until')
+    o.add_argument('--interval',type=int,default=900);o.add_argument('--lookback-minutes',type=int,default=120)
+    o.add_argument('--delay-minutes',type=int,default=30);o.add_argument('--base-backoff',type=int,default=60)
+    o.add_argument('--max-backoff',type=int,default=3600)
+    s=o.parse_args(arguments)
+    if s.max_cycles is None and s.until is None:raise ValueError('A supervised run must be bounded by --max-cycles or --until')
+    if s.max_cycles is not None and s.max_cycles<1:raise ValueError('--max-cycles must be positive')
+    until=datetime.fromisoformat(s.until.replace('Z','+00:00')) if s.until else None
+    if until is not None and until.tzinfo is None:raise ValueError('--until must include a timezone')
+    if factory is None:
+        from .supervisor import deployment_supervisor as factory
+    sup,control=factory(root,lookback=timedelta(minutes=s.lookback_minutes),delay=timedelta(minutes=s.delay_minutes),
+                        interval=s.interval,base_backoff=s.base_backoff,max_backoff=s.max_backoff)
+    flag=threading.Event()
+    for sig in (signal.SIGTERM,signal.SIGINT):signal.signal(sig,lambda *_:flag.set())
+    try:state=sup.run(start=s.start,max_cycles=s.max_cycles,until=until,stop=flag.is_set)
+    finally:control.close()
+    return {'supervisor':state['state'],'stop_reason':state.get('stop_reason'),'cycles':state['cycles'],'cursor':state['cursor'],
+            'eligible':len(state['eligible']),'backlog':len(state['backlog']),'blocked':len(state['blocked']),
+            'missing':len(state['missing']),'consecutive_failures':state['consecutive_failures']}
+
+
 def main(argv=None):
     p=argparse.ArgumentParser();p.add_argument('mode',choices=['spark-master','spark-worker','initialize','health','driver','ingestion','stage-contract','probe','prepare','serving','reference','verify'])
     p.add_argument('arguments',nargs=argparse.REMAINDER);args=p.parse_args(argv)
@@ -331,8 +358,11 @@ def main(argv=None):
             from serving.__main__ import main as serving
             sys.argv=['serving',args.arguments[0],'--gold-namespace',value['gold_namespace'],'--directory','/work/serving','--ivy','/opt/ivy']
             serving()
+        elif args.mode=='ingestion' and args.arguments[:1]==['supervise']:
+            # C1: bounded supervised acquisition (download, validate, Bronze promotion; never Kafka).
+            print(json.dumps(supervise(args.arguments[1:]),sort_keys=True),flush=True)
         elif args.mode=='ingestion':
-            # Existing CLI, durable landing/report paths; no supervisor/epoch planner.
+            # Existing CLI, durable landing/report paths; no epoch planner.
             from ingestion.cli import main as ingestion
             if not args.arguments:raise ValueError('Explicit ingestion arguments required')
             raise SystemExit(ingestion(['--root','/work/acquisition','--log-dir','/work/acquisition/logs',*args.arguments]))
