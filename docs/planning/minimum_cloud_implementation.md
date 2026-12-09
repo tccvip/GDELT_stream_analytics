@@ -288,6 +288,21 @@ correctness prototype, not operational reliability or Phase 6 readiness.
 | C4 Serialized completion/publication | Required for operational use | Durable wrapper state for one domain; compose existing canonical/M07 gates | Only complete final scope can authorize serving; retry reconciles accepted/authorized/active states; no concurrent canonical writer or implicit scope cutover |
 | C5 Deployment-aware recovery | Required for operational use | Wrapper records pod/application/executor identity, explicit stopped-work proof and guarded invocation of existing release/retry APIs; focused tests | Ambiguous driver loss remains blocked; proved stop permits same-binding retry; stale identity/expired claim/missing offsets refuse; remote PID alone never authorizes takeover |
 
+**Deferred from Stage A acceptance (2026-12-09).** These inputs belong to C5. The
+C5 acceptance criterion above is unchanged. They are not completed capabilities.
+
+- **H1. Attempt-start marker.** An abrupt driver crash (live A6 test: JVM SIGKILL)
+  writes no run record, because the driver's `finally` block never runs. The epoch
+  volume's latest run record then still shows the previous successful run, so only
+  the retained failed Kubernetes Job blocks further epoch Jobs. A durable
+  per-attempt marker, written before native work and resolved only by a completed
+  run record or an explicit stop proof, would make the volume-level check fail
+  closed by itself.
+- **H2. Node-loss fencing qualification.** The documented procedure — fence an
+  unreachable node before any manual release, otherwise leave ownership unresolved —
+  has not been exercised live. Qualify it on a disposable or explicitly approved
+  target. The A6 evidence covers process death on a reachable node only.
+
 This is the point to investigate **rather than assume** permanent cumulative
 reconstruction. D01 recommends it conservatively; it is not already supported by
 a production controller or qualified across successive runs. First measure
@@ -450,12 +465,12 @@ It supersedes `f5e28983…` (`2135e4b`), `bacf9adf…`, `044acfdb…`, `eee8e193
 
 | Task | Status | Implementation | Local evidence | Remaining for acceptance |
 |---|---|---|---|---|
-| A1 Pinned runtime package | LOCALLY VERIFIED; PENDING CLOUD VERIFICATION | `deployment/package.py`, `stage_image.py` (exact-HEAD export, digest-pinned frontend), `runtime.py` | Final image: storage `gdelt-a1s-dbee64d61a54`, initializer `gdelt-a1i-8cdaeb001271`, Spark `gdelt-a1k-09b66dc3fde6`, all PASS ([record](../verification/a1_image_qualification.md)); packaging tests | Registry digest; same digest on two independent nodes |
-| A2 Minimal cluster resources | IMPLEMENTED; static only | `deployment/kubernetes.py` (ClickHouse now HTTPS-only) | kubeconform 1.34.1: 71/71 valid at `2135e4b`; rendering tests | Live scheduling, anti-affinity on two nodes, CSI/PVC, CNI policy enforcement |
-| A3 Deployment configuration | LOCALLY VERIFIED; PENDING CLOUD VERIFICATION | `storage/spark_config.py`, `deployment/node.py` | Option tests; Spark kit ran the rendered `spark.json` (auth, ports, driver alias) | Pod-IP binding and RPC across nodes |
-| A4 Private authenticated connectivity | LOCALLY VERIFIED; PENDING CLOUD VERIFICATION | `ingestion/publisher/security.py`, Kafka call sites, `deployment/node.py`, `deployment/material.py` (CA, eight certificate sets, trust bundle with pinned public roots, JKS) | Kafka mTLS/ACL denials by principal, PostgreSQL verify-full, S3 HTTPS and `AccessDenied`, ClickHouse HTTPS-only and `ACCESS_DENIED` (initializer run); Spark wrong-secret `Authentication failed`; material validation | In-cluster mTLS/TLS, role denials, NetworkPolicy enforcement |
-| A5 Guarded initialize/preflight/health | LOCALLY VERIFIED (initializer); preflight/health PENDING CLOUD VERIFICATION | `deployment/initialize.py`, `__main__.py` preflight | Real `deployment.node initialize` natively: all four services initialized, READY rerun read-only with 11 fingerprints unchanged, changed configuration refused (`gdelt-a1i-8cdaeb001271`); guard tests | Fresh-namespace initialize in the cluster; preflight on a real context; non-admin health including the plaintext-8333 gate |
-| A6 Basic failure/evidence procedure | IMPLEMENTED; unit-tested | `collect` (Job/pod/container status, exit codes, timing, pod IPs, Job logs), evidence manifests, `recovery-assessment` | `tests/test_deployment_verification.py` | Live collection before Job retirement; PVC evidence export |
+| A1 Pinned runtime package | **ACCEPTED** (2026-12-09; live and local evidence per [record](../verification/stage_a_foundation.md#stage-a-acceptance-reconciliation--2026-12-09)) | `deployment/package.py`, `stage_image.py` (exact-HEAD export, digest-pinned frontend), `runtime.py` | Final image: storage `gdelt-a1s-dbee64d61a54`, initializer `gdelt-a1i-8cdaeb001271`, Spark `gdelt-a1k-09b66dc3fde6`, all PASS ([record](../verification/a1_image_qualification.md)); packaging tests | Registry digest; same digest on two independent nodes |
+| A2 Minimal cluster resources | **ACCEPTED** (2026-12-09; live and local evidence per [record](../verification/stage_a_foundation.md#stage-a-acceptance-reconciliation--2026-12-09)) | `deployment/kubernetes.py` (ClickHouse now HTTPS-only) | kubeconform 1.34.1: 71/71 valid at `2135e4b`; rendering tests | Live scheduling, anti-affinity on two nodes, CSI/PVC, CNI policy enforcement |
+| A3 Deployment configuration | **ACCEPTED** (2026-12-09; live and local evidence per [record](../verification/stage_a_foundation.md#stage-a-acceptance-reconciliation--2026-12-09)) | `storage/spark_config.py`, `deployment/node.py` | Option tests; Spark kit ran the rendered `spark.json` (auth, ports, driver alias) | Pod-IP binding and RPC across nodes |
+| A4 Private authenticated connectivity | **ACCEPTED** (2026-12-09; live and local evidence per [record](../verification/stage_a_foundation.md#stage-a-acceptance-reconciliation--2026-12-09)) | `ingestion/publisher/security.py`, Kafka call sites, `deployment/node.py`, `deployment/material.py` (CA, eight certificate sets, trust bundle with pinned public roots, JKS) | Kafka mTLS/ACL denials by principal, PostgreSQL verify-full, S3 HTTPS and `AccessDenied`, ClickHouse HTTPS-only and `ACCESS_DENIED` (initializer run); Spark wrong-secret `Authentication failed`; material validation | In-cluster mTLS/TLS, role denials, NetworkPolicy enforcement |
+| A5 Guarded initialize/preflight/health | **ACCEPTED** (2026-12-09; live and local evidence per [record](../verification/stage_a_foundation.md#stage-a-acceptance-reconciliation--2026-12-09)) | `deployment/initialize.py`, `__main__.py` preflight | Real `deployment.node initialize` natively: all four services initialized, READY rerun read-only with 11 fingerprints unchanged, changed configuration refused (`gdelt-a1i-8cdaeb001271`); guard tests | Fresh-namespace initialize in the cluster; preflight on a real context; non-admin health including the plaintext-8333 gate |
+| A6 Basic failure/evidence procedure | **ACCEPTED** (2026-12-09; live and local evidence per [record](../verification/stage_a_foundation.md#stage-a-acceptance-reconciliation--2026-12-09)) | `collect` (Job/pod/container status, exit codes, timing, pod IPs, Job logs), evidence manifests, `recovery-assessment` | `tests/test_deployment_verification.py` | Live collection before Job retirement; PVC evidence export |
 
 ### Live Stage A evidence — GKE Free Trial, 2026-12-08 (owner acceptance pending)
 
@@ -510,6 +525,23 @@ Evidence: [record](../verification/stage_a_foundation.md#stage-a-closeout-audit-
   shown live.
 - **A3:** cross-node execution is shown live.
 - **Stage A remains OPEN** (T3 deferred; A6 release path).
+
+**Stage A: ACCEPTED (owner decision, 2026-12-09).**
+
+- **Basis:** every original A1–A6 criterion (§4, unchanged) is supported. Each
+  clause is mapped to live or local-only evidence in the [record](../verification/stage_a_foundation.md#stage-a-acceptance-reconciliation--2026-12-09).
+- **Limitations preserved:**
+  - **Placement:** the operator cordon step keeps the Job-node headroom on this
+    two-node profile. Worker separation itself is enforced by required
+    anti-affinity.
+  - **A6:** no volume-level record of an abruptly crashed driver attempt.
+  - **A6:** node-loss fencing has not been exercised.
+- **Deferred to Stage C (C5) as operational hardening, not completed
+  capabilities:**
+  - **H1:** an attempt-start marker;
+  - **H2:** a node-loss fencing qualification.
+
+The earlier dated "Stage A stays OPEN" notes are kept as history.
 
 **Stage A closeout (2026-12-09, attempt 8).** See
 [record](../verification/stage_a_foundation.md#stage-a-closeout-on-attempt-8--2026-12-09).

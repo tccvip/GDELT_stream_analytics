@@ -1034,7 +1034,9 @@ from the worker work directories (`a3-shuffle/`).
 - **Node loss and fencing** were not exercised, since that would disrupt one of the
   deployment's two nodes.
 
-### A1–A6 acceptance matrix (proposed; owner decision)
+### A1–A6 acceptance matrix (as proposed before reconciliation)
+
+Superseded by the final matrix in [Stage A acceptance reconciliation](#stage-a-acceptance-reconciliation--2026-12-09); kept unchanged as history.
 
 | Task | Criterion (roadmap §4) | Live evidence | Proposed status | Remaining gaps |
 |---|---|---|---|---|
@@ -1053,4 +1055,56 @@ including B1 and B2 data); identities and raw evidence are recorded.
 **Recommendation:** Stage A meets its acceptance criteria and can be formally
 accepted, with the limitations listed above. Stage A stays OPEN until the owner
 decides.
+
+## Stage A acceptance reconciliation — 2026-12-09
+
+**Decision:** Stage A **ACCEPTED** by the owner on 2026-12-09. The owner agreed to
+formal acceptance subject to this reconciliation. No new deployment, destructive
+operation, code change or test rerun was needed. The original criteria (roadmap §4)
+are unchanged.
+
+### A2 placement: requirement and procedure are separate
+
+- **What A2 requires:** "anti-affinity", plus resource sums that fit the selected
+  nodes. Worker separation is a **scheduler-enforced** requirement. The rendered
+  and live `spark-workers` StatefulSet has a *required* `podAntiAffinity` on
+  `kubernetes.io/hostname` (`a2-live-objects.json`), so Kubernetes cannot co-locate
+  the two workers.
+- **Existing evidence already proves the separation; no test was run:**
+  - **Live placement:** `spark-workers-0` on `d6bx` (pod IP 10.116.0.28, node pod
+    range 10.116.0.0/24) and `spark-workers-1` on `q4f2` (10.116.1.51, range
+    10.116.1.0/24). These are the same pod UIDs, with 0 restarts, as during B2.
+  - **B2's executor record** (`executors-432d0885….json`): executors on hosts
+    10.116.0.28 and 10.116.1.51, one in each node's range.
+  - **B2's executor logs:** remote shuffle fetches between the two.
+  - **The attempt-8 probe:** tasks observed on both workers.
+- **The cordon procedure is an operational limitation of this two-node profile,
+  not an A2 requirement.** It keeps the stateful services on one node, leaving the
+  Job node headroom for driver and Job pods (500m CPU, 4 GiB). Requests fit either
+  way: 3.00 and 2.00 of 3.92 vCPU. Without the step, Job pods could become
+  unschedulable through fragmentation; worker separation would be unaffected. The
+  limitation is preserved.
+
+### Final A1–A6 matrix: original criterion, live evidence, local-only verification
+
+| Task | Original criterion (§4) | Live evidence (GKE) | Local-only verification | Status | Preserved limitations |
+|---|---|---|---|---|---|
+| A1 | Same image path for driver and workers; all pins and bridge/JAR hashes verified; actual Python task imports project, boto3 and pyspark; no host `.venv`, `.local-data` or private-config dependency | Every application pod on digest `ecce9688…` (registry digest = qualified ID). Attempt-8 probe: 16 worker tasks on `spark-workers-0`/`-1` import boto3 1.40.61 and pyspark 4.1.3 and report artifact `a758851f…`; Python, packages, revision, Java runtime and JVM hash equal the driver's. Every Job re-checks the installed runtime (incl. files and build-manifest digest) before running | Image kits: storage, Spark, initializer, incl. offline connector cache and bridge JAR ([A1 record](a1_image_qualification.md)); packaging tests | **ACCEPTED** | — |
+| A2 | Explicit images, requests/limits, mounts, DNS and anti-affinity; no hostPath or public DB listeners; no automatic driver retries; resource sums fit selected nodes | Attempt-8 snapshot: digest-pinned images, requests and limits on every container, required worker anti-affinity with workers on distinct nodes, 0 hostPath, ClusterIP only, 6 Retain PVCs bound, `seaweedfs_plaintext_8333: BLOCKED`. All 10 Jobs `backoffLimit 0` / `Never`; the live A6 failure produced one pod and no retry. Requests 3.00 and 2.00 of 3.92 vCPU | Rendering tests; kubeconform | **ACCEPTED** | Cordon step for Job-node headroom (operational, above) |
+| A3 | Default behavior unchanged; driver host/bind/ports, Python paths, scratch, cores/memory and shuffle settings resolve consistently; malformed settings reject; no contract or identity-check overrides | B2: executors registered with `spark-driver.gdelt-cloud.svc…:7090`; one executor per node with cross-node remote shuffle; block managers on `/work/spark`. Driver Jobs (B2 and A6) validate artifact, Kafka binding and contract before running | Default-unchanged and malformed-setting rejection (`test_deployment_foundation`: defaults and protected keys, plaintext rejected, missing keystore rejected; Spark option tests); full suite 329 OK | **ACCEPTED** | Malformed-setting rejection is local-only (configuration validation) |
+| A4 | Producer, metadata IDs, offset probes and Spark reader connect with the same principal policy; denied credentials and certificates fail; passwords absent from logs, manifests and command previews | B1 runs 1–5: producer publishes; topic IDs bound in the contract; end offsets captured; EXCLUSIVE checks. B2: executors read every offset over mTLS. Attempt 3: TLS and role negatives (`BAD_CERTIFICATE`, wrong CA and name, `AccessDenied`, `TOPIC_AUTHORIZATION_FAILED`, `497`, `42501`); governing code and material unchanged since, enforcement re-shown by attempt-8 `health`. Secret scans of every evidence set: 0 | Command-preview and report redaction tests; Spark kit `wrong_secret_refused` | **ACCEPTED** | — |
+| A5 | Refuses wrong cluster/namespace, nonempty foreign state, missing secret/mount/runtime or insufficient resources; creates only explicitly new resources; rerun verifies state without resetting credentials or data | T3: foreign SQL state, partial INITIALIZING marker and foreign marker refused; state byte-identical; the empty control claims nothing before checks. Live refusals: namespace config drift, too few Ready nodes, missing Secret input. Positive `preflight --cluster` at every bring-up; READY rerun read-only and T2 persistence (attempts 3–6) | Wrong provider version and build drift, preflight resource accounting and overlap, Secret rotation refusal (`test_deployment_guards`); material and Secret-input safety (`test_deployment_material`); runtime fingerprint mismatch (packaging tests) | **ACCEPTED** | Wrong-cluster, missing-mount and insufficient-resource refusals are local-only negatives |
+| A6 | Captures application, worker, pod and node identities, source/binding hashes, checkpoints and result evidence; failed driver remains blocked; operator can prove stop or leave unresolved safely | Live A6: controlled JVM crash. Job Failed with no retry; epoch Jobs refused; `recovery-assessment` manual and never automatic; stop proof from master, workers and processes; no canonical change; duplicate-free recovery. Attempt 5: real failure with the owner left RUNNING and unresolved. `collect` throughout; driver identity records; executor placement; checkpoint and contract digests; B4 evidence manifests | `collect`, evidence-manifest and recovery-assessment unit tests | **ACCEPTED** | No volume record of an abruptly crashed attempt; node-loss fencing not exercised. Both are deferred to Stage C (C5) as **H1** and **H2**; they are not completed capabilities |
+
+**Stage A exit** (roadmap): the exact image runs on two independent workers (A1, A2);
+S3/JDBC/Kafka/ClickHouse semantic health and the TLS and role negatives pass (A4, A5);
+persistent paths and locks survive ordinary pod replacement (T2, attempts 4–6,
+including B1 and B2 data); identities and raw evidence are recorded (A6). **Met.**
+
+**Deferred to Stage C (C5), recorded in roadmap §4 Stage C:**
+- **H1:** a durable attempt-start marker so the volume-level check fails closed after
+  an abrupt driver crash;
+- **H2:** a live node-loss fencing qualification.
+
+Neither is a completed capability.
 
