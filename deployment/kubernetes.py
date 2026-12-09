@@ -179,7 +179,12 @@ def render(c):
 <postgresql_port remove="1"/><interserver_http_port remove="1"/><https_port>8443</https_port>
 <listen_host>0.0.0.0</listen_host><openSSL><server><certificateFile>/run/tls/tls.crt</certificateFile>
 <privateKeyFile>/run/tls/tls.key</privateKeyFile><disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols></server></openSSL>
-<logger><level>warning</level><console>true</console></logger></clickhouse>'''
+<logger><level>warning</level><console>true</console></logger>
+<metric_log><settings>vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1</settings></metric_log></clickhouse>'''
+    # system.metric_log has ~1,412 columns. Below the default vertical-merge row threshold (131,072),
+    # a merge into a Wide part opens a writer per column at once; ClickHouse 25.8 tracked ~2.3 GB for a
+    # 20k-row merge (resident ~1.3 GB) and refused it under the 3 GiB limit (C4, 2026-12-09). Vertical
+    # merges write one column at a time; metric_log stays enabled and Wide.
     cm('gdelt-clickhouse',{'cloud.xml':xml});mount_config(p['spec'],ch,'gdelt-clickhouse','/etc/clickhouse-server/config.d')
     ch['env']=[{'name':'CLICKHOUSE_USER','value':'m07_admin'},{'name':'CLICKHOUSE_PASSWORD_FILE','value':'/run/admin/password'},
                {'name':'CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT','value':'1'}]
