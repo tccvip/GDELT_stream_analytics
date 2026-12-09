@@ -13,12 +13,18 @@ from storage.manifests import identity,serialize,sha256
 from storage import repairs
 
 
-def source_digests(partition, manifests):
-    version=None;digest=None;count=0
+def source_digests(partition, manifests, bounds=None):
+    """Per source version: (count, publisher-output digest, rows violating ADR-004 D1 bounds).
+
+    bounds={version:(total, {persisted parser-reject row numbers})}: a Silver row inside the
+    rejects or outside 1..total is a disposition violation and keeps the source incomplete."""
+    version=None;digest=None;count=0;bad=0;bounds=bounds or {}
     for row in partition:
         if row.file_version_id!=version:
-            if version is not None:yield (version,count,digest.hexdigest())
-            version=row.file_version_id;digest=hashlib.sha256();count=0
+            if version is not None:yield (version,count,digest.hexdigest(),bad)
+            version=row.file_version_id;digest=hashlib.sha256();count=0;bad=0
+        total,rejects=bounds.get(version,(None,frozenset()))
+        if row.row_number in rejects or (total is not None and not 1<=row.row_number<=total):bad+=1
         m=manifests[version];f=tuple(row.source_fields)
         parsed=(parse_event_fields(f,source_id=version,row_number=row.row_number) if m['dataset']=='events'
                 else parse_fields(f,version,row.row_number,m['dataset']))
@@ -28,7 +34,7 @@ def source_digests(partition, manifests):
                 'file_id':source.file_id,'file_version_id':version,'source_url':source.url,
                 'source_sha256':m['sha256'],'record':json.loads(dumps(asdict(parsed)))}
         digest.update(serialize(record));count+=1
-    if version is not None:yield (version,count,digest.hexdigest())
+    if version is not None:yield (version,count,digest.hexdigest(),bad)
 
 
 def completed_source(publication,manifest,digest,contract,processed):
@@ -38,6 +44,13 @@ def completed_source(publication,manifest,digest,contract,processed):
     counts=publication['bound']['counts']
     if publication['cursor']!=counts['accepted'] or counts['total']!=counts['accepted']+counts['rejected']:
         return False
+    # ADR-004 D1.4: persisted parser-reject identities, well formed, and no Silver row inside them.
+    rejected=publication['bound'].get('rejected')
+    if rejected is None or len(rejected)!=counts['rejected']:return False
+    rows=[n for n,_ in rejected]
+    if len(set(rows))!=len(rows) or any(not 1<=n<=counts['total'] for n in rows):return False
+    if len(digest)>2 and digest[2]!=0:return False
+    digest=tuple(digest[:2])
     if bool(publication['valid_empty'])!=bool(manifest['valid_empty']) or manifest['valid_empty'] and counts['total']:
         return False
     if digest!=(counts['accepted'],publication['bound']['output_sha256']):return False
@@ -81,12 +94,14 @@ class Consumer:
             publications=self.publications_snapshot();pub_revision=self.publication_revision(publications)
             combined=frames['observations'].unionByName(frames['quarantine']).select('file_version_id','row_number','source_fields')
             manifests=self.manifests
-            digests={v:(n,h) for v,n,h in combined.repartition('file_version_id').sortWithinPartitions(
-                'file_version_id','row_number').rdd.mapPartitions(lambda p:source_digests(p,manifests)).collect()}
+            bounds={v:(p['bound']['counts']['total'],frozenset(n for n,_ in p['bound'].get('rejected') or []))
+                    for v,p in ((v,publications.get(self.publications[v])) for v in manifests) if p and 'bound' in p}
+            digests={v:(n,h,b) for v,n,h,b in combined.repartition('file_version_id').sortWithinPartitions(
+                'file_version_id','row_number').rdd.mapPartitions(lambda p:source_digests(p,manifests,bounds)).collect()}
             complete=[]
             for v,m in manifests.items():
                 p=publications.get(self.publications[v])
-                if p and p['source_version']==v and completed_source(p,m,digests.get(v,(0,hashlib.sha256().hexdigest())),
+                if p and p['source_version']==v and completed_source(p,m,digests.get(v,(0,hashlib.sha256().hexdigest(),0)),
                         self.contract,plan['offsets']['end']):complete.append(v)
             head=c.get('heads',self.silver)
             value={'id':self.key,'kind':'m06-query','contract':self.contract,'last_plan':plan,

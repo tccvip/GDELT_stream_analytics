@@ -10,6 +10,7 @@ from ingestion.parsers.common import timestamp
 from ingestion.validator import inspect_archive
 from storage.control import now
 from storage.manifests import file_version, identity, serialize, sha256, verify_manifest
+from storage.normalize import POLICY
 
 
 def validate(path, source):
@@ -156,8 +157,8 @@ class Bronze:
             raise ValueError('Only one version per logical source may be selected')
         bound = {'versions': sorted(versions), 'parser_version': PARSER_VERSION,
                  'code_revision': revision, 'artifact_digest': artifact_digest,
-                 'output_schema_version': 'm04-silver-v1', 'normalization_policy_version': 'm04-v1',
-                 'identity_policy_version': 'm04-v1'}
+                 'output_schema_version': 'm04-silver-v1', 'normalization_policy_version': POLICY,
+                 'identity_policy_version': POLICY}
         coverage = None
         if selection_id:
             from storage.coverage import Coverage

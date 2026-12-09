@@ -6,6 +6,7 @@ from storage.control import Control
 from storage.bronze.remote import Bronze
 from storage.objects import Objects
 from storage.silver import Silver,SCHEMA
+from storage.normalize import POLICY
 from storage.gold import Gold,utc
 from storage.manifests import identity,artifact
 from .envelopes import decode_partition
@@ -19,7 +20,7 @@ class Pipeline:
         self.c=Control(settings.control_dsn)
         self.bronze=Bronze(settings,Objects(settings,role='OWNER'),self.c)
         self.batch=self.bronze.load_batch(contract['batch_id'])
-        if self.batch['artifact_digest']!=contract['artifact'] or self.batch['identity_policy_version']!='m04-v1':
+        if self.batch['artifact_digest']!=contract['artifact'] or self.batch['identity_policy_version']!=POLICY:
             raise ValueError('Frozen source inventory artifact/policy differs from execution')
         self.manifests={v:self.bronze.registered(v) for v in self.batch['versions']}
         self.silver=Silver(settings,self.bronze,spark)

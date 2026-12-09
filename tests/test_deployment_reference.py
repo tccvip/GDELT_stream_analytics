@@ -151,12 +151,17 @@ class ReferencePreflightTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
 
     def test_reference_namespace_isolation_is_the_canonical_one(self):
+        # ADR-004 D3: isolated reference GOLD over the pinned accepted canonical Silver head; no
+        # per-epoch Bronze-to-Silver rebuild. Completeness, repairs and M06 endpoints still gate it.
         source = Path('processing/batch/reference.py').read_text()
-        self.assertIn("namespace='p3_ref_'+contract['query_epoch'][:12]", source)
-        self.assertIn("'p3_refgold_'+contract['query_epoch'][:12]", source)
-        self.assertIn("scope['ends']", source)  # M06-recorded endpoints, not invented ones
+        self.assertIn("reference_namespace = 'p4_refgold_' + contract['query_epoch'][:12]", source)
+        self.assertNotIn("p3_ref_", source)                                   # no reference Silver rebuild
+        self.assertIn("reference_gold.run(scope['ends'], contract['as_of'], settings.namespace)", source)
+        self.assertIn("Silver(settings, bronze, spark).read_head()", source)  # pinned accepted head
         self.assertIn("complete_source_versions", source)
         self.assertIn("Required repairs have not completed", source)
+        for check in ('audit_source', 'renormalization_mismatch', 'canonical_sql', 'compare_all', 'pending_correction'):
+            self.assertIn(check, source)
 
 
 if __name__ == '__main__':

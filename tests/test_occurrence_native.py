@@ -11,6 +11,7 @@ from prerequisite_helpers import PostgresFixture,FixtureConnection
 from storage.control import Control
 from storage.config import Settings,check_jvm
 from storage.manifests import artifact,serialize,sha256
+from storage.normalize import POLICY
 
 def native_case(mode, ROOT):
     kind='silver';state=ROOT/'silver-state.json'
@@ -45,7 +46,7 @@ def native_case(mode, ROOT):
       spark=builder.getOrCreate()
       try:
        java=spark._jvm.java.lang.System.getProperty('java.runtime.version');check_jvm(spark.version,spark._jvm.scala.util.Properties.versionNumberString(),java);result['java']=java
-       manifest={'artifact_digest':artifact()[1],'identity_policy_version':'m04-v1','versions':['version']}
+       manifest={'artifact_digest':artifact()[1],'identity_policy_version':POLICY,'versions':['version']}
        bronze=SimpleNamespace(control=c,load_batch=lambda batch:manifest)
        engine=Silver(replace(Settings(),namespace='native_'+key),bronze,spark)
        m,raw,_=EnvelopeTests().fixture('events');row=normalize(raw,m,1,datetime(2026,11,29,tzinfo=timezone.utc))

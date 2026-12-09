@@ -66,6 +66,36 @@ def activate_rebuild(control, bronze, candidate_namespace, expected_operation):
     return result
 
 
+def canonical_sql(observations, dataset):
+    """Canonical relation for one dataset, recomputed over ALL observations (ADR-004 D2).
+
+    Identical payloads under one business key collapse (VALID, source_occurrences=n); distinct
+    payloads are DISPUTED. The displayed variant follows explicit provenance order, not row_id
+    hash order. GKG rows whose source GKGRECORDID maps to more than one (collection, document)
+    are flagged RECORD_ID_REUSED; the flag is recomputed globally, so later reuse flags both rows.
+    """
+    if dataset not in DATASETS:
+        raise ValueError('Unknown canonical dataset')
+    reuse = ('' if dataset != 'gkg' else f""", reused AS (
+          SELECT gkg_record_id FROM obs GROUP BY gkg_record_id
+          HAVING count(DISTINCT struct(collection_id, document_identifier)) > 1)""")
+    flags = ('v.quality_flags' if dataset != 'gkg' else
+             "CASE WHEN r.gkg_record_id IS NULL THEN v.quality_flags "
+             "ELSE array_union(v.quality_flags, array('RECORD_ID_REUSED')) END")
+    join = '' if dataset != 'gkg' else ' LEFT JOIN reused r ON v.gkg_record_id=r.gkg_record_id'
+    return f"""WITH obs AS (SELECT * FROM {observations} WHERE dataset='{dataset}'), variants AS (
+          SELECT *, count(*) OVER (PARTITION BY business_key) AS source_occurrences,
+            row_number() OVER (PARTITION BY business_key
+              ORDER BY observed_at, feed, file_version_id, row_number) AS choice
+          FROM obs
+        ), conflicts AS (
+          SELECT business_key, count(DISTINCT equality_payload) AS variants FROM obs GROUP BY business_key
+        ){reuse}
+        SELECT v.* EXCEPT (choice, quality_flags), {flags} AS quality_flags,
+          CASE WHEN c.variants>1 THEN 'DISPUTED' ELSE 'VALID' END AS status
+        FROM variants v JOIN conflicts c ON v.business_key=c.business_key{join} WHERE v.choice=1"""
+
+
 class Silver:
     def __init__(self, settings, bronze, spark):
         self.settings, self.bronze, self.spark = settings, bronze, spark
@@ -245,15 +275,7 @@ class Silver:
                     for name in DATASETS:
                         # Full canonical relation is intentionally the correctness reference first.
                         # Equality compares complete payload, not hash alone, across all dates/feeds.
-                        candidates = self.spark.sql(f'''WITH variants AS (
-                          SELECT *, count(*) OVER (PARTITION BY business_key) AS source_occurrences,
-                            row_number() OVER (PARTITION BY business_key ORDER BY row_id) AS choice
-                          FROM {self.prefix}.observations WHERE dataset='{name}'
-                        ), conflicts AS (
-                          SELECT business_key, count(DISTINCT equality_payload) AS variants
-                          FROM {self.prefix}.observations WHERE dataset='{name}' GROUP BY business_key
-                        ) SELECT v.*, CASE WHEN c.variants>1 THEN 'DISPUTED' ELSE 'VALID' END AS status
-                          FROM variants v JOIN conflicts c ON v.business_key=c.business_key WHERE choice=1''').drop('choice')
+                        candidates = self.spark.sql(canonical_sql(f'{self.prefix}.observations', name))
                         # Reorder exactly to the table's explicit schema before UPDATE/INSERT *.
                         columns = self.spark.table(self.prefix + '.' + name).columns
                         candidates.select(columns).createOrReplaceTempView('m04_candidate')
@@ -263,7 +285,8 @@ class Silver:
                             sql = f'''MERGE INTO {self.prefix}.{name} t USING m04_desired s
                                ON t.business_key=s.business_key
                                WHEN MATCHED AND (t.row_id<>s.row_id OR t.status<>s.status OR
-                                  t.source_occurrences<>s.source_occurrences) THEN UPDATE SET *
+                                  t.source_occurrences<>s.source_occurrences OR
+                                  NOT (t.quality_flags <=> s.quality_flags)) THEN UPDATE SET *
                                WHEN NOT MATCHED THEN INSERT *'''
                             expected = lambda name=name, desired=desired: (
                                 desired.exceptAll(self.spark.table(self.prefix + '.' + name)).limit(1).count() == 0
@@ -281,6 +304,9 @@ class Silver:
                             (SELECT count(*) n FROM {self.prefix}.observations WHERE dataset='{name}'
                              GROUP BY business_key,equality_payload)''').first()['duplicates']
                         canonical_counts[name] = {'status_counts': statuses, 'duplicate_occurrences': duplicates}
+                        if name == 'gkg':  # ADR-004 D2.2: reported, never hidden
+                            canonical_counts[name]['record_id_reused_rows'] = self.spark.table(self.prefix + '.gkg').filter(
+                                "array_contains(quality_flags, 'RECORD_ID_REUSED')").count()
                     changed = any(receipt['snapshot_id'] != record['base_snapshots'][name]['snapshot_id']
                                   for name, receipt in record['receipts'].items())
                     record.update(state='COMPLETE', counts=counts, canonical_counts=canonical_counts,

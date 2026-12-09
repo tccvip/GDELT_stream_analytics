@@ -7,7 +7,7 @@ from ingestion.parsers import RejectedRow
 from ingestion.publisher.parsing import PARSERS
 from storage.manifests import identity, serialize
 
-POLICY = 'm04-v1'
+POLICY = 'm04-v2'  # ADR-004 D2: GKG identity includes the document; drives row_id and batch binding
 
 # Zero-based positions from the v2 codebook; codes/IDs remain strings where lexical.
 EVENT_NUMERIC = {0: 'int', 2: 'int', 3: 'int', 4: 'decimal', 25: 'int', 29: 'int',
@@ -95,7 +95,10 @@ def normalize_parsed(result, manifest, row_number, ingested_at, *, raw=None):
                        observed_at=result.mention_observed_at, collection_id=result.collection_id,
                        source_name=result.source_name, document_identifier=result.document_identifier)
         else:
-            row.update(business_key=result.record_id, gkg_record_id=result.record_id,
+            # ADR-004 D2: GKGRECORDID is reused upstream (translingual serial restart), so the canonical
+            # identity is (record ID, collection, exact document identifier); the source ID is kept.
+            row.update(business_key=identity('gkg-v2', result.record_id, result.collection_id, result.document_identifier),
+                       gkg_record_id=result.record_id,
                        observed_at=result.document_observation_proxy_at,
                        collection_id=result.collection_id, source_name=result.source_name,
                        document_identifier=result.document_identifier,

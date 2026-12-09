@@ -196,6 +196,15 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(progress['barriers'], {})
         self.assertTrue(progress['valid_empty'])
 
+    def test_publication_persists_parser_reject_identities(self):
+        # ADR-004 D1.3: rejected source rows keep their identity (row number, reason) in the bound.
+        good = '\t'.join(fields()).encode()
+        row = self.promoted(good + b'\n' + b'\xff\xfe broken\n' + good + b'\n')
+        progress = publish(self.bronze, row['id'], KafkaPublisher(KafkaSettings(), FakeProducer()), 'epoch', incarnation={})
+        self.assertEqual(progress['bound']['counts'], {'total': 3, 'accepted': 2, 'rejected': 1})
+        self.assertEqual(progress['bound']['rejected'], [[2, 'INVALID_UTF8']])
+        self.assertEqual(progress['state'], 'COMPLETE')
+
     def test_publish_repeat_and_acknowledgement_gap(self):
         row = self.promoted()
         publisher = KafkaPublisher(KafkaSettings(), FakeProducer())

@@ -11,7 +11,8 @@ class CompletionTests(unittest.TestCase):
         digest=hashlib.sha256(b'rows' if accepted else b'').hexdigest()
         publication={'state':'COMPLETE','source_version':'source','destination':destination,'cursor':accepted,
                      'valid_empty':empty,'bound':{'counts':{'accepted':accepted,'rejected':rejected,'total':accepted+rejected},
-                                                'output_sha256':digest},
+                                                'output_sha256':digest,
+                                                'rejected':[[n,'INVALID_UTF8'] for n in range(accepted+1,accepted+rejected+1)]},
                      'barriers':{'topic:0':4} if accepted else {},'first_offsets':{'topic:0':2} if accepted else {}}
         return publication,{'valid_empty':empty},(accepted,digest),{
             'destination':destination,'initial_offsets':{'topic':{'0':0,'1':0,'2':0}}},{'topic':{'0':4,'1':0,'2':0}}
@@ -26,6 +27,8 @@ class CompletionTests(unittest.TestCase):
             target[path[-1]]=value
             self.assertFalse(completed_source(*changed))
         self.assertFalse(completed_source(args[0],args[1],(1,args[2][1]),args[3],args[4]))
+        legacy=copy.deepcopy(args[0]);del legacy['bound']['rejected']  # ADR-004 D1: no reject identities
+        self.assertFalse(completed_source(legacy,*args[1:]))
 
     def test_verified_empty_and_all_rejected_account_without_offset(self):
         self.assertTrue(completed_source(*self.fixture(0,0,True)))

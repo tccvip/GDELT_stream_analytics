@@ -85,6 +85,7 @@ def publish(bronze, version, publisher, epoch, incarnation=None, rate=0, fault=l
             # Disk spool permits exact output hashing and row counts before any send.
             with tempfile.TemporaryFile(mode='w+', encoding='utf-8', dir=bronze.settings.scratch_path()) as output:
                 counts = {'total': 0, 'accepted': 0, 'rejected': 0}
+                rejected = []  # ADR-004 D1.3: [row_number, reason_code]; bytes stay in Bronze
                 digest = hashlib.sha256()
                 with zipfile.ZipFile(path) as archive, archive.open(manifest['zip_member']) as rows:
                     for number, raw in enumerate(rows, 1):
@@ -92,6 +93,7 @@ def publish(bronze, version, publisher, epoch, incarnation=None, rate=0, fault=l
                         counts['total'] += 1
                         if isinstance(result, RejectedRow):
                             counts['rejected'] += 1
+                            rejected.append([number, result.reason_code])
                             continue  # original reject bytes remain authoritative in Bronze
                         counts['accepted'] += 1
                         record = {'schema_version': PARSER_VERSION, 'dataset': source.dataset,
@@ -101,7 +103,7 @@ def publish(bronze, version, publisher, epoch, incarnation=None, rate=0, fault=l
                         line = serialize(record)
                         digest.update(line)
                         output.write(line.decode())
-                bound = {'counts': counts, 'output_sha256': digest.hexdigest()}
+                bound = {'counts': counts, 'output_sha256': digest.hexdigest(), 'rejected': rejected}
                 if 'bound' in progress and progress['bound'] != bound:
                     raise ValueError('Parser output changed under existing publication identity')
                 progress['bound'] = bound
