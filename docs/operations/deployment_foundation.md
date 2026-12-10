@@ -640,7 +640,8 @@ completion gates; cloud evidence must be newly generated.
   historical --start START_UTC --end END_UTC
 # After completion: register local landing bytes using existing Bronze checks.
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json prepare --execute -- promote
-# Archive and manually retire each completed fixed-name Job before its next use.
+# Archive (collect) and manually retire each completed fixed-name Job before ITS OWN next use only;
+# never retire gdelt-driver while a later Job of the same epoch still needs it as a prerequisite.
 # B1: select the real slot, freeze, publish to the PROVISIONED topics, emit the contract.
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json prepare --execute -- \
   real-slot --slot 20261106001500
@@ -652,8 +653,10 @@ completion gates; cloud evidence must be newly generated.
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json probe --execute
 # Wait for probe completion; preserve /work/worker-probe.json and actual pod/node mapping.
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json driver --execute
-# B3: independent reference rebuild, only after gdelt-driver SUCCEEDED. Keep that succeeded gdelt-driver Job:
-# reference, serving and verify check the live Job object (corrected 2026-12-10, attempt-9 P10).
+# B3: independent reference rebuild, only after gdelt-driver SUCCEEDED.
+# RETAIN the succeeded gdelt-driver Job (do not delete it) until reference, serving and verify (incl. retry)
+# have succeeded and their evidence is collected: those Jobs check the live gdelt-driver Job object.
+# Deleting it early forces a driver rerun (incident 2026-12-10, attempt-9 P10; see the hardening log).
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json reference --execute
 # Only after M06 Job completion and independent completion/Gold inspection:
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json serving --execute -- publish

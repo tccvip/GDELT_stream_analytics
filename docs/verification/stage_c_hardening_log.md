@@ -631,3 +631,30 @@ No polling, no historical replay; attempt 8 untouched (scaled to zero, 6 PVCs Bo
   - C1 index cache and landing prune: they apply to the supervised acquisition path. The manual `historical` path
     downloaded the full master lists (273 MB, kept on the epoch volume).
   - Continuous operation and the 30-minute claim under load.
+
+### P10 follow-ups (2026-12-10; evidence `.local-data/a9-p11-20261210/i1-*`, `i2-*`)
+- **Duplicate physical rows cannot become duplicate logical publications.**
+  - `activations` is `ReplacingMergeTree ORDER BY (scope, sequence)`.
+  - Every reader uses `FINAL` (`activations_for_dashboard`, `released_*`, `active_*`, publisher checks) or set
+    membership (`IN (SELECT …)`, `max(sequence)`). The reader role is granted only these views.
+  - Live, while the parts were unmerged: `activations` had 2 raw rows and 1 `FINAL`; windows had 107,820 raw rows
+    for the publication against **56,910** in `released_`/`active_windows`; baselines and bursts showed 38,799 and
+    38,799 through the views; the freshness-panel join returned 1 row.
+- **Incident: unnecessary driver re-run (operator error, no data change).**
+  - At 03:5x I retired the succeeded `gdelt-driver` Job before `reference`.
+  - `reference`, `serving` and `verify` require the live succeeded Job object (`PREREQUISITES`,
+    `deployment/__main__.py`), so `reference` refused.
+  - The re-run (03:58:52–03:59:30) processed 0 rows (start offsets = end offsets on all 9 partitions). SQL and
+    Iceberg catalog digests were unchanged.
+  - It added exactly four epoch files:
+
+    | Record | Content |
+    |---|---|
+    | `evidence/e8a99986aaf14e449fb40c54d548f0ca.json` | Driver pod identity (`gdelt-driver-fxdql` on `sjd9`, artifact, config and contract digests) |
+    | `evidence/executors-e91e94810535404b85e72c14eab73088.json` | Executor placement: 2 distinct hosts, RECORDED |
+    | `execution/attempts/a42d5ab39c7643148e0604a198966362.json` | C5 attempt marker, FINISHED 03:59:01–03:59:26 |
+    | `execution/runs/e91e94810535404b85e72c14eab73088.json` | Run record: exit 0, Spark stopped, 24.8 s, 0 input rows |
+
+  - Consequence: B3 and B4 name the re-run's ID as `m06_run`. The data-processing run is `d8eb59e0…`.
+  - **Runbook corrected** (`deployment_foundation.md`): retain the succeeded driver Job until reference, serving and
+    verify (including retry) have succeeded and their evidence is collected.
