@@ -537,3 +537,42 @@ unchanged (8 pods running).
     image, so the qualified image did not need a rebuild.
   - The wrong-checksum check in the smoke module is client-side (expected SHA-256). Server-side MD5 enforcement was
     shown live in P6 (wrong `md5Hash` → 400, object absent).
+
+## P9: attempt 9 deployed (owner-approved, 2026-12-10)
+Evidence: `.local-data/a9-p9-20261210/` (`LOG.md`, `SHA256SUMS`). No GDELT data acquired or registered (P10 not started).
+
+- **Configuration** (private `a9.json`): deployment `gdelt-a9-01`, namespace `gdelt-a9`, topic prefix `gdelt-a9-01`,
+  fresh Kafka cluster ID, image `…@sha256:95a1ca1c…`, artifact `ed2d3faa…`, `bronze_store` (GCS, private Google APIs),
+  6 × 10Gi `gdelt-retain` volumes.
+- **Material:** fresh Stage A material (26 Secrets; `validate` VALID, owner-only).
+- **Disk budget:** verified before provisioning (180 + 6 × 10 GB). After deployment: **SSD 240 / 250 GB**, 14 disks,
+  CPUS 8 / 32, 2 instances.
+- **Attempt 8:** status and collect taken, then scaled to zero again. Its 6 PVCs and disks are Bound and untouched.
+  Both deployments cannot run within 8 vCPU (plan §4).
+- **Capacity blocker resolved by owner decision.**
+  - `preflight` refused: "Insufficient unallocated node requests for clickhouse".
+  - Cause: the Workload Identity `gke-metadata-server` DaemonSet (0.1 vCPU per node), plus GKE scheduling both
+    `kube-dns` replicas (0.27 vCPU each) and `kube-state-metrics` onto `sjd9` after the node recreation. The greedy
+    placement dead-ended although 4 feasible placements existed.
+  - Fix: `sjd9` cordoned, one `kube-dns` pod deleted; the replacement became Ready on `rh0f`, and DNS stayed up on the
+    other replica. Then uncordoned.
+  - The empty pilot namespace (deployment label `gdelt-a9-pilot`) was deleted because `preflight` refuses to adopt
+    a foreign namespace.
+  - `preflight` then passed unmodified.
+- **Deployment:**
+  - `apply` created 63 resources.
+  - Placement procedure: services and worker-0 on `rh0f`; Spark master, worker-1 and the Job slot on `sjd9`.
+  - `install-secrets` installed 26 Secrets; 8/8 pods Ready, 0 restarts; both Spark workers registered.
+  - `initialize` **READY**.
+  - `health` **HEALTHY_DEPENDENCIES_ONLY**: SeaweedFS buckets `gdelt-curated` and `gdelt-staging` only (no Bronze
+    bucket); plaintext port 8333 blocked; catalog role, ClickHouse, Grafana and PostgreSQL healthy; three
+    `gdelt-a9-01` topics; 0 unfinished operations.
+  - Spark `probe` **PASS** (executors observed on both workers).
+- **GCS access as deployed**, read-only against the retained smoke object; no new object:
+  - `gdelt-ingestion` resolves to the writer GSA and `gdelt-driver` to the reader GSA. Both read the object, the stored
+    MD5 and CRC32C match its bytes, and delete is refused (403).
+  - `spark-workers-0` and `-1` (`gdelt-worker`) resolve to the reader GSA; `GcsStore.verify` passes.
+- **Not yet exercised** (first use in P10):
+  - Iceberg: the JDBC catalog database exists and the catalog role logs in (`health`), but Iceberg creates its catalog
+    tables on the first commit.
+  - Bronze registration and Kafka publication through the GCS path.
