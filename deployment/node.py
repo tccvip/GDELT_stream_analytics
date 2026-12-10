@@ -208,6 +208,17 @@ def evidence_manifest(work=Path('/work'),*,exclude=()):
     return files
 
 
+def require_epoch_artifact(c,value):
+    """Strict artifact identity for an epoch-scoped operation: contract = configuration = packaged image.
+
+    driver/reference/stage-contract already enforce this; serving and verify use it too, so an epoch is only
+    ever executed, published or verified by the processing artifact it was frozen with.
+    """
+    from storage.manifests import artifact
+    if value.get('artifact')!=c['application_artifact'] or artifact()[1]!=c['application_artifact']:
+        raise ValueError('Execution/image artifact differs')
+
+
 def verify(c,work=Path('/work'),retry=False):
     """Roadmap B3/B4 verification (fresh-process reader digests, Grafana panels) with A6 evidence.
 
@@ -217,6 +228,7 @@ def verify(c,work=Path('/work'),retry=False):
     from storage.local import atomic_json
     from serving.real import run
     value,last=completed_execution(work)
+    require_epoch_artifact(c,value)
     placement=work/'evidence'/('executors-'+last['run_id']+'.json')
     hosts=json.loads(placement.read_text()).get('distinct_hosts') or [] if placement.is_file() else []
     if len(hosts)<2:raise ValueError('Roadmap B2 requires M06 executors observed on two distinct worker hosts')
@@ -417,6 +429,7 @@ def main(argv=None):
             else:
                 if len(rest)!=1 or rest[0] not in ('publish','resume','refresh'):raise ValueError('Expected publish, resume or refresh')
                 value=json.loads((work/'contract.json').read_text())
+                require_epoch_artifact(c,value)  # before authorize(): a refused epoch is left untouched
                 from .completion import authorize,domain_of,published
                 if domain_of(work):
                     # C4: only a complete final scope of the domain's latest epoch may authorize serving.

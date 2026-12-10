@@ -124,6 +124,9 @@ class EvidenceTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.work = Path(self.temp.name)
+        # verify() enforces contract = configuration = packaged artifact (R2 scoped rule); align the fixture with it.
+        patcher = patch('storage.manifests.artifact', lambda: ('rev', configuration()['application_artifact']))
+        patcher.start();self.addCleanup(patcher.stop)
 
     def write(self, relative, text='x'):
         path = self.work / relative;path.parent.mkdir(parents=True, exist_ok=True);path.write_text(text);return path
@@ -144,7 +147,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(manifest['worker-probe.json'], hashlib.sha256(b'worker-probe.json').hexdigest())
 
     def staged(self, reference='PASS'):
-        contract = {'query_epoch': 'abcdef012345'};raw = json.dumps(contract).encode()
+        contract = {'query_epoch': 'abcdef012345', 'artifact': configuration()['application_artifact']};raw = json.dumps(contract).encode()
         (self.work / 'contract.json').write_bytes(raw)
         self.write('prepared/abcdef012345/contract.json').write_bytes(raw)
         self.write('prepared/abcdef012345/state.json', json.dumps({'state': 'COMPLETE'}))
@@ -155,6 +158,16 @@ class EvidenceTests(unittest.TestCase):
         self.write('serving/receipt.json', '{}')
         self.write('evidence/driver.json', json.dumps({'pod': 'driver-pod', 'node': 'n1'}))
         self.write('evidence/executors-r.json', json.dumps({'state': 'RECORDED', 'distinct_hosts': ['10.0.0.5', '10.0.0.6']}))
+
+    def test_verify_refuses_a_contract_frozen_with_another_artifact(self):
+        self.staged()
+        raw = json.dumps({'query_epoch': 'abcdef012345', 'artifact': 'f' * 64}).encode()
+        (self.work / 'contract.json').write_bytes(raw);(self.work / 'prepared/abcdef012345/contract.json').write_bytes(raw)
+        with patch('serving.real.run') as run:
+            with self.assertRaisesRegex(ValueError, 'Execution/image artifact differs'):
+                node.verify(configuration(), self.work)
+            run.assert_not_called()
+        self.assertFalse((self.work / 'verification').exists())
 
     def test_verify_uses_split_layout_actual_identities_and_writes_manifest(self):
         self.staged()

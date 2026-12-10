@@ -44,7 +44,7 @@ def live_configuration(c, kube):
     return live
 
 
-def check_scope(live, new):
+def check_scope(live, new, *, artifact_transition=False):
     for key in sorted(set(live) | set(new)):
         if key == 'images':
             images = set(live['images']) | set(new['images'])
@@ -53,10 +53,14 @@ def check_scope(live, new):
                 raise ValueError('Only the application image may change: ' + ','.join(other))
         elif live.get(key) != new.get(key):
             if key == 'application_artifact':
-                raise ValueError('Processing artifact change requires a new frozen deployment')
+                if not artifact_transition:
+                    raise ValueError('Processing artifact change requires a new frozen deployment')
+                continue  # explicit, owner-invoked transition; per-epoch and per-domain gates keep old epochs read-only
             raise ValueError('Only the application image may change: ' + key)
     if live['images']['application'] == new['images']['application']:
         raise ValueError('Application image is unchanged')
+    if artifact_transition and live.get('application_artifact') == new.get('application_artifact'):
+        raise ValueError('Artifact transition requested but the processing artifact is unchanged')
 
 
 def quiescent(c, kube):
@@ -95,7 +99,7 @@ def wait_ready(c, kube, select, image, sleep, timeout):
         sleep(5)
 
 
-def update_image(c, execute, kube, *, sleep=time.sleep, timeout=600):
+def update_image(c, execute, kube, *, sleep=time.sleep, timeout=600, artifact_transition=False):
     validate(c)
     live = live_configuration(c, kube)
     image = c['images']['application']
@@ -111,7 +115,7 @@ def update_image(c, execute, kube, *, sleep=time.sleep, timeout=600):
                     'spark_pods_before': [identity(p) for p in pods]}
         return {'action': 'RESUMED', 'config_sha256': fingerprint(c), 'pending_pods': pending,
                 **roll(c, kube, pods, image, sleep, timeout)}
-    check_scope(live, c)
+    check_scope(live, c, artifact_transition=artifact_transition)
     changes = rendered_changes(live, c)
     allowed = ALLOWED_KINDS | {('Namespace', c['namespace'])}
     if not set(changes) <= allowed:
@@ -121,6 +125,8 @@ def update_image(c, execute, kube, *, sleep=time.sleep, timeout=600):
             'from_image': live['images']['application'], 'to_image': c['images']['application'],
             'application_artifact': c['application_artifact'], 'resources': [k + '/' + n for k, n in changes],
             'spark_pods_before': [identity(p) for p in spark_pods(before)]}
+    if live.get('application_artifact') != c['application_artifact']:
+        plan['artifact_transition'] = {'from': live['application_artifact'], 'to': c['application_artifact']}
     if not execute:
         return {'action': 'PLAN_ONLY', **plan}
     items = [i for k, i in _items(c).items() if k in set(changes)]

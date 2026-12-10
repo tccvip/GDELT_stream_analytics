@@ -318,7 +318,8 @@ def main(argv=None):
     pf=sub.add_parser('preflight');pf.add_argument('--cluster',action='store_true')
     r=sub.add_parser('render');r.add_argument('--output',type=Path,required=True)
     sub.add_parser('apply').add_argument('--execute',action='store_true')
-    sub.add_parser('update-image',help='Guarded in-place application-image update (ADR-003 amendment)').add_argument('--execute',action='store_true')
+    up=sub.add_parser('update-image',help='Guarded in-place application-image update (ADR-003 amendment)');up.add_argument('--execute',action='store_true')
+    up.add_argument('--artifact-transition',action='store_true',help='Explicit owner-approved processing-artifact transition (new domains only)')
     s=sub.add_parser('install-secrets');s.add_argument('--directory',required=True);s.add_argument('--execute',action='store_true')
     for mode in ('initialize','health','driver','ingestion','prepare','serving','probe','reference','verify'):
         j=sub.add_parser(mode);j.add_argument('--execute',action='store_true')
@@ -352,7 +353,7 @@ def main(argv=None):
             elif args.command=='install-secrets':result=secrets(c,args.directory,args.execute)
             elif args.command=='update-image':
                 from .update import update_image
-                result=update_image(c,args.execute,kube)
+                result=update_image(c,args.execute,kube,artifact_transition=args.artifact_transition)
             elif args.command=='apply':
                 if not args.execute:result={'action':'PLAN_ONLY','resources':[x['kind']+'/'+x['metadata']['name'] for x in render(c)['foundation']['items']]}
                 else:

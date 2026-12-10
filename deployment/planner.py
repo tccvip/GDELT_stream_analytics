@@ -149,6 +149,25 @@ def load_domain(base, name):
     return (json.loads(path.read_text()) if path.is_file() else None), path
 
 
+def domain_artifacts(base, domain):
+    """Processing artifacts a domain's epoch chain is bound to: the recorded one plus every prepared contract's."""
+    found = {domain['artifact']} if domain.get('artifact') else set()
+    for epoch in domain['epochs']:
+        contract = Path(base) / 'prepared' / epoch['key'] / 'contract.json'
+        if not contract.is_file():
+            raise ValueError('Domain epoch ' + epoch['key'] + ' has no prepared contract; artifact binding unknown')
+        found.add(json.loads(contract.read_text())['artifact'])
+    return found
+
+
+def require_domain_artifact(base, domain, current):
+    """One processing artifact per domain epoch chain; a different artifact needs a new domain."""
+    bound = domain_artifacts(base, domain)
+    if bound and bound != {current}:
+        raise ValueError('Domain ' + domain['domain'] + ' is bound to processing artifact ' + ','.join(sorted(bound))
+                         + '; a different artifact requires a new domain')
+
+
 def load_epoch(base, key):
     return json.loads((Path(base) / 'epochs' / key / 'epoch.json').read_text())
 
@@ -171,6 +190,7 @@ def set_epoch_state(domain, path, key, **fields):
 def prepare_epoch(c, name, cutoff, *, create_start=None, base=Path('/work'), max_offsets=None):
     """In-cluster C2 step (prepare Job identity): admit, record immutably, freeze, publish, contract."""
     from storage.local import locked
+    from storage.manifests import artifact
     from serving.real import TERMINAL
     base = Path(base)
     with locked(base / 'domains'):
@@ -178,9 +198,11 @@ def prepare_epoch(c, name, cutoff, *, create_start=None, base=Path('/work'), max
         if domain is None:
             if create_start is None:
                 raise ValueError('Unknown domain; create it with an explicit start slot')
-            domain = new_domain(name, create_start);atomic_json(path, domain)
-        elif create_start is not None and create_start != domain['start_slot']:
-            raise ValueError('Domain exists; its start slot cannot change')
+            domain = {**new_domain(name, create_start), 'artifact': artifact()[1]};atomic_json(path, domain)
+        else:
+            require_domain_artifact(base, domain, artifact()[1])  # before any write to an existing domain
+            if create_start is not None and create_start != domain['start_slot']:
+                raise ValueError('Domain exists; its start slot cannot change')
         for state in sorted((base / 'prepared').glob('*/state.json')):
             if json.loads(state.read_text())['state'] not in TERMINAL:
                 raise ValueError('Unresolved work: prepared epoch ' + state.parent.name + ' is not terminal')
