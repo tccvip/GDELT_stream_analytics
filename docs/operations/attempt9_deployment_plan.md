@@ -373,3 +373,60 @@ Two qualified images, because the U0 guarded update (`deployment/update.py`) all
   - epoch 2 Gold 189.6 s → **90.3 s**;
   - epoch 1 unchanged (one batch, 66.8 s);
   - driver run 507 s → about 408 s (estimate: minus the first invocation's 99.3 s).
+
+## 8. R2 proposal: Option A live (prepared 2026-12-10; NOT approved; nothing executed)
+
+Image 2: revision `58d73c2`, `sha256:3ac41b0f…`, processing artifact `a1ff2707…` (≠ deployed `ed2d3faa…`). U0 correctly
+refuses the artifact change.
+
+**Measured resource position** (after P11 and R1; quota 240 / 250 GB SSD, 8 / 32 CPUS, 2 nodes):
+
+| Volume (attempt 9) | Free | P11 growth for the same workload |
+|---|---|---|
+| SeaweedFS | 9.17 GB | +0.63 GB |
+| ClickHouse | 8.50 GB | +1.26 GB |
+| Kafka | 9.40 GB | +0.49 GB |
+| Epoch | 9.37 GB | +0.33 GB (mostly the index cache; already warm) |
+| PostgreSQL / Grafana | 9.9 GB | negligible |
+
+**Options:**
+
+| | A. New frozen deployment `gdelt-a10` (strongest isolation) | B. U0 amendment: new artifact for new epochs only, on attempt 9 |
+|---|---|---|
+| Disk | +60 GB SSD (6 × 10 GB): **240 + 60 = 300 > 250.** Needs a quota increase to ≥ 300 GB (not certain on a Free Trial), **or** retiring attempt 8 (80 GB; holds retained data and publications), **or** a pd-standard StorageClass (toolkit change) | **0 new disks**; the P11-equivalent growth fits every PVC with ≥ 7 GB to spare |
+| vCPU | 8-vCPU ceiling: attempt 9 must be scaled to zero while attempt 10 runs (as attempt 8 was in P3) | Unchanged |
+| Identity / IAM | New Workload Identity bindings for `gdelt-a10/{gdelt-ingestion,gdelt-driver,gdelt-worker}` (IAM change) | None |
+| Isolation | Separate namespace, control DB, Kafka, Iceberg and ClickHouse; P11 untouched by construction | Same stores; isolated by a **new domain** (e.g. `cday2`: new Silver, batch and Gold namespaces, new scope and sequence) and new topic ranges. `p5_g_cday`, P10 and P11 epochs untouched |
+| Rule change | None | `deployment/update.py` must allow an artifact change. That breaks the "one frozen artifact per deployment" invariant: old epochs (bound to `ed2d3faa`) can no longer be re-run by driver or reference (they would fail closed on the artifact check), only read |
+| Rollback | Scale `gdelt-a10` to zero; resume attempt 9 | U0 back to image 1 (`8057fc0d`); the new-domain epochs remain as data |
+
+**Recommendation:** A, if an SSD quota increase is granted (cleanest; no rule change). Otherwise B, under a separately
+approved, narrowly scoped U0 amendment (new domain only; old-epoch re-execution explicitly refused). Retiring attempt 8
+is not proposed.
+
+**Common procedure** (either option):
+1. **Preserve:** final collect and checksums of attempt 9 (P10, P11, R1 evidence). No deletion of PVCs, PVs, publications
+   or GCS objects.
+2. **Inputs:** the same nine slots as P11. GCS Bronze already holds the 54 objects.
+   - B: control rows exist, so the supervisor re-checks them without downloading.
+   - A: the new control DB re-registers them; promotion reuses matching GCS objects create-only, after the GDELT
+     download to landing.
+3. **Epochs:** same cutoffs as P11 (02:45, then 03:45), new domain; `prepare epoch`, `stage-contract`, `driver` (now
+   `gold_mode='epoch'`), `reference`, `serving publish`, `verify`, then the serving retry and `verify -- retry`.
+4. **Acceptance:**
+   - **Gold invocation count:** exactly 1 `gold-generation` operation per epoch, and the run record has
+     `gold_mode: epoch` and `epoch_gold: ACCEPTED`. P11 had 1 and 2.
+   - **Silver accounting:** micro-batch count unchanged (epoch 2: 2), with every micro-batch's Silver operation COMPLETE
+     before the Gold operation's `created_at`.
+   - **Canonical content vs P11:** Silver canonical counts and order-independent content hashes equal P11 epochs
+     `1fa87f6d57bc` and `8bb9ab9aa30f`. Gold rows of the accepted generations (windows 93,065 / 211,116; baselines and
+     bursts 77,109 / 251,160) equal P11's ClickHouse publications `ec3c9b84…` and `80676727…`, excluding generation,
+     publication and scope IDs.
+   - **B3 reference:** PASS 6/6 for both epochs, 0 mismatches.
+   - **Runtime (measured, not estimated):** driver runs and Gold time against P11 (epoch 1 236.6 s / 66.8 s; epoch 2
+     507.4 s / 189.6 s). Expected epoch-2 Gold about 90 s.
+   - **Recovery and publication guarantees:** completion gate, owner and claim, C5 refusals and the COMPLETE-epoch
+     retry no-op behave as on attempt 9. Optionally re-run the C5 isolated refusal harness against an epoch-mode epoch
+     (read-only).
+5. **Resources:** 2 nodes and 8 vCPU throughout. Run the monitor (usage, ClickHouse `metric_log` and memory, PVC free
+   space). Stop if any PVC falls below 2 GB free.
