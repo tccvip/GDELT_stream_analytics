@@ -822,3 +822,77 @@ full Silver 55,817).
 - **Rollout plan:** §7 of the attempt-9 plan.
   - R1: image 1 by U0 on attempt 9, then re-run the failed retry.
   - R2: image 2 needs a new frozen deployment or a U0 amendment, and is blocked by the disk quota.
+
+## R1: live serving-retry fix on attempt 9; Option A review (2026-12-10)
+Evidence: `.local-data/a9-r1-20261210/` (`LOG.md`, `SHA256SUMS`). No acquisition, Kafka, Spark, Silver or Gold work was run.
+
+**R1 steps:**
+1. **Identity check PASS.**
+   - Image `8057fc0d…`: revision `a26d6aa`, artifact `ed2d3faa…`, equal to the live configuration's artifact.
+   - Failed `gdelt-serving` Job present; epoch 2 COMPLETE with publication `80676727…`, sequence 2.
+2. **Failed Job evidence** (`failed-serving-job/`, checksummed): Job, pod, describe, events, the log (identical to the
+   P11 copy), identity (Job `6535e507…`, pod `da9f34ad…` on `sjd9`, image `95a1ca1c`, exit 1 at 05:30:20), and the
+   serving and domain records. Stop proof: pod terminated, 0 active Spark applications. Then collect, then the Job was
+   retired.
+3. **Push:** only image 1; registry digest = SHA-256 of the manifest bytes fetched back = local ID `8057fc0d…`.
+4. **U0:** live fingerprint `c4a0d4b7…` → `e2c14e77…`; exactly 4 resources; artifact unchanged; UPDATED.
+5. **Rollout:** master and both workers on `8057fc0d…`, 0 restarts, workers on distinct nodes. The previous probe
+   result was archived create-only (attempt-8 U0 procedure). Probe PASS on both workers. `health`
+   HEALTHY_DEPENDENCIES_ONLY.
+6. **Retry:** `serving --epoch 8bb9ab9aa30f -- publish` exit 0 ("Serving active: 80676727…", domain epoch COMPLETE).
+   `verify --epoch 8bb9ab9aa30f -- retry` PASS; **retry comparison `UNCHANGED`**, `changed: []`.
+
+| Acceptance criterion | Result |
+|---|---|
+| Retry accepted as an idempotent no-op at completion level | **PASS**: no state change, no regression; history identical |
+| Publication ID unchanged (`80676727…`) | **PASS** (domain record, sequence head, `activations FINAL`) |
+| Sequence remains 2 | **PASS** (sequence head 2; no new activation sequence) |
+| Epoch remains COMPLETE | **PASS** |
+| No new publication or generation | **PASS**: control `operations`, `publications`, `sources`, `batches`, `dirty`, `owners`, `repairs` and the Iceberg catalog digests are identical; Gold head `f012ce88…` unchanged |
+| No serving data written | **PARTIAL: logically PASS, physically FAIL**. M07's publish re-inserted the identical publication rows: `activations` raw 3 → 4; windows raw +211,116; baselines and bursts likewise; status +1 row (`ReplacingMergeTree` duplicates). `FINAL` and every reader view are unchanged: 3 activations; 211,116 / 251,160 / 251,160 for epoch 2 |
+| `verify -- retry` reports UNCHANGED | **PASS** |
+| P11 state and evidence intact | **PASS**: epoch-1 domain record identical; P10 publication unchanged |
+
+- **Bookkeeping writes, by design:**
+  - the domain record's `updated_at` and `evidence.gate_rechecked_at` (`authorize()` re-checks the gate);
+  - the epoch-2 serving run record's `started_at` and `finished_at`;
+  - the M07 publication record's `finished_at` and the scope status (revision 8, `checked_at`);
+  - 4 new `verification-retry/` files.
+- **Remaining serving behaviour (not changed here):** a true storage-level no-op retry would need M07 to skip
+  re-inserting an already-ACTIVE publication. `serving/` digests are part of publication IDs, so that is a separate
+  decision.
+
+**Option A code review (`7144afe`):**
+
+| Check | Finding |
+|---|---|
+| Only the frozen-epoch driver changes Gold frequency | PASS: only `deployment/node.py` passes `gold_mode='epoch'`. The `processing` CLI, `demo.py` and `Pipeline()` default to `per-batch`; `reference.py`, `repairs.py` and `qualify_storage.py` call `Gold.run()` directly, unchanged |
+| All micro-batches applied and receipted before Gold | PASS: Gold is gated on the consumer's `complete_versions`, which are digest-verified Silver completion per frozen version, equal to the batch population |
+| Partial Silver cannot be published | PASS: no Gold and no scope head before completion, so the C4 gate refuses (`scope`/`generation` check); `run()` exits 1 on an INCOMPLETE drain |
+| Gold failure or recovery cannot double-apply Silver or lose receipts | PASS: Gold runs inside `foreachBatch`, so a failure leaves the batch uncommitted. Re-delivery takes the existing completed-Silver resume branch, and consumer `advance` is idempotent for the same plan. Deferred plans are COMPLETE, so their re-delivery returns early |
+| Retry of a failed Gold against completed Silver is safe | PASS by construction (same branch); claim and lease semantics are unchanged, so C5's "expired claim bound to pending work" refusal still applies |
+| No incomplete or unaccepted generation can become active | PASS: unchanged `Gold.run()` acceptance protocol plus the C4 gate. Deferred plans carry no claim, so C5 recovery ignores them |
+| Non-deployment callers keep per-batch behaviour | PASS (unit test `test_per_batch_mode_is_unchanged`; signature default) |
+
+- **Coverage gap found and closed (`0f1a361`, tests only):** the `run()` fail-closed branch was untested. 3 tests; red
+  without the branch.
+- Option A tests now number 12; full suite **447 OK**, 41 skipped.
+- **Local real-Spark evidence (reused, not re-run):**
+  - per-batch A3: 5 Gold runs, 87.6 s, 221 s wall;
+  - epoch C: 1 Gold run, 22.9 s, 157 s wall;
+  - identical Silver and final Gold;
+  - batch reference 6/6.
+- **Not tested:** Option A live on GKE (R2 not approved); C5 recovery with a real driver crash in epoch mode (local
+  fault-injection exists only for per-batch).
+
+**Incident: an accidental `git stash pop` (my error, no loss).**
+- While running a red check I used `git stash push <path>` on an unmodified file; nothing was stashed.
+- The following `git stash pop` applied the owner's old stash `stash@{0}` ("phase2-before-baseline-6bcf617-20261121",
+  with untracked files) and conflicted, so the stash entry was kept.
+- **Recovery:**
+  - restored the 27 tracked paths to HEAD;
+  - removed only the untracked files byte-identical to `stash@{0}^3`;
+  - restored the one tracked file this deleted (`tests/test_storage_native_merge.py`);
+  - kept the owner's `.gitignore` change and untracked `CLAUDE.md`, `GOALS.md`, `lessons.md`.
+- **Verified:** runtime directories = HEAD; artifact `a1ff2707…`; `stash@{0}` still present.
+- **Rule:** never use `git stash` for red checks here; use a file copy.
