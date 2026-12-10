@@ -319,19 +319,18 @@ the documented shutdown and can be resumed for audit or rollback.
 - Optional snapshots: under US$1/month.
 - Workload Identity: no charge. Compute unchanged (same 2 nodes).
 
-## 6. Open items
-- **O1:** expected compatible (§3.3); decided by pilot P6. A failure stops the rollout; no
-  automount relaxation.
-- **O2 (resolved):** 34.126.0.0/18 is not required (§3.2).
-- **O3 (bounded, not resolved):** recreation and maintenance-policy behaviour of step 2. Safe
-  either way with `maxSurge` 0 and attempt 8 at zero. The owner reads the docs row; a
-  deferred change has a detection method and two remedies (§3.4).
-- **O4:** the end-to-end `gs://` path through the real store is first exercised in P10; the
-  pilot covers identity and the object semantics.
-- **O5 (closed locally):** at `03de84f`, overlay `sha256:af5a7533…` on A1 base `b7674f7d…`
-  (artifact `ed2d3faa…`) passes the storage, Spark and initializer kits. Later commits
-  change only `docs/` and `tests/`, which are outside the image source allowlist.
-- **O6 (new):** `sts.googleapis.com` is not enabled. If the pilot's token check fails with an
-  API-disabled error, enabling it needs approval.
-- **O7 (new):** SeaweedFS at 10 GB limits run length (§3.6). Quota increase recommended
-  before long runs.
+## 6. Open items (updated after P1–P6, 2026-12-10; see the hardening log)
+- **O1 (resolved, live):** Workload Identity works with `automountServiceAccountToken: false` (pilot 4/4 PASS).
+- **O2 (resolved):** 34.126.0.0/18 is not required. DNS answers 199.36.153.8–11 were observed in pods.
+- **O3 (resolved, live):** `--workload-metadata=GKE_METADATA` restarts VMs in place, one at a time, ignoring the
+  maintenance exclusion. Reused Node objects do **not** get the protected `iam.gke.io/gke-metadata-server-enabled` label,
+  so a 2 → 0 → 2 resize was needed to register fresh nodes. Any future pool on this cluster needs the same check.
+- **O4:** the real `GcsStore` path through the kits is first exercised in P10.
+- **O5 (closed locally):** at `03de84f`, overlay `sha256:af5a7533…` on A1 base `b7674f7d…` (artifact `ed2d3faa…`).
+  Later commits change only `docs/` and `tests/`.
+- **O6 (resolved):** `sts.googleapis.com` is not needed; tokens were issued with it disabled.
+- **O7:** SeaweedFS at 10 GB limits run length (§3.6).
+- **O8 (new):** narrow `GKE_METADATA` in `deployment/kubernetes.py` to `169.254.169.254/32:80`, the only metadata
+  egress this cluster needed. It is a toolkit change that alters the processing artifact (re-qualify before P8).
+- **O9 (new):** `verify -- retry` is single-use per epoch by design (create-only evidence). Post-restore checks use
+  `health` and fingerprints.

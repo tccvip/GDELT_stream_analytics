@@ -412,3 +412,32 @@ Kafka offsets.
 - **Limits:** the expired claim and the offset overrun are **injected** states. The live
   parts are the deployed code path, the proofs, control reads and Kafka metadata.
 - **Node loss (H2) stays deferred**, as instructed.
+
+## Attempt-9 P1–P6: Workload Identity and GCS pilot (owner-approved, 2026-12-10)
+Evidence: `.local-data/a9-p1p6-20261210/` (`LOG.md`, `SHA256SUMS`). No attempt-9 deployment, retention, image push or
+data acquisition (P7–P11 not approved).
+
+| Step | Result |
+|---|---|
+| P1 freeze | All 9 attempt-8 Jobs Succeeded; collect (9 logs); 30 Bronze registrations exported; control (10 tables), Iceberg catalog and ClickHouse (5 tables, identical to C4) fingerprints; PVC → PV → disk map |
+| P2 snapshots | Skipped: no step deletes or rewrites a data disk. Estimated cost if taken: about US$0.2/month |
+| P3 scale to zero | 01:29 UTC; 0 pods; 6 Retain PVCs Bound, disks detached; quota unchanged at 180 / 250 GB |
+| P4 upgrade settings | Set `--max-surge-upgrade=0 --max-unavailable-upgrade=1` explicitly. Read-back omits zero-valued `maxSurge` |
+| P4 Workload Identity | Cluster workload pool set. `--workload-metadata=GKE_METADATA` (01:37–01:47) **restarted each VM in place**, one at a time, never more than 2 VMs, despite the maintenance exclusion. Node objects were reused, so the protected label `iam.gke.io/gke-metadata-server-enabled` was **not applied**: DaemonSet 0/0. A manual label was refused by GKE admission policy (no change) |
+| P4 fix (owner decision) | A same-version upgrade was not run: with `maxUnavailable > 0` GKE reuses instances (search summary), so re-registration could not be shown. **Resize 2 → 0 → 2** instead (02:09–02:10): old VMs and Node objects gone; 6 data disks untouched; two fresh nodes (new UIDs and VM ids) carry the label; `gke-metadata-server` 2/2 Ready. Max 2 VMs, 8 vCPU, 180 / 250 GB |
+| P5 | GSAs writer and reader (no keys, no project grants). Bucket: us-central1, UBLA, PAP enforced, no retention or versioning. Bucket roles: writer objectCreator + objectViewer, reader objectViewer. Workload Identity bindings for `gdelt-a9/{gdelt-ingestion}` and `{gdelt-driver, gdelt-worker}`. Private zone `storage.googleapis.com.` → 199.36.153.8–11 |
+| P6 pilot | **4/4 PASS** with `automountServiceAccountToken: false` (table below) |
+| Attempt-8 restore | Placement procedure; both Spark workers registered; `health` HEALTHY_DEPENDENCIES_ONLY, 0 unfinished operations; Kafka topic IDs unchanged; **all P1 fingerprints identical**. `verify -- retry` refused in 1 s (ValueError), inferred to be the create-only guard on the existing C4 retry evidence; not re-run |
+
+| Pod | Checks | Key results |
+|---|---|---|
+| writer (`gdelt-ingestion`) | 12/12 | No mounted token. Identity = writer GSA, first answer immediate. Token without `sts.googleapis.com`. Create (`ifGenerationMatch=0`, server MD5) 200; wrong MD5 400 and object absent; read-back SHA-256 equal; second create **412**; overwrite **403**; delete **403**; list 200; bucket IAM 403 |
+| reader (`gdelt-driver`) | 9/9 | Identity = reader GSA; read-back SHA-256 equal; create, delete and bucket IAM 403; list 200 |
+| unbound (temporary KSA) | 5/5 | Identity = workload pool only; bucket read 403 |
+| isolated (verify component, bound KSA) | 1/1 | Metadata server unreachable (blocked by policy) |
+
+- **Metadata egress actually required on this cluster (Dataplane V2, 1.35):** only `169.254.169.254/32:80`. The pilot
+  ran with that alone; `169.254.169.254:8080` and `169.254.169.252:987/988` were blocked and not needed. The rendered
+  policy (`deployment/kubernetes.py`, `GKE_METADATA`) still allows all four. Narrowing it is a toolkit code change
+  (it changes the processing artifact) for review before P8.
+- **DNS:** `storage.googleapis.com` resolved to 199.36.153.8–11 inside pods; GCS traffic used only 199.36.153.8/30:443.
