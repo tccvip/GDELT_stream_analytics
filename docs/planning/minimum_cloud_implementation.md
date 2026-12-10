@@ -663,4 +663,10 @@ through Workload Identity (ADR-005, still Proposed) and Silver/Gold Iceberg on S
   - C5 node loss (H2);
   - continuous operation (P11 / soak).
 
+- **P11** (2026-12-10, bounded, 9 slots, two cumulative epochs): supervised acquisition with the index cache (206 appends,
+  674 bytes) and landing prune; C3 batching exercised (49,996 + 5,821); predecessor binding; both references PASS
+  (batch = stream Gold); both epochs COMPLETE. **Stopped** at the epoch-2 serving retry: `completion.published()` refuses a
+  COMPLETE epoch (defect; owner decision on the fix). See the hardening log.
+- **Continuous-operation readiness: not accepted** (no sustained soak).
+
 Nothing here is marked ACCEPTED; acceptance is the owner's decision.

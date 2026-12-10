@@ -658,3 +658,88 @@ No polling, no historical replay; attempt 8 untouched (scaled to zero, 6 PVCs Bo
   - Consequence: B3 and B4 name the re-run's ID as `m06_run`. The data-processing run is `d8eb59e0…`.
   - **Runbook corrected** (`deployment_foundation.md`): retain the succeeded driver Job until reference, serving and
     verify (including retry) have succeeded and their evidence is collected.
+
+## P11: bounded multi-slot, two-epoch verification on attempt 9 (2026-12-10) — STOPPED at the epoch-2 serving retry
+Evidence: `.local-data/a9-p11-20261210/` (`LOG.md`, `SHA256SUMS`, 225 files). Window: 9 slots 01:45–03:45 UTC, two cumulative
+epochs in domain `cday`. P10 evidence and publications untouched; attempt 8 scaled to zero (6 PVCs Bound); 2 nodes, 8 vCPU.
+
+**Before starting:** headroom measured (every PVC ≥ 9.7 GB free) and growth estimated per store (`p11-02`).
+
+**Acquisition (`ingestion -- supervise`, 2 cycles 300 s apart, lookback 150 min).**
+- Results: 54 sources (9 slots × 6) REGISTERED; backlog, blocked and missing 0; cursor 04:00.
+- Cycle 1: 53 archived (83.1 MB). One source (`20261210034500` gkg/translingual) returned HTTP 404 three times and was
+  held in the backlog.
+- Cycle 2: downloaded only that source (6.7 MB). The 53 registered sources were not re-downloaded.
+- Index cache: cycle 1 was cold, so both lists were fetched in full (200, 273.2 MB). Cycle 2 got **206 appends, 674 bytes
+  in total**, each verified against the whole-object MD5 and length.
+- Landing cleanup: 0 landing ZIPs remain, with 54 `pruned.json` receipts.
+- GCS, 0 check failures: `gs://` URIs, metadata SHA-256, size and MD5 equal to the GDELT list and validation, retention
+  set, one version per file.
+
+| | Epoch 1 `1fa87f6d57bc` | Epoch 2 `8bb9ab9aa30f` |
+|---|---|---|
+| Admission | 24 sources, cutoff 02:45, seq 1 | 48 sources (cumulative), cutoff 03:45, seq 2; predecessor = epoch 1's contract `559f90bb…` and manifest `4b952f37…` |
+| Kafka | EXCLUSIVE 29,947 (start = P10 end offsets) | EXCLUSIVE 55,817; broker total 96,956 = 11,192 + 29,947 + 55,817 |
+| C3 batching | `max_offsets` 29,947: **1 micro-batch (boundary not reached)** | `max_offsets` 50,000: **2 micro-batches, 49,996 + 5,821 (boundary exercised)** |
+| Driver | 236.6 s run (Job 4 min 9 s) | 507.4 s run (Job 8 min 45 s); attempt 8 took 3,208 s for 24 sources / 43k |
+| Silver (events / mentions / GKG) | 5,980 / 14,232 / 9,734; 0 rejects; 1 duplicate mention occurrence | 11,694 / 25,873 / 18,249; 3 `INVALID_UTF8`; 1 duplicate occurrence |
+| Gold (windows / baselines / bursts) | 93,065 / 77,109 / 77,109 | 211,116 / 251,160 / 251,160 |
+| Reference | **PASS 6/6**; batch = stream Gold, 0 mismatches | **PASS 6/6**; batch = stream Gold, 0 mismatches |
+| Serving / verify | `ec3c9b84…` seq 1; PASS; 22 queries, median 0.135 s, max 1.69 s; COMPLETE | `80676727…` seq 2; PASS; 22 queries, median 0.227 s, max 1.66 s; COMPLETE |
+
+**Gold profile** (the existing `Gold.run()`; no incremental algorithm):
+
+| Invocation | Ends | Requested window ends × widths | Silver read (observations) | Runtime |
+|---|---|---|---|---|
+| Epoch 1, batch 0 | 1 | 29 × 3 = 87 | 29,947 (82 MB events + mentions + GKG) | 66.8 s |
+| Epoch 2, batch 0 | 2 | 58 × 3 = 174 | 49,996 (138 MB) | 99.3 s |
+| Epoch 2, batch 1 | 2 | 174 | 55,817 (155 MB, full cumulative re-read) | 90.3 s |
+| Reference, epoch 1 (single pass) | 1 | 87 | 29,947 | 85.7 s |
+| Reference, epoch 2 (single pass) | 2 | 174 | 55,817 | 117.6 s |
+
+- Streaming Gold cost: epoch 1 66.8 s, epoch 2 **189.6 s** against 117.6 s for one batch pass.
+- Every invocation recomputes all endpoints plus their 28-day history from the full Silver head.
+
+**Successor continuity:**
+- Epoch 1's own records (heads, operations, batch, publication, 5 Iceberg tables) are identical after epoch 2.
+- At the 02:45 endpoint, epoch 2 against epoch 1:
+  - baselines: all 77,109 identical, plus 48,471 new;
+  - windows: all 93,065 match by `row_key`, and only `quality_complete` differs (true → false);
+  - bursts: only `eligibility` differs, on 51,406 rows (`INSUFFICIENT_HISTORY` → `INCOMPLETE_OR_DEGRADED`).
+- Cause: existing policy `storage/gold.py:303–305`. Any parser reject in the cumulative Silver (here 3 in slots 02:45 and
+  03:00, after epoch 1's cutoff) marks **every** window of the scope quality-incomplete.
+- This is a semantic consequence for the incremental-Gold proposal, not a regression.
+
+**STOPPED: the epoch-2 serving retry failed.**
+- M07 re-published idempotently: same publication `80676727…`, sequence stays 2.
+- Then `deployment/completion.py` `published()` raised
+  `ValueError: Epoch 8bb9ab9aa30f is COMPLETE; expected one of ('AUTHORIZING',)`.
+- Reproduced offline. State intact: both epochs COMPLETE, sequences 1 and 2, active publication unchanged.
+- **Defect:** re-publishing a COMPLETE domain epoch always fails. `authorize()` accepts COMPLETE as a retry; `published()`
+  does not. Attempt 8 only retried from ACTIVE, and `tests/test_completion.py` has no such case.
+- The failed `gdelt-serving` Job is retained and blocks further epoch Jobs, so `verify -- retry` was refused by the guard.
+- A fix in `deployment/` needs a new image and re-qualification: owner decision.
+
+**Monitoring:**
+- **Peak node usage:** `rh0f` 2.25 vCPU / 10.1 GiB, `sjd9` 2.71 vCPU / 9.8 GiB.
+- **Peak pods:** serving 1.64 vCPU / 4.7 GiB; workers 1.91 vCPU / 4.3 GiB; driver 1.57 vCPU / 2.2 GiB.
+- **ClickHouse:** `MEMORY_LIMIT_EXCEEDED` absent over 9,130 s uptime; `metric_log` 1–6 parts, 9,124 rows; at most 1 merge
+  at 78 MB; MemoryTracking up to 454 MiB.
+- **Monitor gap:** my ClickHouse monitor query referenced the absent `system.query_log` until 05:12, so the epoch-1
+  serving window has no ClickHouse samples. The error counter covers it.
+- **Backlog:** acquisition 0; Kafka consumed to the end offsets in both epochs.
+
+| Store | Used before → after | Estimate | Min free |
+|---|---|---|---|
+| SeaweedFS | 164 → 791 MB (+627) | +1.9 GB | 9.2 GB |
+| ClickHouse | 199 → 1,461 MB (**+1,262**, above the 0.5 GB estimate: 3 publications, retry re-inserts, merges) | +0.5 GB | 8.5 GB |
+| Kafka | 71 → 560 MB (+489) | +0.85 GB | 9.4 GB |
+| Epoch volume | 278 → 609 MB (index cache 341 MB) | +0.4 GB | 9.4 GB |
+| PostgreSQL / Grafana | +2 MB / 0 | negligible | 9.9 GB |
+| GCS | 17.7 → 107.6 MB (124 objects) | +0.16 GB | — |
+
+**Not established:**
+- Continuous operation.
+- The serving retry on a COMPLETE domain epoch (defect above).
+- C3 beyond two batches.
+- Late-data repair on a deployed domain.
