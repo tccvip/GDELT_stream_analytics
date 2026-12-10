@@ -103,6 +103,24 @@ def published(work):
     if not passed:
         raise ValueError('No successful serving record for this epoch')
     latest = max(passed, key=lambda r: r['finished_at'])
+    found = domain_of(work)
+    if found is not None:
+        path, key = found
+        with locked(path.parent):
+            current = json.loads(path.read_text())['epochs'][-1]
+        if current['key'] == key and current['state'] == 'COMPLETE':
+            # Idempotent retry of a COMPLETE epoch: a no-op only when the re-publish reproduced exactly the recorded
+            # publication and activation sequence of a verified epoch. Anything else is inconsistent and refused;
+            # the state never regresses to ACTIVE.
+            evidence = current.get('evidence', {})
+            recorded = (evidence.get('publication_id'), evidence.get('activation_sequence'))
+            observed = (latest['publication_id'], latest['activation']['sequence'])
+            if not evidence.get('verification_result_sha256'):
+                raise ValueError(f'Epoch {key} is COMPLETE without a verification record; refusing retry')
+            if recorded != observed:
+                raise ValueError(f'Retry of COMPLETE epoch {key} does not match its recorded publication '
+                                 f'{recorded}; observed {observed}')
+            return current
     return advance(work, 'ACTIVE', {'publication_id': latest['publication_id'], 'activation_sequence': latest['activation']['sequence']},
                    allowed_from=('AUTHORIZING',))
 

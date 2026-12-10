@@ -93,6 +93,74 @@ class DomainStateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Implicit scope cutover refused'):
             authorize(self.root, Control())
 
+    def complete_epoch(self, publication='pub', sequence=2):
+        """Drive the epoch to COMPLETE exactly as the live lifecycle does (P11 epoch 2)."""
+        authorize(self.root, Control())
+        serving = self.root / 'serving';serving.mkdir(exist_ok=True)
+        (serving / 'first.json').write_text(json.dumps({'result': 'PASS', 'publication_id': publication, 'finished_at': 't1',
+                                                        'activation': {'sequence': sequence}}))
+        published(self.root)
+        (self.root / 'verification').mkdir()
+        (self.root / 'verification' / 'verification-result.json').write_text(json.dumps({'result': 'PASS'}))
+        verified(self.root)
+        self.assertEqual(self.state()['state'], 'COMPLETE')
+
+    def retry(self, publication, sequence):
+        authorize(self.root, Control())  # the re-publish first re-checks the gate (unchanged behaviour)
+        (self.root / 'serving' / 'retry.json').write_text(json.dumps({'result': 'PASS', 'publication_id': publication,
+                                                                      'finished_at': 't2', 'activation': {'sequence': sequence}}))
+        return published(self.root)
+
+    def test_complete_epoch_identical_retry_is_a_no_op(self):
+        """Regression (P11, 2026-12-10): an identical serving retry of a COMPLETE epoch raised ValueError."""
+        self.complete_epoch()
+        before = json.loads(self.domain.read_text())['epochs'][-1]
+        before.pop('updated_at');before['evidence'].pop('gate_rechecked_at', None)
+        result = self.retry('pub', 2)
+        self.assertEqual(result['state'], 'COMPLETE')
+        after = self.state();after.pop('updated_at');after['evidence'].pop('gate_rechecked_at', None)
+        self.assertEqual(after, before)  # no regression to ACTIVE, history and evidence unchanged
+        self.assertEqual([h['to'] for h in self.state()['history']], ['AUTHORIZING', 'ACTIVE', 'COMPLETE'])
+
+    def test_complete_epoch_mismatched_retry_is_refused(self):
+        for label, publication, sequence in (('other publication', 'pub-other', 2), ('other sequence', 'pub', 3)):
+            with self.subTest(label):
+                self.write([{'key': 'oldoldoldold', 'state': 'COMPLETE'}, {'key': K, 'state': 'PREPARED'}])
+                import shutil
+                for d in ('serving', 'verification'):shutil.rmtree(self.root / d, ignore_errors=True)
+                self.complete_epoch()
+                snapshot = self.domain.read_bytes()
+                with self.assertRaisesRegex(ValueError, 'does not match its recorded publication'):
+                    self.retry(publication, sequence)
+                state = self.state();self.assertEqual(state['state'], 'COMPLETE')
+                self.assertEqual(state['evidence']['publication_id'], 'pub')
+                self.assertEqual(state['evidence']['activation_sequence'], 2)
+
+    def test_inconsistent_complete_epoch_is_refused(self):
+        # COMPLETE without a verification record is inconsistent: refuse rather than accept the retry.
+        self.write([{'key': K, 'state': 'COMPLETE', 'evidence': {'publication_id': 'pub', 'activation_sequence': 2}}])
+        serving = self.root / 'serving';serving.mkdir()
+        (serving / 'r.json').write_text(json.dumps({'result': 'PASS', 'publication_id': 'pub', 'finished_at': 't',
+                                                    'activation': {'sequence': 2}}))
+        with self.assertRaisesRegex(ValueError, 'without a verification record'):
+            published(self.root)
+        self.assertEqual(self.state()['state'], 'COMPLETE')
+
+    def test_complete_older_epoch_retry_is_refused(self):
+        self.complete_epoch()
+        domain = json.loads(self.domain.read_text());domain['epochs'].append({'key': 'bbbbbbbbbbbb', 'state': 'PREPARED'})
+        self.domain.write_text(json.dumps(domain))
+        (self.root / 'serving' / 'retry.json').write_text(json.dumps({'result': 'PASS', 'publication_id': 'pub',
+                                                                      'finished_at': 't2', 'activation': {'sequence': 2}}))
+        with self.assertRaisesRegex(ValueError, 'Implicit scope cutover refused'):
+            published(self.root)
+
+    def test_retry_without_passing_serving_record_is_refused(self):
+        self.complete_epoch()
+        import shutil;shutil.rmtree(self.root / 'serving');(self.root / 'serving').mkdir()
+        with self.assertRaisesRegex(ValueError, 'No successful serving record'):
+            published(self.root)
+
     def test_legacy_layout_is_not_a_domain_epoch(self):
         self.assertIsNone(domain_of(Path(self.t.name)))
         self.assertIsNone(advance(Path(self.t.name), 'ACTIVE', allowed_from=('AUTHORIZING',)))
