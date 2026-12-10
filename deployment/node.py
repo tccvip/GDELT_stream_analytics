@@ -289,7 +289,8 @@ def driver(c,work=Path('/work')):
              'query_epoch':value['query_epoch']}
     marker=work/'execution'/'attempts'/(attempt['attempt_id']+'.json');atomic_json(marker,attempt)
     try:
-        run(contract,str(work/'execution'),'/opt/ivy',available_now=True)
+        # Frozen epoch: Silver per micro-batch, then Gold once over the final Silver (Option A, ADR-006).
+        run(contract,str(work/'execution'),'/opt/ivy',available_now=True,gold_mode='epoch')
     except BaseException as exc:
         atomic_json(marker,{**attempt,'state':'FAILED','failed_at':datetime.now(timezone.utc).isoformat(),'error_type':type(exc).__name__})
         raise
