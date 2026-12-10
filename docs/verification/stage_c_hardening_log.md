@@ -350,7 +350,34 @@ Evidence: `.local-data/c4-rollout-20261209/` (checksummed).
 - **Errors around the cutover:** the new container logged 51 `Code 241` events (2 log
   lines each) between 20:11:16 and 20:11:59. All were the old table retrying its merge
   before the `ALTER` landed. **None since.**
-- **Monitoring:** samples every 5 min for 4 h (`70-monitor.jsonl`); final numbers below.
+- **Monitoring:** samples every 5 min for 4 h (`70-monitor.jsonl`).
+
+**Monitoring result (20:16 → 00:22 UTC, 48 samples, 4 h 06 min after the restart; final check
+`71-final-check.txt` at 00:22:56):**
+
+| Measurement | Result |
+|---|---|
+| `Code 241` per 6-min window | 102 in the first sample (all before the `ALTER`); **0 in all 47 later samples** |
+| `MEMORY_LIMIT_EXCEEDED` in `system.errors` at 00:22 | **51**, the same as at 20:12 (no new events). The `text_log` shows the last one at 20:11:59, 3 s after the `ALTER`: retries already in flight |
+| Container restarts / uptime | 0 / 15,114 s (pod Ready since 20:11:29) |
+| Tracker 5-min peak after the `ALTER` | max **421 MB** (20:58); typical 330–390 MB |
+| Tracker idle / resident / cgroup | 282–325 MB / 1.09–1.21 GB / 1.17–1.59 GB (limit 3 GiB) |
+| Largest single merge in `system.merges` at a sample | 38.7 MB |
+| New `metric_log` growth | 309 → 15,069 rows (about 61 rows/min); first **Wide** part at about 23:03, 2 h 52 min after the restart; at 00:22: 1 Wide part (11,579 rows) + 2 Compact parts |
+| `metric_log_0` | 1 Wide part, 19,093 rows, unchanged (retained; not truncated) |
+
+- The failure previously reappeared 2 h 47 min after the truncation (14:52 → 17:39), when
+  `metric_log` merges began producing Wide parts. This time the same transition happened
+  (about 23:03), and repeated Wide merges then completed with peaks at or below 380 MB.
+  The monitor ran 1 h 19 min past that transition.
+- **Limitation:** 4 hours of observation. The table has not yet reached the 19k-row size of
+  the old table's failing merge. The `OPTIMIZE FINAL` on `metric_log_0` (19,093 rows,
+  327 MB peak) covers that size directly. The longer horizon (TTL and the
+  next restart) is not observed. The current `metric_log` was created from the new config,
+  so the next restart is expected to find a matching definition and not rename it. Only
+  tables created before this rollout needed the `ALTER` (expected behaviour, not yet
+  observed).
+
 
 ## C5 isolated live refusal checks (2026-12-09)
 
