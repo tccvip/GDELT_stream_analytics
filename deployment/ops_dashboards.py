@@ -89,10 +89,10 @@ def overview():
         f"round(sumIf(duration_s, stage = 'verify'), 1) AS verify_s FROM gdelt_ops.events WHERE {DOMAIN} GROUP BY epoch ORDER BY min(coalesce(started_at, finished_at))")],
         'Seconds of work per stage and epoch (Silver and Gold run inside the driver).', overrides=[SECONDS])
     b.add('End-to-end freshness per epoch (waterfall)', [sql_target(
-        f"SELECT epoch, sources, newest_slot_end, last_registered, epoch_frozen, silver_complete, gold_accepted, clickhouse_activated, grafana_visible, "
+        f"SELECT epoch, sources, newest_slot_end, last_registered_at, epoch_frozen_at, silver_complete_at, gold_accepted_at, activated_at, visible_at, "
         f"round(wait_for_cutoff_p50_s) AS wait_for_cutoff_p50_s, round(wait_for_cutoff_max_s) AS wait_for_cutoff_max_s, "
         f"round(freeze_to_activation_s) AS freeze_to_activation_s, round(newest_slot_to_activation_s) AS newest_slot_to_activation_s, "
-        f"round(newest_slot_to_visible_s) AS newest_slot_to_visible_s FROM gdelt_ops.freshness_epoch WHERE {DOMAIN} ORDER BY epoch_frozen")],
+        f"round(newest_slot_to_visible_s) AS newest_slot_to_visible_s FROM gdelt_ops.freshness_epoch WHERE {DOMAIN} ORDER BY epoch_frozen_at")],
         'Milestones: slot end → discovered → Bronze registered → epoch frozen → Kafka published → Silver committed → Gold accepted → ClickHouse activated → Grafana visible (probe). wait_for_cutoff is the frozen-epoch design wait, not processing.',
         w=24, overrides=[SECONDS])
     b.add('Acquisition backlog and coverage', [sql_target(

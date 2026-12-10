@@ -144,6 +144,27 @@ class Accounting(unittest.TestCase):
         self.assertEqual((e['input_items'], e['rejected'], e['accepted'], e['details']['checks_passed']), (55820, 3, 55817, 2))
 
 
+class Probe(unittest.TestCase):
+    def test_publications_visible_before_probing_are_not_first_observations(self):
+        from unittest.mock import patch
+        c = t.Collector.__new__(t.Collector);c.visible, c.baseline, c.domain = {}, None, 'd'
+        frames = lambda pubs: json.dumps({'results': {'A': {'frames': [{'schema': {'fields': [{'name': 'scope'}, {'name': 'publication_id'}]},
+                                          'data': {'values': [['s'] * len(pubs), pubs]}}]}}}).encode()
+        class R:
+            def __init__(self, body):self.body = body
+            def __enter__(self):return self
+            def __exit__(self, *a):return False
+            def read(self):return self.body
+        with patch.object(t, 'read', lambda p: 'x'), patch.object(t.Path, 'is_file', lambda self: True), \
+                patch.object(t.ssl, 'create_default_context', lambda **k: None):
+            with patch.object(t.urllib.request, 'urlopen', lambda *a, **k: R(frames(['old']))):
+                c.probe(datetime(2026, 12, 10, 15, tzinfo=UTC), 60)
+            with patch.object(t.urllib.request, 'urlopen', lambda *a, **k: R(frames(['old', 'new']))):
+                c.probe(datetime(2026, 12, 10, 15, 1, tzinfo=UTC), 60)
+        self.assertEqual(set(c.visible), {'new'})
+        self.assertEqual((c.visible['new']['uncertainty_s'], c.visible['new']['provenance']), (60, 'OBSERVED'))
+
+
 class Provenance(unittest.TestCase):
     def test_reconstruction_never_downgrades_observed(self):
         e = t.event('gold', 'computation', ('g',))
@@ -154,8 +175,9 @@ class Provenance(unittest.TestCase):
         since = datetime(2026, 12, 10, 12, tzinfo=UTC)
         old = t.event('gold', 'computation', ('a',), finished_at='2026-12-10T11:00:00+00:00')
         new = t.event('gold', 'computation', ('b',), finished_at='2026-12-10T12:30:00+00:00')
-        t.mark_observed([old, new], since)
-        self.assertEqual((old['provenance'], new['provenance']), ('RECONSTRUCTED', 'OBSERVED'))
+        timeless = t.event('acquisition', 'admitted_source', ('c',))
+        t.mark_observed([old, new, timeless], since)
+        self.assertEqual((old['provenance'], new['provenance'], timeless['provenance']), ('RECONSTRUCTED', 'OBSERVED', 'RECONSTRUCTED'))
 
     def test_query_statistics(self):
         rows = [{'user': 'm08_reader', 'query_duration_ms': d, 'read_rows': 10, 'type': 'QueryFinish'} for d in range(1, 101)]

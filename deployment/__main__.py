@@ -230,10 +230,13 @@ def telemetry_jobs(c,sources):
             old=found.get(r['uid'])
             found[r['uid']]={**(old or {}),**{k:v for k,v in r.items() if v not in (None,[],'') or not old}}
     for root in sources:
-        for f in sorted(list(Path(root).rglob('*job*.json'))+list(Path(root).rglob('cluster-identities.json'))):
+        files={*Path(root).rglob('*job*.json'),*Path(root).rglob('*retired*.json'),*Path(root).rglob('cluster-identities.json')}
+        for f in sorted(files):
             try:value=json.loads(f.read_text())
             except (ValueError,OSError):continue
-            if isinstance(value,dict) and value.get('kind')=='Job' and value.get('metadata',{}).get('uid'):
+            meta=value.get('metadata',{}) if isinstance(value,dict) else {}
+            if (value.get('kind')=='Job' and meta.get('uid') and meta.get('namespace')==c['namespace']
+                    and meta.get('labels',{}).get('gdelt.io/deployment')==c['deployment_id']):  # never another deployment's Jobs
                 merge(job_telemetry_records([value],'preserved-job-record'))
             elif isinstance(value,dict) and isinstance(value.get('jobs'),list) and value.get('deployment_id')==c['deployment_id']:
                 merge(job_telemetry_records([x for x in value['jobs'] if x.get('uid')],'collect'))

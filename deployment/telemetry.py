@@ -24,6 +24,7 @@ import ssl
 import statistics
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -34,6 +35,7 @@ PROVENANCE = ('UNAVAILABLE', 'INFERRED', 'RECONSTRUCTED', 'OBSERVED')
 MILESTONES = ('slot_end', 'discovered', 'bronze_registered', 'epoch_frozen', 'kafka_published',
               'silver_committed', 'gold_accepted', 'clickhouse_activated', 'grafana_visible')
 SECRET = '/run/credentials/telemetry'
+EPOCH_SCOPED_JOBS = ('driver', 'reference', 'serving', 'verify', 'stage-contract', 'recover')
 PROBE_USER = 'gdelt-telemetry-probe'  # dedicated Grafana Viewer; created like the verifier account
 UTC = timezone.utc
 
@@ -83,9 +85,10 @@ VIEWS = {
  {_ms('gold_accepted', 'clickhouse_activated')} AS serving_s, {_ms('clickhouse_activated', 'grafana_visible')} AS visibility_s,
  {_ms('slot_end', 'clickhouse_activated')} AS slot_to_activation_s, {_ms('slot_end', 'grafana_visible')} AS slot_to_visible_s
  FROM {D}events WHERE stage = 'freshness' GROUP BY deployment, domain, epoch, source_version""",
+    # Output aliases differ from the input columns: ClickHouse would otherwise nest aggregates.
     'freshness_epoch': f"""SELECT deployment, domain, epoch, count() AS sources, min(slot_end) AS oldest_slot_end, max(slot_end) AS newest_slot_end,
- max(bronze_registered) AS last_registered, any(epoch_frozen) AS epoch_frozen, max(silver_committed) AS silver_complete,
- any(gold_accepted) AS gold_accepted, any(clickhouse_activated) AS clickhouse_activated, any(grafana_visible) AS grafana_visible,
+ max(bronze_registered) AS last_registered_at, any(epoch_frozen) AS epoch_frozen_at, max(silver_committed) AS silver_complete_at,
+ any(gold_accepted) AS gold_accepted_at, any(clickhouse_activated) AS activated_at, any(grafana_visible) AS visible_at,
  quantile(0.5)(wait_for_epoch_cutoff_s) AS wait_for_cutoff_p50_s, max(wait_for_epoch_cutoff_s) AS wait_for_cutoff_max_s,
  {_ms('max(slot_end)', 'any(clickhouse_activated)')} AS newest_slot_to_activation_s,
  {_ms('max(slot_end)', 'any(grafana_visible)')} AS newest_slot_to_visible_s,
@@ -113,7 +116,7 @@ VIEWS = {
  anyIf(toInt64OrNull(JSONExtractRaw(details, 'sequence')), stage = 'serving' AND event_type = 'publication') AS activation_sequence,
  countIf(stage = 'serving' AND event_type = 'attempt') AS serving_executions,
  anyIf(status, stage = 'verify' AND event_type = 'run' AND JSONExtractString(details, 'kind') = 'first') AS verification
- FROM {D}events GROUP BY deployment, domain, epoch""",
+ FROM {D}events WHERE domain != '' AND epoch != '' GROUP BY deployment, domain, epoch""",
     # Invariants: a check is UNAVAILABLE (not PASS) when either side is missing.
     'accounting_checks': f"""SELECT deployment, domain, epoch, c.1 AS check, c.2 AS lhs, c.3 AS rhs,
  if(c.2 IS NULL OR c.3 IS NULL, NULL, c.2 - c.3) AS discrepancy,
@@ -132,7 +135,7 @@ VIEWS = {
   countIf(stage = 'gold' AND event_type = 'computation' AND status = 'ACCEPTED') AS gold_n,
   anyIf(JSONExtractString(details, 'gold_mode'), stage = 'driver' AND event_type = 'run' AND status = 'SUCCEEDED') AS gold_mode,
   countIf(stage = 'kafka_publish') AS pubs, countIf(stage = 'silver' AND event_type = 'microbatch') AS batches
-  FROM {D}events GROUP BY deployment, domain, epoch) AS a
+  FROM {D}events WHERE domain != '' AND epoch != '' GROUP BY deployment, domain, epoch) AS a
  ARRAY JOIN [
   ('kafka: source rows = accepted + parser rejects', CAST(if(pubs = 0, NULL, src) AS Nullable(Int64)), CAST(if(pubs = 0, NULL, acc + rej) AS Nullable(Int64))),
   ('kafka: accepted rows = exclusive offset-range records', CAST(if(pubs = 0, NULL, acc) AS Nullable(Int64)), CAST(if(pubs = 0, NULL, offsets_records) AS Nullable(Int64))),
@@ -499,7 +502,7 @@ def mark_observed(rows, since):
     """Live collection: an event that finished (or is still running) at/after `since` was observed as it happened."""
     for r in rows:
         when = ts(r.get('finished_at')) or ts(r.get('started_at'))
-        if r['provenance'] == 'RECONSTRUCTED' and (when is None or when >= since):
+        if r['provenance'] == 'RECONSTRUCTED' and when is not None and when >= since:  # timeless records stay reconstructed
             r['provenance'] = 'OBSERVED'
     return rows
 
@@ -553,10 +556,14 @@ class ClickHouse:
 
     def execute(self, sql, data=None, params=None):
         query = {'query': sql, **{'param_' + k: str(v) for k, v in (params or {}).items()}}
-        req = urllib.request.Request(self.url + '/?' + urllib.parse.urlencode(query), data=data,
+        # Always POST: ClickHouse treats HTTP GET as readonly, which would refuse DDL and inserts.
+        req = urllib.request.Request(self.url + '/?' + urllib.parse.urlencode(query), data=b'' if data is None else data,
                                      headers={'X-ClickHouse-User': self.user, 'X-ClickHouse-Key': self.password})
-        with urllib.request.urlopen(req, timeout=120, context=self.context) as r:
-            return r.read().decode()
+        try:
+            with urllib.request.urlopen(req, timeout=120, context=self.context) as r:
+                return r.read().decode()
+        except urllib.error.HTTPError as exc:  # ClickHouse's message names the error; secrets travel only as parameters
+            raise RuntimeError(f'ClickHouse HTTP {exc.code}: ' + exc.read().decode(errors='replace')[:400]) from None
 
     def rows(self, sql, params=None):
         return [json.loads(line) for line in self.execute(sql + ' FORMAT JSONEachRow', params=params).splitlines() if line]
@@ -593,6 +600,7 @@ class Collector:
         self._pg = {}
         self._iceberg = None
         self.visible = {}
+        self.baseline = None  # publications already active when probing began: first visibility unknown
 
     def pg(self, database):
         if database not in self._pg:
@@ -735,7 +743,11 @@ class Collector:
                     events.append(event('acquisition', 'admitted_source', (e['domain'], key, version), status='ADMITTED',
                                         domain=e['domain'], epoch=key, source_version=version))
         domain_of = {e['epoch']: e['domain'] for e in epochs}
+        legacy = next((e['epoch'] for e in epochs if e['domain'] == 'legacy'), '')
         for j in jobs:
+            # 'legacy' marks the single-epoch root only for epoch-scoped Jobs; other Jobs (prepare, health...) have no epoch.
+            if j.get('epoch') == 'legacy':
+                j['epoch'] = legacy if any(j.get('name', '') == 'gdelt-' + m for m in EPOCH_SCOPED_JOBS) else ''
             j['domain'] = domain_of.get(j.get('epoch'), '')
         events += job_events(jobs)
         return events
@@ -798,7 +810,7 @@ class Collector:
 
     def query_samples(self, start, end, interval, provenance):
         rows = self.ch.rows("SELECT user, type, query_duration_ms, read_rows, event_time FROM system.query_log WHERE type != 'QueryStart' "
-                            "AND event_time >= {a:DateTime} AND event_time < {b:DateTime} AND user IN ('m08_reader', 'm07_publisher', 'ops_reader')",
+                            "AND event_time >= {a:DateTime} AND event_time < {b:DateTime} AND user IN ('m08_reader', 'm07_publisher', 'ops_reader', 'ops_writer')",
                             {'a': start.strftime('%Y-%m-%d %H:%M:%S'), 'b': end.strftime('%Y-%m-%d %H:%M:%S')})
         out = []
         buckets = {}
@@ -863,13 +875,18 @@ class Collector:
         latency = (time.monotonic() - started) * 1000
         out = [sample('grafana_probe_ok', 'grafana', ok, 'bool', now, source='grafana_api', interval=interval),
                sample('grafana_probe_latency_ms', 'grafana', latency, 'ms', now, source='grafana_api', interval=interval)]
+        seen = {}
         for f in frames:
             names = [x['name'] for x in f['schema']['fields']];values = f['data']['values']
             for i in range(len(values[0]) if values else 0):
                 row = dict(zip(names, (v[i] for v in values)))
-                pub = row.get('publication_id')
-                if pub and pub not in self.visible:
-                    self.visible[pub] = {'at': now.isoformat(), 'uncertainty_s': interval, 'provenance': 'OBSERVED', 'scope': row.get('scope')}
+                if row.get('publication_id'):
+                    seen[row['publication_id']] = row.get('scope')
+        if ok and self.baseline is None:
+            self.baseline = set(seen) - set(self.visible)  # already visible before this probe session: not a first observation
+        for pub, scope in seen.items():
+            if ok and pub not in self.visible and pub not in self.baseline:
+                self.visible[pub] = {'at': now.isoformat(), 'uncertainty_s': interval, 'provenance': 'OBSERVED', 'scope': scope}
         return out
 
     def load_visible(self):
@@ -891,9 +908,11 @@ class Collector:
         """Historical Grafana/serving query statistics from query_log, labelled RECONSTRUCTED."""
         first = self.ch.rows("SELECT min(event_time) AS a, max(event_time) AS b FROM system.query_log")[0]
         a, b = ts(first['a'].replace(' ', 'T') + '+00:00'), ts(first['b'].replace(' ', 'T') + '+00:00')
+        observed = {r['sample_id'] for r in self.ch.rows(f"SELECT sample_id FROM {DATABASE}.samples FINAL WHERE provenance = 'OBSERVED' "
+                                                           "AND metric LIKE 'clickhouse_query_%'")}
         n = 0;cursor = a
         while cursor < b:
-            rows = self.query_samples(cursor, cursor + timedelta(hours=6), interval, 'RECONSTRUCTED')
+            rows = [r for r in self.query_samples(cursor, cursor + timedelta(hours=6), interval, 'RECONSTRUCTED') if r['sample_id'] not in observed]
             if rows:
                 self.ch.insert('samples', [{**r, 'deployment': self.deployment, 'collected_at': self.clock().strftime('%Y-%m-%d %H:%M:%S.%f')} for r in rows])
             n += len(rows);cursor += timedelta(hours=6)
