@@ -260,6 +260,24 @@ class PlacementAndRetryTests(EvidenceTests):
                 with self.assertRaisesRegex(ValueError, 'changed logical facts or the active release: publication_id'):
                     node.verify(configuration(), self.work, retry=True)
 
+    def test_second_retry_is_refused_by_the_evidence_guard_without_running(self):
+        """O9 (2026-12-10): a repeated `verify -- retry` on an epoch whose retry already passed must stop at the
+        create-only guard before any serving run, leaving the first retry evidence byte-identical."""
+        self.staged()
+        original = {'result': 'PASS', 'publication_id': 'pub-1', 'source_generation': 'g', 'counts': {'windows': 3},
+                    'canonical_counts': {'events': 1}, 'scope': 's'}
+        with patch('sys.stdout', new_callable=io.StringIO):
+            with patch('serving.real.run', side_effect=self.first_verification(original)):
+                node.verify(configuration(), self.work)
+                node.verify(configuration(), self.work, retry=True)
+            before = {p: p.read_bytes() for p in sorted((self.work / 'verification-retry').rglob('*')) if p.is_file()}
+            with patch('serving.real.run') as run:
+                with self.assertRaisesRegex(ValueError, '^Verification evidence exists; preserve it$'):
+                    node.verify(configuration(), self.work, retry=True)
+                run.assert_not_called()
+        after = {p: p.read_bytes() for p in sorted((self.work / 'verification-retry').rglob('*')) if p.is_file()}
+        self.assertEqual(before, after)
+
     def test_verify_job_accepts_only_optional_retry(self):
         spec = job(configuration(), 'verify', argparse.Namespace(execute=False, arguments=['--', 'retry']))['job']
         self.assertEqual(spec['spec']['template']['spec']['containers'][0]['args'], ['retry'])
