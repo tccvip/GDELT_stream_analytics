@@ -645,3 +645,22 @@ They are written with the implementation, red before green.
    flagged).
 7. Run B4 (Grafana, retry) as already defined.
 
+
+## 10. Attempt 9 (C1 GCS Bronze + C3 + C4) — status 2026-12-10
+
+Attempt 9 (`gdelt-a9-01`) runs image `sha256:95a1ca1c…` (revision `b86dd21`, artifact `ed2d3faa…`): Bronze in GCS
+through Workload Identity (ADR-005, still Proposed) and Silver/Gold Iceberg on SeaweedFS. Steps P1–P10 of the
+[attempt-9 plan](../operations/attempt9_deployment_plan.md) are complete; evidence is in the
+[hardening log](../verification/stage_c_hardening_log.md).
+
+- **P10 canary** (slot `20261207120000`): GCS Bronze, Kafka exclusivity, B2, Iceberg, B3 and B4 passed. The values
+  equal the pre-execution expectations and attempt 8's B1 run 5.
+- **Attempt 8** is preserved, scaled to zero, with all volumes and publications intact.
+- **Not yet qualified on attempt 9:**
+  - supervised acquisition (C1 index cache and prune);
+  - planner domain epochs with C3 batching;
+  - successor continuity;
+  - C5 node loss (H2);
+  - continuous operation (P11 / soak).
+
+Nothing here is marked ACCEPTED; acceptance is the owner's decision.

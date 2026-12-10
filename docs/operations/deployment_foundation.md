@@ -652,7 +652,8 @@ completion gates; cloud evidence must be newly generated.
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json probe --execute
 # Wait for probe completion; preserve /work/worker-probe.json and actual pod/node mapping.
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json driver --execute
-# B3: independent reference rebuild, only after gdelt-driver SUCCEEDED (retire the driver Job first):
+# B3: independent reference rebuild, only after gdelt-driver SUCCEEDED. Keep that succeeded gdelt-driver Job:
+# reference, serving and verify check the live Job object (corrected 2026-12-10, attempt-9 P10).
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json reference --execute
 # Only after M06 Job completion and independent completion/Gold inspection:
 .venv/bin/python -m deployment --config /PRIVATE/cloud.json serving --execute -- publish

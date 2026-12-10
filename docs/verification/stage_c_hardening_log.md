@@ -576,3 +576,58 @@ Evidence: `.local-data/a9-p9-20261210/` (`LOG.md`, `SHA256SUMS`). No GDELT data 
   - Iceberg: the JDBC catalog database exists and the catalog role logs in (`health`), but Iceberg creates its catalog
     tables on the first commit.
   - Bronze registration and Kafka publication through the GCS path.
+
+## P10: bounded real-GDELT canary on attempt 9 (owner-approved, 2026-12-10)
+Evidence: `.local-data/a9-p10-20261210/` (`LOG.md`, `SHA256SUMS`, 142 files). Baseline: attempt 8 B1 run 5 (epoch
+`3c94976d5be9`, `.local-data/deployment/stage-b-canary-20261209-run5/`). Slot `20261207120000`, six archives.
+No polling, no historical replay; attempt 8 untouched (scaled to zero, 6 PVCs Bound).
+
+**Before execution:**
+- The local copies of the six archives equal attempt 8's record (SHA-256, MD5, sizes, ZIP members, expanded sizes).
+- The expectations were re-derived from those bytes with the attempt-9 code (artifact `ed2d3faa…`) and are
+  **identical** to the frozen `b3-expectations-m04-v2.json` (`6e61008e…`):
+  - 11,206 source rows, 14 `INVALID_UTF8` GKG rejects;
+  - Silver events 2,121, mentions 4,742, GKG 4,329; 481 reused IDs over 962 rows; 0 disputed (the Python
+    cross-check agrees).
+- The first local re-derivation ran out of memory in the local Spark driver (1 GiB heap). It was re-run unchanged
+  with 3 GiB.
+
+| Stage | Result | Against attempt 8 |
+|---|---|---|
+| GCS Bronze | `ingestion historical` 12:00–12:15: 6 archived. `prepare promote`: 6 `REGISTERED` with `gs://` object and manifest URIs (DISCOVERED → … → REMOTE_VERIFIED → REGISTERED). From outside: size, MD5 and metadata SHA-256 equal the archives; manifests' SHA-256 equal `manifest_ref`; retention until 2027-01-09 | Same SHA-256 for all 6 |
+| Kafka | Epoch `581c4d468a2f`, contract `b9854d45…`: COMPLETE; start offsets 0 on all 9 partitions; **EXCLUSIVE 11,192 = 11,192**; broker latest total 11,192 | End offsets identical on all 9 partitions; persisted publications and the 14 rejects (rows 85…2527) identical |
+| Spark / Silver / Gold (B2) | Run `d8eb59e0…`, **480.5 s**; executors on 2 hosts; 6/6 sources; processed = B1 end offsets; Silver 2,121 / 4,742 / 4,329, 962 reused, 0 duplicates; Gold `3ca1bc07…` **56,910 / 38,799 / 38,799**; owner STOPPED; 6 + 6 operations COMPLETE; repair COMPLETE; 0 rebuild or pending markers; 6/6 micro-batches | All content fields identical; attempt 8 ran 621.3 s. Only names, IDs, times and the generation ID differ |
+| Iceberg on SeaweedFS | 8 tables (format v2), 6 snapshots each, `main` only, none removed. Silver current records 2,121 / 4,329 / 4,742; observations 11,192; quarantine 0. Gold tables hold all 6 appended generations; the accepted generation is 56,910 / 38,799 / 38,799. `gdelt-curated` 209 objects, 169.8 MB | — |
+| B3 reference | **PASS on all six checks**: accounting 6/6 with 0 violations; re-normalization 11,192 rows, 0 mismatches; canonical recompute 0 differences either way; occurrence invariant; identity 481 / 962 / 0 disputed; batch Gold vs stream Gold 0 mismatches (atol 1e-10, rtol 1e-9; only `generation_id` excluded). **All actuals equal the pre-execution expectations** | Report value-identical |
+| Serving / B4 | Publication `90978904…` ACTIVE (sequence 1; source generation `3ca1bc07…`); ClickHouse 56,910 / 38,799 / 38,799. Viewer account (not admin; admin API 403). `verify` PASS: 140 files, 22 panel/filter queries, median 0.092 s, max 2.29 s; datasource OK; empty-filter and unavailable-scope checks. Retry: same publication; `verify -- retry` PASS, `UNCHANGED`; one sequence head, one ACTIVE publication | Same structure; attempt 8 had 22 queries, median 0.09 s, max 2.28 s |
+
+- **GCS reads through Workload Identity.**
+  - The B2 driver builds Silver from Kafka envelopes, so it reads no Bronze.
+  - Bronze was read from `gs://` by the B3 reference (`processing/batch/reference.py:106`) and its executors'
+    Silver rebuild (`storage/silver.py:32`) through `Objects.download`, which checks SHA-256 and size. All
+    registered URIs are `gs://`, and attempt 9 has no SeaweedFS Bronze bucket.
+  - The prepare Job read them to publish (`storage/publication.py:82`).
+- **Operator error and recovery.**
+  - I retired the succeeded `gdelt-driver` Job before `reference`, following the runbook line "retire the driver
+    Job first".
+  - `reference` then refused ("M06 must complete successfully (gdelt-driver)"): the guard reads the live Job
+    object, so the runbook line was wrong. It is corrected in `deployment_foundation.md`.
+  - Recovery: one driver re-run on the COMPLETE epoch (03:58:52–03:59:30), as observed in attempt 8's A6. Control
+    tables and Iceberg catalog digests were identical before and after; no epoch file changed or was removed; the
+    re-run added only its own 4 run, attempt and evidence records.
+  - The B3 result therefore names the re-run's ID (`e91e9481…`) as `m06_run`.
+- **Activations rows.** ClickHouse `activations` holds 2 identical unmerged rows for the scope after the retry. It is a
+  `ReplacingMergeTree (scope, sequence)`; `FINAL` returns 1, and the reader views use `FINAL`. Expected behaviour.
+- **Resources** (03:37–04:14, 117 samples):
+  - peak node usage: `rh0f` 2.05 vCPU / 8.8 GiB, `sjd9` 2.72 vCPU / 10.8 GiB;
+  - 2 nodes, CPUS 8 / 32;
+  - largest pods: serving 1.78 vCPU; driver 1.51 vCPU / 3.1 GiB; workers up to 1.44 vCPU / 4.1 GiB.
+- **Storage growth:** SeaweedFS +163 MB; ClickHouse +278 MB; Kafka +70 MB; PostgreSQL +2 MB; epoch volume 278 MB;
+  GCS 17.69 MB (13 objects). SSD quota 240 / 250 unchanged.
+- **Latency per stage** (Job wall time): ingestion 27 s, promote under 10 s, real-slot about 40 s, driver 8 min 17 s
+  (run 480.5 s), reference 3 min 0 s, serving 1 min 49 s, verify 26 s.
+- **Not exercised by this canary:**
+  - C3 50,000-offset batching: the B1 contract has `max_offsets: 2000`; C3 applies to planner domain epochs.
+  - C1 index cache and landing prune: they apply to the supervised acquisition path. The manual `historical` path
+    downloaded the full master lists (273 MB, kept on the epoch volume).
+  - Continuous operation and the 30-minute claim under load.
