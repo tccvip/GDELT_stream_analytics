@@ -210,3 +210,69 @@ class DriverWiringTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RuntimeFailClosedTests(unittest.TestCase):
+    """runtime.run(): an epoch-mode drain without an accepted Gold generation must exit non-zero (review gap, 2026-12-10)."""
+
+    def drive(self, state, gold_mode='epoch'):
+        import json, tempfile
+        from pathlib import Path
+        from processing.streaming import runtime
+        from storage.manifests import artifact
+        d = Path(tempfile.mkdtemp());contract = d / 'contract.json'
+        contract.write_text(json.dumps({'schema': 'm06-checkpoint-v1', 'artifact': artifact()[1], 'query_epoch': K,
+                                        'silver_namespace': 'p5_s_' + K, 'gold_namespace': 'p5_g_test', 'bootstrap': 'b',
+                                        'ends': ['2026-12-10T03:45:00+00:00']}))
+
+        class Query:
+            isActive = False
+            recentProgress = []
+            def exception(self):return None
+            def awaitTermination(self, t):pass
+            def stop(self):pass
+
+        class FakePipeline:
+            def __init__(self, settings, spark, contract, gold_mode):
+                self.gold_mode, self.c = gold_mode, type('C', (), {'get': lambda *a: {'state': 'STOPPED'}})()
+            def epoch_gold(self):return {'state': state, 'silver_complete': state == 'ACCEPTED', 'generation_id': None}
+            def close(self):pass
+
+        class Spark:
+            def stop(self):pass
+
+        class Dispatcher:
+            events = []
+            def __init__(self, initializer=None):pass
+            def call(self, f, *a):return f(*a)
+            def close(self):pass
+
+        with patch.object(runtime, 'validate_source', lambda *a: None), \
+             patch.object(runtime.Settings, 'environment', lambda *a: type('S', (), {})()), \
+             patch.object(runtime, 'replace', lambda s, **k: type('S', (), k)()), \
+             patch.object(runtime, 'spark_session', lambda *a: Spark()), \
+             patch.object(runtime, 'Pipeline', FakePipeline), patch.object(runtime, 'Dispatcher', Dispatcher), \
+             patch.object(runtime, 'start', lambda *a, **k: Query()):
+            try:
+                runtime.run(str(contract), str(d / 'exec'), 'ivy', available_now=True, gold_mode=gold_mode, timer_interval=3600)
+                raised = None
+            except RuntimeError as exc:
+                raised = str(exc)
+        record = json.loads(next((d / 'exec' / 'runs').glob('*.json')).read_text())
+        return raised, record
+
+    def test_incomplete_epoch_fails_the_run(self):
+        raised, record = self.drive('INCOMPLETE')
+        self.assertIn('without an accepted Gold generation', raised)
+        self.assertEqual(record['exit_status'], 1)
+        self.assertEqual(record['epoch_gold']['state'], 'INCOMPLETE')
+
+    def test_accepted_epoch_succeeds(self):
+        raised, record = self.drive('ACCEPTED')
+        self.assertIsNone(raised)
+        self.assertEqual((record['exit_status'], record['gold_mode'], record['epoch_gold']['state']), (0, 'epoch', 'ACCEPTED'))
+
+    def test_per_batch_mode_records_no_epoch_gold(self):
+        raised, record = self.drive('INCOMPLETE', gold_mode='per-batch')
+        self.assertIsNone(raised)
+        self.assertNotIn('epoch_gold', record)
