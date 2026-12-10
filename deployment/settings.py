@@ -15,6 +15,9 @@ SECRET_KEYS={
  'gdelt-clickhouse-reader':['password'],'gdelt-grafana':['password'],'gdelt-spark':['auth-secret'],
  # Dedicated least-privilege Grafana account used only by the verification Job.
  'gdelt-grafana-verifier':['username','password'],
+ # M09 telemetry: read-only PostgreSQL role, ClickHouse gdelt_ops writer, Grafana's gdelt_ops reader and the
+ # dedicated Grafana Viewer used only by the visibility probe (the verifier account stays verify-only).
+ 'gdelt-telemetry':['postgres-password','clickhouse-writer-password','clickhouse-reader-password','grafana-probe-password'],
  **{f'gdelt-object-{r}':['access-key','secret-key'] for r in ('admin','bronze','owner','worker','reader')},
  **{f'gdelt-{r}-tls':['ca.crt','tls.crt','tls.key'] for r in
     ('postgres','s3','clickhouse','grafana','kafka-server','kafka-producer','kafka-consumer','kafka-initializer')},

@@ -51,7 +51,8 @@ class RenderTests(unittest.TestCase):
         bound = {n: s['metadata'].get('annotations', {}).get('iam.gke.io/gcp-service-account')
                  for n, s in items(r, 'ServiceAccount').items()}
         self.assertEqual({n: v for n, v in bound.items() if v}, {'gdelt-ingestion': STORE['writer_gsa'],
-                         'gdelt-driver': STORE['reader_gsa'], 'gdelt-worker': STORE['reader_gsa']})
+                         'gdelt-driver': STORE['reader_gsa'], 'gdelt-worker': STORE['reader_gsa'],
+                         'gdelt-grafana': f"gdelt-grafana-monitor@{STORE['project']}.iam.gserviceaccount.com"})  # M09 monitoring.viewer
         sa = {m: j['spec']['template']['spec']['serviceAccountName'] for m, j in r['jobs'].items()}
         writers = {m for m, s in sa.items() if s == 'gdelt-ingestion'}
         self.assertEqual(writers, {'ingestion', 'prepare'})  # the only Jobs that write Bronze
@@ -80,9 +81,12 @@ class RenderTests(unittest.TestCase):
             out.pop(('Namespace', 'gdelt-cloud'), None)  # carries the config fingerprint
             return out
         b, g = flat(base), flat(gcs)
-        self.assertEqual(set(g) - set(b), {('NetworkPolicy', 'gdelt-google-apis')})
-        # Only the mounted configuration itself (which now includes bronze_store) differs.
-        self.assertEqual([k for k in b if b[k] != g[k]], [('ConfigMap', 'gdelt-config')])
+        # M09: Grafana reads Cloud Monitoring through Workload Identity (metadata-server egress only).
+        self.assertEqual(set(g) - set(b), {('NetworkPolicy', 'gdelt-google-apis'), ('NetworkPolicy', 'gdelt-grafana-metadata')})
+        # The mounted configuration itself (which now includes bronze_store) differs; with a GCP project, M09 adds the
+        # Cloud Monitoring datasource and its project in the operations dashboards.
+        self.assertEqual([k for k in b if b[k] != g[k]], [('ConfigMap', 'gdelt-config'), ('ConfigMap', 'gdelt-grafana-datasource'),
+                                                          ('ConfigMap', 'gdelt-ops-dashboards')])
 
 
 class RuntimeTests(unittest.TestCase):

@@ -58,7 +58,7 @@ class VerificationRenderingTests(unittest.TestCase):
             self.assertFalse(policy_allows(self.resources, service, 'gdelt-verify'), service)
         grafana = next(x for x in self.resources if x['kind'] == 'NetworkPolicy' and x['metadata']['name'] == 'gdelt-grafana')
         allowed = grafana['spec']['ingress'][0]['from'][0]['podSelector']['matchExpressions'][0]['values']
-        self.assertEqual(sorted(allowed), ['gdelt-health', 'gdelt-verify'])  # not broadly all workloads
+        self.assertEqual(sorted(allowed), ['gdelt-health', 'gdelt-telemetry', 'gdelt-verify'])  # not broadly all workloads; M09 probe
         self.assertEqual(grafana['spec']['ingress'][0]['ports'], [{'port': 3000, 'protocol': 'TCP'}])
 
     def test_no_service_or_policy_exposes_plaintext_s3(self):

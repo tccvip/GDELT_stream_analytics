@@ -209,6 +209,69 @@ def job(c,mode,args):
     return kube(c,['create','-f','-','-o','json'],body=spec)
 
 
+def job_telemetry_records(items,source):
+    """Compact Job identities for gdelt_ops (no specs, environments or Secret data)."""
+    out=[]
+    for j in items:
+        meta=j.get('metadata',j);status=j.get('status',j)
+        out.append({'uid':meta['uid'],'name':meta['name'],'epoch':(meta.get('annotations') or {}).get('gdelt.io/epoch') if 'metadata' in j else None,
+            'startTime':status.get('startTime'),'completionTime':status.get('completionTime'),
+            'failedAt':next((x.get('lastTransitionTime') for x in status.get('conditions') or [] if x.get('type')=='Failed'),None),
+            'succeeded':status.get('succeeded',0),'failed':status.get('failed',0),
+            'conditions':[x.get('type') for x in status.get('conditions') or [] if x.get('status')=='True'],'source':source})
+    return out
+
+
+def telemetry_jobs(c,sources):
+    """Merge live Jobs with preserved Job records (raw Job JSON and collect outputs); raw records carry the epoch."""
+    found={}
+    def merge(rows):
+        for r in rows:
+            old=found.get(r['uid'])
+            found[r['uid']]={**(old or {}),**{k:v for k,v in r.items() if v not in (None,[],'') or not old}}
+    for root in sources:
+        for f in sorted(list(Path(root).rglob('*job*.json'))+list(Path(root).rglob('cluster-identities.json'))):
+            try:value=json.loads(f.read_text())
+            except (ValueError,OSError):continue
+            if isinstance(value,dict) and value.get('kind')=='Job' and value.get('metadata',{}).get('uid'):
+                merge(job_telemetry_records([value],'preserved-job-record'))
+            elif isinstance(value,dict) and isinstance(value.get('jobs'),list) and value.get('deployment_id')==c['deployment_id']:
+                merge(job_telemetry_records([x for x in value['jobs'] if x.get('uid')],'collect'))
+    merge(job_telemetry_records(kube(c,['get','jobs','-o','json'])['items'],'live'))
+    return sorted(found.values(),key=lambda r:r.get('startTime') or '')
+
+
+def telemetry_command(c,args):
+    """M09 operator entry point: Jobs are created (never applied); the sampler stops on SIGTERM between ticks."""
+    import time as _time
+    spec=render(c)['jobs']['telemetry-setup' if args.action=='setup' else 'telemetry']
+    stamp=_time.strftime('%Y%m%d%H%M%S',_time.gmtime())
+    container=spec['spec']['template']['spec']['containers'][0]
+    if args.action=='stop-sampler':
+        if not args.execute:return {'action':'PLAN_ONLY','delete':'job/gdelt-telemetry-sampler (graceful)'}
+        owned(c);kube(c,['delete','job','gdelt-telemetry-sampler','--wait=true'],parse=False)
+        return {'action':'STOPPED','job':'gdelt-telemetry-sampler'}
+    if args.action=='sample':
+        if not 30<=args.interval<=300 or not 0<args.duration<=12*3600:raise ValueError('Sampler interval 30-300 s and duration up to 12 h')
+        spec['metadata']['name']='gdelt-telemetry-sampler'
+        container['args']=['sample','--interval',str(args.interval),'--duration',str(args.duration),'--collect-every',str(args.collect_every)]
+        spec['spec']['activeDeadlineSeconds']=args.duration+900
+    else:
+        spec['metadata']['name']=f'gdelt-telemetry-{args.action}-{stamp}'
+        container['args']={'setup':['setup'],'collect':['collect'],'backfill':['collect','--backfill']}[args.action]
+        spec['spec']['ttlSecondsAfterFinished']=6*3600
+    jobs=None if args.action=='setup' else telemetry_jobs(c,args.jobs_from)
+    body='\n'.join(json.dumps(j,sort_keys=True) for j in jobs or [])+'\n'
+    if len(body)>900_000:raise ValueError('Job records exceed the ConfigMap budget')
+    if not args.execute:return {'action':'PLAN_ONLY','job':spec,'job_records':len(jobs or [])}
+    owned(c)
+    if jobs is not None:
+        cm={'apiVersion':'v1','kind':'ConfigMap','metadata':{'name':'gdelt-telemetry-jobs','namespace':c['namespace'],
+            'labels':{'gdelt.io/deployment':c['deployment_id']}},'data':{'jobs.ndjson':body}}
+        kube(c,['apply','-f','-','-o','json'],body=cm)
+    return kube(c,['create','-f','-','-o','json'],body=spec)
+
+
 def pod_record(x):
     """Pod and per-container identity, status and timing; never environments or Secret data."""
     owners=[o['name'] for o in x['metadata'].get('ownerReferences',[]) if o.get('kind')=='Job']
@@ -335,6 +398,11 @@ def main(argv=None):
     logs=sub.add_parser('logs');logs.add_argument('pod');logs.add_argument('--tail',type=int,default=200)
     extract=sub.add_parser('contract-from-logs');extract.add_argument('pod');extract.add_argument('--output',type=Path,required=True)
     collect=sub.add_parser('collect');collect.add_argument('--output',type=Path,required=True)
+    tm=sub.add_parser('telemetry',help='M09: gdelt_ops setup, collection, backfill and the periodic sampler (read-only over pipeline state)')
+    tm.add_argument('action',choices=['setup','collect','backfill','sample','stop-sampler'])
+    tm.add_argument('--execute',action='store_true');tm.add_argument('--jobs-from',action='append',type=Path,default=[])
+    tm.add_argument('--interval',type=int,default=60);tm.add_argument('--duration',type=int,default=3600)
+    tm.add_argument('--collect-every',type=int,default=2)
     args=p.parse_args(argv)
     try:
         if args.command=='example':result=example()
@@ -396,6 +464,7 @@ def main(argv=None):
                     else:kube(c,['create','-f','-','-o','json'],body=cm)
                     result=kube(c,['create','-f','-','-o','json'],body=j)
                 else:result={'action':'PLAN_ONLY','contract_sha256':__import__('hashlib').sha256(raw.encode()).hexdigest(),'job':j}
+            elif args.command=='telemetry':result=telemetry_command(c,args)
             elif args.command=='recover-attempt':result=recover_attempt(c,args)
             elif args.command=='stop-driver':result=stop_driver(c,args.execute,args.record)
             elif args.command=='contract-from-logs':

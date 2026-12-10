@@ -121,7 +121,7 @@ def render(c):
     namespace['metadata']['annotations']={'gdelt.io/config-sha256':fingerprint(c)}
     namespace['metadata']['labels'].update({'pod-security.kubernetes.io/enforce':'baseline'})
     objects.append(namespace)
-    for name in ('postgres','seaweedfs','kafka','clickhouse','grafana','spark-master','worker','driver','initialize','health','ingestion'):
+    for name in ('postgres','seaweedfs','kafka','clickhouse','grafana','spark-master','worker','driver','initialize','health','ingestion','telemetry'):
         objects.append(resource('ServiceAccount','gdelt-'+name,automountServiceAccountToken=False))
     objects.append(resource('Role','gdelt-operator',rules=[{'apiGroups':['','apps','batch','networking.k8s.io'],
         'resources':['configmaps','services','persistentvolumeclaims','serviceaccounts','secrets','pods','pods/log',
@@ -195,18 +195,31 @@ def render(c):
         'jsonData':{'host':f'clickhouse.{domain}','port':8443,'protocol':'http','secure':True,'username':'m08_reader',
                     'defaultDatabase':'gdelt_serving','tlsSkipVerify':False,'tlsAuthWithCACert':True},
         'secureJsonData':{'password':'$M07_READER_PASSWORD','tlsCACert':'$GDELT_CA_CERT'}}]}
-    cm('gdelt-grafana-datasource',{'clickhouse.yaml':json.dumps(datasource)})
-    cm('gdelt-grafana-provisioning',{'gdelt.yaml':(ROOT/'serving/dashboard/provisioning/dashboards/gdelt.yaml').read_text()})
+    # M09: read-only gdelt_ops reader and (GCS deployments) Cloud Monitoring through Workload Identity; no keys.
+    ops={'apiVersion':1,'datasources':[{'name':'GDELT operations telemetry','uid':'gdelt-ops','type':'grafana-clickhouse-datasource',
+        'access':'proxy','isDefault':False,'editable':False,
+        'jsonData':{'host':f'clickhouse.{domain}','port':8443,'protocol':'http','secure':True,'username':'ops_reader',
+                    'defaultDatabase':'gdelt_ops','tlsSkipVerify':False,'tlsAuthWithCACert':True},
+        'secureJsonData':{'password':'$OPS_READER_PASSWORD','tlsCACert':'$GDELT_CA_CERT'}}]}
+    if c.get('bronze_store'):
+        ops['datasources'].append({'name':'GKE Cloud Monitoring','uid':'gdelt-gcm','type':'stackdriver','access':'proxy',
+            'isDefault':False,'editable':False,'jsonData':{'authenticationType':'gce','defaultProject':c['bronze_store']['project']}})
+    cm('gdelt-grafana-datasource',{'clickhouse.yaml':json.dumps(datasource),'operations.yaml':json.dumps(ops)})
+    from .ops_dashboards import PROVIDER,build as ops_dashboards
+    cm('gdelt-grafana-provisioning',{'gdelt.yaml':(ROOT/'serving/dashboard/provisioning/dashboards/gdelt.yaml').read_text(),'operations.yaml':PROVIDER})
     cm('gdelt-dashboard',{'gdelt.json':(ROOT/'serving/dashboard/gdelt.json').read_text()})
+    cm('gdelt-ops-dashboards',{k:json.dumps(v,sort_keys=True) for k,v in ops_dashboards((c.get('bronze_store') or {}).get('project',''),ns).items()})
     gf=container('grafana','grafana',472);p=pod('grafana',gf,472);persistent(p,gf,'grafana','/var/lib/grafana')
     mount_secret(p['spec'],gf,'gdelt-grafana-tls','/run/tls')
     mount_config(p['spec'],gf,'gdelt-grafana-datasource','/etc/grafana/provisioning/datasources')
     mount_config(p['spec'],gf,'gdelt-grafana-provisioning','/etc/grafana/provisioning/dashboards')
     mount_config(p['spec'],gf,'gdelt-dashboard','/var/lib/grafana/dashboards')
+    mount_config(p['spec'],gf,'gdelt-ops-dashboards','/var/lib/grafana/ops-dashboards')
     # GDELT_CA_CERT: internal CA only. The Stage A gdelt-trust bundle (public roots) exceeds the 128 KiB
     # per-string exec limit and would also over-trust ClickHouse.
     gf['env']=[env_secret('GF_SECURITY_ADMIN_PASSWORD','gdelt-grafana','password'),
         env_secret('M07_READER_PASSWORD','gdelt-clickhouse-reader','password'),env_secret('GDELT_CA_CERT','gdelt-grafana-tls','ca.crt'),
+        env_secret('OPS_READER_PASSWORD','gdelt-telemetry','clickhouse-reader-password'),
         *({'name':k,'value':v} for k,v in {'GF_AUTH_ANONYMOUS_ENABLED':'false','GF_USERS_ALLOW_SIGN_UP':'false',
          'GF_PLUGINS_PREINSTALL_SYNC':'grafana-clickhouse-datasource@4.10.0','GF_SERVER_PROTOCOL':'https',
          'GF_SERVER_CERT_FILE':'/run/tls/tls.crt','GF_SERVER_CERT_KEY':'/run/tls/tls.key'}.items())]
@@ -253,8 +266,21 @@ def render(c):
         if mode=='prepare' and c.get('bronze_store'):template['spec']['serviceAccountName']='gdelt-ingestion'
         if mode in ('serving','probe'):template['metadata']['labels']['app.kubernetes.io/component']='driver'
         if mode in ('serving','probe','reference'):template['metadata']['labels'][SPARK_DRIVER]='true'
+    for mode,role in (('telemetry','telemetry'),('telemetry-setup','telemetry-setup')):
+        template,cont=application('driver','telemetry',role)
+        cont['resources']={'requests':{'cpu':'100m','memory':'256Mi'},'limits':{'cpu':'500m','memory':'768Mi'}}
+        template['spec']['serviceAccountName']='gdelt-telemetry'
+        template['spec']['volumes']=[v for v in template['spec']['volumes'] if v['name']!='scratch']
+        cont['volumeMounts']=[v for v in cont['volumeMounts'] if v['name']!='scratch']
+        if mode=='telemetry':
+            # Read-only evidence: the epoch volume is never written by telemetry.
+            template['spec']['volumes'].append({'name':'data','persistentVolumeClaim':{'claimName':'epoch','readOnly':True}})
+            cont['volumeMounts'].append({'name':'data','mountPath':'/work','readOnly':True})
+            template['spec']['volumes'].append({'name':'telemetry-jobs','configMap':{'name':'gdelt-telemetry-jobs','optional':True}})
+            cont['volumeMounts'].append({'name':'telemetry-jobs','mountPath':'/run/telemetry-jobs','readOnly':True})
+        jobs[mode]=job('gdelt-'+mode,template)
     objects.extend(network_policies(resource,labels))
-    if c.get('bronze_store'):bronze_on_gcs(c,objects,resource,labels)
+    if c.get('bronze_store'):bronze_on_gcs(c,objects,resource,labels);monitoring_on_gcp(c,objects,resource,labels)
     return {'foundation':{'apiVersion':'v1','kind':'List','items':objects},'jobs':jobs,
             'config_sha256':fingerprint(c)}
 
@@ -287,8 +313,31 @@ def bronze_on_gcs(c,objects,resource,labels):
         'policyTypes':['Egress'],'egress':egress}))
 
 
+def monitoring_on_gcp(c,objects,resource,labels):
+    """M09: Grafana reads Cloud Monitoring as a dedicated monitoring.viewer GSA (Workload Identity, no keys).
+    Grafana already has public HTTPS egress (plugin install); it additionally needs the metadata server."""
+    gsa=MONITORING_GSA.format(project=c['bronze_store']['project'])
+    for item in objects:
+        if item['kind']=='ServiceAccount' and item['metadata']['name']=='gdelt-grafana':
+            item['metadata'].setdefault('annotations',{})['iam.gke.io/gcp-service-account']=gsa
+    objects.append(resource('NetworkPolicy','gdelt-grafana-metadata',{'podSelector':{'matchLabels':labels,'matchExpressions':[
+        {'key':'app.kubernetes.io/component','operator':'In','values':['grafana']}]},'policyTypes':['Egress'],
+        'egress':[{'to':[{'ipBlock':{'cidr':cidr}}],'ports':[{'port':port,'protocol':'TCP'} for port in ports]} for cidr,ports in GKE_METADATA]}))
+
+
+MONITORING_GSA='gdelt-grafana-monitor@{project}.iam.gserviceaccount.com'
+
+
 def role_secrets(role):
     base={}
+    if role=='telemetry':
+        # M09 collector: read-only SQL role, gdelt_ops writer, Iceberg metadata reader, Kafka offsets and the
+        # dedicated Grafana probe Viewer (in gdelt-telemetry). Never the verifier or admin Grafana accounts.
+        return {'gdelt-telemetry':'/run/credentials/telemetry','gdelt-object-reader':'/run/credentials/object-reader',
+                'gdelt-kafka-consumer-tls':'/run/kafka'}
+    if role=='telemetry-setup':
+        return {'gdelt-telemetry':'/run/credentials/telemetry','gdelt-postgres-admin':'/run/credentials/postgres-admin',
+                'gdelt-clickhouse-admin':'/run/credentials/clickhouse-admin'}
     if role=='verifier':
         # Roadmap B3/B4 verification: control-state reads, serving reader and the dedicated Grafana
         # verifier only; no admin, object, Kafka or Spark credentials.
@@ -327,10 +376,11 @@ def network_policies(resource,labels):
     clients=['driver','spark-worker','gdelt-initialize','gdelt-health','gdelt-ingestion','gdelt-prepare']
     def select(names):return {'podSelector':{'matchLabels':labels,'matchExpressions':[
         {'key':'app.kubernetes.io/component','operator':'In','values':names}]}}
-    for name,port,allowed in [('postgres',5432,[n for n in clients if n!='spark-worker']+['gdelt-reference','gdelt-verify']),
-        ('seaweedfs',8334,clients+['gdelt-reference']),
-        ('kafka',9093,[*clients,'kafka']),('clickhouse',8443,['driver','gdelt-initialize','gdelt-health','grafana','gdelt-verify']),
-        ('grafana',3000,['gdelt-health','gdelt-verify'])]:
+    telemetry=['gdelt-telemetry','gdelt-telemetry-setup']
+    for name,port,allowed in [('postgres',5432,[n for n in clients if n!='spark-worker']+['gdelt-reference','gdelt-verify',*telemetry]),
+        ('seaweedfs',8334,clients+['gdelt-reference','gdelt-telemetry']),
+        ('kafka',9093,[*clients,'kafka','gdelt-telemetry']),('clickhouse',8443,['driver','gdelt-initialize','gdelt-health','grafana','gdelt-verify',*telemetry]),
+        ('grafana',3000,['gdelt-health','gdelt-verify','gdelt-telemetry'])]:
         policies.append(resource('NetworkPolicy','gdelt-'+name,{'podSelector':select([name])['podSelector'],'policyTypes':['Ingress'],
             'ingress':[{'from':[select(allowed)],'ports':[{'port':port,'protocol':'TCP'}]}]}))
         policies.append(resource('NetworkPolicy','gdelt-to-'+name,{'podSelector':select(allowed)['podSelector'],'policyTypes':['Egress'],
