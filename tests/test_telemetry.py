@@ -261,6 +261,8 @@ class Dashboards(unittest.TestCase):
                 self.assertEqual(p['fieldConfig']['defaults']['noValue'], 'No data for selection', p['title'])
                 for target in p['targets']:
                     self.assertIn(target['datasource']['uid'], ('gdelt-ops', 'gdelt-gcm'))
+                    if 'promQLQuery' in target:
+                        self.assertEqual((target['queryType'], target['timeSeriesList']), ('promQL', {}))  # Grafana 12.2 legacy migration
                     sql = target.get('rawSql') or target['promQLQuery']['expr']
                     # No hard-coded validation references in queries.
                     self.assertFalse(re.search(r'\b(55820|55817|49996|5821|55816)\b', sql), p['title'])

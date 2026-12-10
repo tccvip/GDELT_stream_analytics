@@ -940,7 +940,10 @@ def setup(c):
     for table in ('query_log', 'metrics', 'merges', 'errors', 'parts'):
         admin.execute(f'GRANT SELECT ON system.{table} TO ops_writer')
     admin.execute(f'GRANT SELECT ON {DATABASE}.* TO ops_reader')
-    admin.execute('ALTER USER ops_reader SETTINGS readonly = 1, max_execution_time = 30 CHANGEABLE_IN_READONLY')
+    # Same read-only profile as m08_reader: the Grafana ClickHouse plugin needs these settings changeable or fixed.
+    admin.execute("ALTER USER ops_reader SETTINGS readonly = 1, max_execution_time = 30 CHANGEABLE_IN_READONLY, "
+                  "limit = 1000000 MAX 1000000 CHANGEABLE_IN_READONLY, date_time_input_format = 'best_effort', "
+                  "output_format_json_quote_64bit_integers = 0")
     password = read(f'{SECRET}/postgres-password')
     def connect(db):
         return psycopg.connect(host=f'postgres.{domain}', dbname=db, user='postgres', password=read('/run/credentials/postgres-admin/password'),

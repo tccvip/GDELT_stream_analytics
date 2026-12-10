@@ -18,7 +18,9 @@ def sql_target(sql, timeseries=False):
 
 
 def promql_target(expr, project, ref='A', legend=''):
-    return {'refId': ref, 'datasource': GCM, 'queryType': 'promQL',
+    # Grafana 12.2 migrates a query without timeSeriesList/timeSeriesQuery/sloQuery/metricQuery as "legacy" and drops
+    # promQLQuery (nil dereference in cloud-monitoring promql_query.go); an empty timeSeriesList keeps it (verified live).
+    return {'refId': ref, 'datasource': GCM, 'queryType': 'promQL', 'timeSeriesList': {},
             'promQLQuery': {'projectName': project, 'expr': expr, 'step': '60s'}, 'legendFormat': legend}
 
 
