@@ -148,3 +148,27 @@ class SmokeJobManifestTests(unittest.TestCase):
                 kinds = {k for v in spec['volumes'] for k in v if k != 'name'}
                 self.assertEqual(kinds, {'configMap', 'emptyDir'})  # no Secret, no PVC
                 self.assertEqual(spec['containers'][0]['command'][:4], ['python', '-m', 'deployment.live_checks.gcs_smoke', role])
+
+
+class SmokeExtraManifestTests(unittest.TestCase):
+    def test_extra_jobs_identity_and_no_credentials(self):
+        import sys
+        from pathlib import Path
+        sys.path.insert(0, str(Path(__file__).with_name('live')))
+        import a9_smoke_jobs
+        from test_bronze_store_deployment import with_store
+        c = with_store()
+        for role, account, component in (('writer', 'gdelt-ingestion', 'gdelt-ingestion'), ('reader', 'gdelt-driver', 'driver'),
+                                          ('unbound', 'gdelt-smoke-unbound', 'driver')):
+            with self.subTest(role):
+                items = a9_smoke_jobs.extra_objects(c, role, ['--uri', 'gs://b/smoke/x', '--sha256', 's', '--size', '1', '--email', 'e'])
+                job = items[-1]
+                spec = job['spec']['template']['spec']
+                self.assertEqual(spec['serviceAccountName'], account)
+                self.assertIs(spec['automountServiceAccountToken'], False)
+                self.assertEqual(job['spec']['template']['metadata']['labels']['app.kubernetes.io/component'], component)
+                self.assertEqual({k for v in spec['volumes'] for k in v if k != 'name'}, {'configMap', 'emptyDir'})
+                sas = [i for i in items if i['kind'] == 'ServiceAccount']
+                self.assertEqual(len(sas), 1 if role == 'unbound' else 0)
+                if sas:
+                    self.assertNotIn('annotations', sas[0]['metadata'])

@@ -49,10 +49,39 @@ def smoke_job(c, role, args):
     return [copy.deepcopy(config), job]
 
 
+EXTRA_TEMPLATES = {'writer': ('ingestion', 'gdelt-ingestion'), 'reader': ('probe', 'gdelt-driver'),
+                   'unbound': ('probe', 'gdelt-smoke-unbound')}
+EXTRA_SCRIPT = Path(__file__).with_name('a9_smoke_extra.py')
+
+
+def extra_objects(c, role, args):
+    """Supplementary checks (tests/live/a9_smoke_extra.py, delivered by ConfigMap) in the same image and pod shape.
+
+    `unbound` uses a temporary unannotated KSA with the reader's component label, so the egress policy selects it.
+    """
+    template, account = EXTRA_TEMPLATES[role]
+    config, job = smoke_job(c, 'writer' if template == 'ingestion' else 'reader', [])
+    job['metadata']['name'] = f'gdelt-smoke-extra-{role}'
+    pod = job['spec']['template']['spec']
+    pod['serviceAccountName'] = account
+    pod['volumes'].append({'name': 'smoke-extra', 'configMap': {'name': 'gdelt-smoke-extra'}})
+    container = pod['containers'][0]
+    container['command'] = ['python', '/run/smoke-extra/a9_smoke_extra.py', role, *args]
+    container['volumeMounts'].append({'name': 'smoke-extra', 'mountPath': '/run/smoke-extra', 'readOnly': True})
+    labels = {k: v for k, v in job['metadata']['labels'].items()}
+    items = [config, {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'gdelt-smoke-extra', 'namespace': c['namespace'], 'labels': labels},
+                      'data': {'a9_smoke_extra.py': EXTRA_SCRIPT.read_text()}}]
+    if role == 'unbound':
+        items.append({'apiVersion': 'v1', 'kind': 'ServiceAccount', 'automountServiceAccountToken': False,
+                      'metadata': {'name': 'gdelt-smoke-unbound', 'namespace': c['namespace'], 'labels': labels}})
+    return items + [job]
+
+
 def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument('--config', required=True)
-    p.add_argument('role', choices=tuple(TEMPLATES))
+    p.add_argument('role', choices=tuple(TEMPLATES) + tuple('extra-' + r for r in EXTRA_TEMPLATES))
+    p.add_argument('--email')
     p.add_argument('--run')
     p.add_argument('--uri')
     p.add_argument('--sha256')
@@ -60,6 +89,12 @@ def main(argv=None):
     a = p.parse_args(argv)
     c = json.loads(Path(a.config).read_text())
     validate(c)
+    if a.role.startswith('extra-'):
+        if not (a.uri and a.sha256 and a.size and a.email):
+            p.error('extra checks need --uri, --sha256, --size and --email')
+        items = extra_objects(c, a.role[6:], ['--uri', a.uri, '--sha256', a.sha256, '--size', a.size, '--email', a.email])
+        print(json.dumps({'apiVersion': 'v1', 'kind': 'List', 'items': items}, indent=1, sort_keys=True))
+        return 0
     if a.role == 'writer':
         args = ['--run', a.run] if a.run else []
     else:
