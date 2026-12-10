@@ -500,3 +500,40 @@ Evidence: `.local-data/a9-p7-20261210/` (P7), `.local-data/hardening-20261209/ki
     in `deployment/certificates.py`.
   - The private directory is mode 0700 with files 0600; `.local-data/` is ignored, with 0 tracked files.
   - Both GSAs have 0 user-managed keys.
+
+## P8 image push and live application-level GCS smoke test (owner-approved, 2026-12-10)
+Evidence: `.local-data/a9-p8-20261210/` (`LOG.md`, `SHA256SUMS`). No attempt-9 deployment and no GDELT data; attempt 8
+unchanged (8 pods running).
+
+- **Image.**
+  - Pushed the qualified local image unchanged (no rebuild) as `<registry>/gdelt/application:a9-b86dd21`.
+  - Local ID, registry digest and the SHA-256 of the manifest bytes fetched from the registry are all
+    `sha256:95a1ca1cf85885c010dba1589562eb8eb22ba334d1542e6f343b9b194e781b27`. It is an OCI index: linux/amd64
+    manifest `sha256:3f5acccf739c…` plus a buildkit attestation.
+  - In-image runtime identity: revision `b86dd21d91d7…`, processing artifact
+    `ed2d3faae1faa3ef9d79c488484ad4210dd21b630d7dbb2433098ad0e8d8abbf`. No other image was pushed.
+- **Smoke run `smoke-20261210T024451Z`** (namespace `gdelt-a9`, the P6 policies, `automountServiceAccountToken: false`).
+  - The pilot configuration points at the pushed digest and artifact.
+  - Every pod ran image `95a1ca1c…`.
+  - Production path in all of them: `node.load`, runtime identity, `node.configure`, `Settings.environment()`,
+    `Objects`/`GcsStore`.
+
+| Job (KSA) | Result | Checks |
+|---|---|---|
+| `gcs_smoke writer` (`gdelt-ingestion`) | **11/11 PASS** | create-only create; head size + `sha256` metadata; verify; read; bounded download; idempotent re-create (same generation); conflicting create refused (`ValueError`); server `ifGenerationMatch=0` **412**; unconditional overwrite **403**; object unchanged; wrong expected checksum refused |
+| `gcs_smoke reader` (`gdelt-driver`) | **3/3 PASS** | verify; bounded download; create **403** |
+| extra writer (`gdelt-ingestion`) | **4/4 PASS** | metadata identity = writer GSA; GCS-stored MD5 and CRC32C equal those of the SHA-256-verified bytes; delete **403**; object still present |
+| extra reader (`gdelt-driver`) | **4/4 PASS** | identity = reader GSA; checksums as above; delete **403**; object still present |
+| extra unbound (temporary unannotated KSA) | **4/4 PASS** | identity = workload pool only; read, verify and delete **403** |
+
+- **Object** `smoke/smoke-20261210T024451Z/object.bin`: 131,094 B; SHA-256 `e5e5d761…b228926` (object metadata);
+  MD5 `Cs1tP412ph7HVfaKpgqekQ==`; CRC32C `8F2vEA==`; generation `1796870760712521`.
+  `retentionExpirationTime` 2027-01-09T02:46:00.716Z. It is the bucket's only live object.
+- **Unchanged:** bucket IAM, Workload Identity bindings (no keys), NetworkPolicy and node-pool mode, all compared
+  with the P5/P6 records.
+- **Cleanup:** the temporary Jobs, ConfigMaps and the unbound KSA were deleted.
+- **Notes:**
+  - Delete denial, identity and the unbound check ran from a supplementary ConfigMap script (`9b04853`) in the same
+    image, so the qualified image did not need a rebuild.
+  - The wrong-checksum check in the smoke module is client-side (expected SHA-256). Server-side MD5 enforcement was
+    shown live in P6 (wrong `md5Hash` → 400, object absent).
