@@ -667,6 +667,9 @@ through Workload Identity (ADR-005, still Proposed) and Silver/Gold Iceberg on S
   674 bytes) and landing prune; C3 batching exercised (49,996 + 5,821); predecessor binding; both references PASS
   (batch = stream Gold); both epochs COMPLETE. **Stopped** at the epoch-2 serving retry: `completion.published()` refuses a
   COMPLETE epoch (defect; owner decision on the fix). See the hardening log.
+- **R1 / R2** (2026-12-10): the COMPLETE-epoch serving-retry fix is live (pass with qualification: M07 physically re-inserts
+  rows on retry). Option A (one Gold per frozen epoch) is live in domain `cdayb` through the scoped artifact transition:
+  Gold and Silver equal P11, both references 6/6, epoch-2 Gold 189.6 s → 100.9 s, P10/P11 state unchanged.
 - **Continuous-operation readiness: not accepted** (no sustained soak).
 
 Nothing here is marked ACCEPTED; acceptance is the owner's decision.

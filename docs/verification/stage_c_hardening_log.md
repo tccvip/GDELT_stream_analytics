@@ -896,3 +896,61 @@ Evidence: `.local-data/a9-r1-20261210/` (`LOG.md`, `SHA256SUMS`). No acquisition
   - kept the owner's `.gitignore` change and untracked `CLAUDE.md`, `GOALS.md`, `lessons.md`.
 - **Verified:** runtime directories = HEAD; artifact `a1ff2707…`; `stash@{0}` still present.
 - **Rule:** never use `git stash` for red checks here; use a file copy.
+
+## R2: Option A live on attempt 9 via the scoped artifact transition (owner-approved, 2026-12-10)
+Evidence: `.local-data/a9-r2-20261210/` (`LOG.md`, `SHA256SUMS`, 298 files).
+
+**Code (`cf0f64e`):**
+- serving and verify artifact gates;
+- planner domain-to-artifact binding;
+- opt-in `update-image --artifact-transition`;
+- 14 tests plus an aligned verification fixture; 463 OK.
+
+**Image 2:** `sha256:4bef518bfdd86f5e0bace8c653bced533d4576a461515a02b51f66ac8696c51f` (revision `cf0f64e`, processing artifact
+`a1ff2707…`).
+- Kits PASS: storage 5/5, Spark 6/6, initializer 7/7.
+- Registry digest = SHA-256 of the manifest bytes = local ID.
+
+**Prerequisites (owner-approved):**
+- GKE authorized networks: kept `123.16.59.224/32` and added 7 `/32`s. No other cluster field changed; `kubectl` 6/6 OK.
+- Local: only the superseded `b86dd21` kit volumes removed; the memory threshold unchanged.
+
+**Pre-transition checks, all PASS:**
+- All P10/P11 contracts are bound to `ed2d3faa…`, COMPLETE, staged = prepared; domain `cday` binding derived from its
+  contracts.
+- Kafka high watermarks = P11 epoch-2 end offsets (96,956), stable for 60 s.
+- Checkpoint roots isolated by fresh epoch keys.
+- All Jobs Complete; every PVC ≥ 8.96 GiB free.
+
+**Transition:**
+- The default `update-image` still refuses.
+- `--artifact-transition` moved `ed2d3faa` → `a1ff2707`, changing only the 4 permitted resources.
+- Spark on `4bef518b`; probe PASS; health HEALTHY.
+
+**Negative guard checks (image 2), each FAILED in-pod with `ValueError` and wrote nothing** (SQL, catalog, epoch files and
+ClickHouse identical):
+- `verify` and `serving` of P11 epoch `8bb9ab9aa30f`;
+- `prepare epoch --domain cday --cutoff 20261210040000`.
+
+| Acceptance | P11 (per-batch Gold) | R2 (Option A, domain `cdayb`) | Result |
+|---|---|---|---|
+| Inputs | — | Same 24 / 48 source versions, 29,947 / 55,817 records, `max_offsets` 29,947 / 50,000, EXCLUSIVE ranges | Comparable |
+| Gold computations per epoch | 1 / 2 | **1 / 1**, ACCEPTED; run record `gold_mode: epoch`, `epoch_gold: ACCEPTED` | PASS |
+| Silver before Gold | — | Epoch 2: both Silver ops complete by 09:36:31; the single Gold op created 09:36:44; batch-0 plan `DEFERRED_TO_EPOCH` | PASS |
+| Silver content | 5,980 / 14,232 / 9,734; 11,694 / 25,873 / 18,249 | Identical canonical counts and Iceberg record totals; same snapshot counts (1 / 2) | PASS (counts); content equality via both references (inferred) |
+| Gold content | `ec3c9b84…`, `80676727…` | `534950ec…`, `125394d9…`: identical rows and content hashes over all analytical columns, 3 tables × 2 epochs | PASS |
+| Batch references | 6/6, 6/6 | **6/6, 6/6**, 0 mismatches | PASS |
+| Epoch-2 runtime (measured) | Driver run 507.4 s; Gold 189.6 s | Driver run **417.2 s (−17.8 %)**; Gold **100.9 s (−46.8 %)** | Measured |
+| Epoch-1 runtime (one batch in both) | 236.6 s; Gold 66.8 s | 251.7 s; Gold 75.3 s | No change expected; run-to-run variance |
+| Partial or unaccepted Gold active | — | Scope `p5_g_cdayb` sequence 1 → 2; each activation is the accepted Gold of a COMPLETE epoch | PASS |
+| Old P10/P11 state | — | Pre-existing control rows identical, except the global `canonical` owner (claimed and released by R2, STOPPED); pre-existing Iceberg rows, epoch files (except the probe archive), publication hashes, activations, status and sequences identical | PASS |
+
+- **Resources:** peak node usage 3.06 / 2.52 vCPU. Growth: Kafka +489 MB, SeaweedFS +619 MB, ClickHouse +1,126 MB, matching
+  P11 (+489 / +627 / +1,262). Minimum free 8.2 GB; ClickHouse `MEMORY_LIMIT_EXCEEDED` absent. 2 nodes, 8 vCPU, SSD 240 / 250.
+- **Limitations:**
+  - One run per configuration; runtime differences include run-to-run variance. Epoch-2 Gold for a single invocation
+    (100.9 s) was close to P11's comparable final invocation (90.3 s), so the saving is the removed intermediate
+    invocation.
+  - Silver content equality is inferred from identical counts plus both 6/6 references, not hashed directly.
+  - Recovery from a real driver crash in epoch mode is not exercised live.
+  - Old epochs are read-only under image 2; re-running them needs image 1 and the reverse transition.
