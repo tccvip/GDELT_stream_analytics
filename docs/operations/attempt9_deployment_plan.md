@@ -379,15 +379,15 @@ Two qualified images, because the U0 guarded update (`deployment/update.py`) all
 Image 2: revision `58d73c2`, `sha256:3ac41b0f…`, processing artifact `a1ff2707…` (≠ deployed `ed2d3faa…`). U0 correctly
 refuses the artifact change.
 
-**Measured resource position** (after P11 and R1; quota 240 / 250 GB SSD, 8 / 32 CPUS, 2 nodes):
+**Measured resource position** (2026-12-10 after R1, `df` on each PVC; quota 240 / 250 GB SSD, 8 / 32 CPUS, 2 nodes):
 
-| Volume (attempt 9) | Free | P11 growth for the same workload |
+| Volume (attempt 9) | Free now (GiB) | P11 growth for the same workload |
 |---|---|---|
-| SeaweedFS | 9.17 GB | +0.63 GB |
-| ClickHouse | 8.50 GB | +1.26 GB |
-| Kafka | 9.40 GB | +0.49 GB |
-| Epoch | 9.37 GB | +0.33 GB (mostly the index cache; already warm) |
-| PostgreSQL / Grafana | 9.9 GB | negligible |
+| SeaweedFS | 8.96 | +0.63 GB |
+| ClickHouse | 8.94 | +1.26 GB (before merges) |
+| Kafka | 9.18 | +0.49 GB |
+| Epoch | 9.15 | +0.33 GB (mostly the index cache; already warm) |
+| PostgreSQL / Grafana | 9.66 / 9.64 | negligible |
 
 **Options:**
 
