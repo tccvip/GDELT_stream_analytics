@@ -1,6 +1,6 @@
 # Attempt 9 deployment plan (C1 + C3) — prepared for review, NOT executed
 
-Status: **proposal**. Every cloud step below needs explicit owner approval. Nothing here has
+Status: **proposal**; readiness review 2026-12-10 (§3.2–§6). Every cloud step below needs explicit owner approval. Nothing here has
 been run against GCP or the cluster except the read-only inspections cited.
 Depends on: [ADR-005](../architecture/adr/ADR-005-bronze-on-gcs.md) (Proposed),
 [hardening log](../verification/stage_c_hardening_log.md).
@@ -40,8 +40,8 @@ It also needs a new `deployment_id`, `namespace` (for example `gdelt-a9`), `topi
 - **Network:** subnet `default` has **Private Google Access enabled**; Cloud NAT
   `gdelt-nat` (all ranges); default route `0.0.0.0/0` to the internet gateway; no egress
   deny firewall; no Cloud DNS private zones.
-- **Quota (region):** SSD 180 / 250 GB used (two 50 GB boot disks plus attempt 8's
-  30 + 5 × 10 GB volumes); CPUS 8 / 32; snapshots 0 / 1000.
+- **Quota (region, rechecked 2026-12-10):** SSD 180 / 250 GB used (two 50 GB boot disks plus
+  attempt 8's 30 + 5 × 10 GB volumes; full inventory in §3.6); CPUS 8 / 32; snapshots 0 / 1000.
 
 ## 3. Resolved design items
 
@@ -67,26 +67,42 @@ combination so that upgrades do not break token fetches.
   [authentication troubleshooting](https://docs.cloud.google.com/kubernetes-engine/docs/troubleshooting/authentication),
   [release notes](https://docs.cloud.google.com/kubernetes-engine/docs/release-notes).
 
-### 3.2 Private Google API access for GCS
-- With Private Google Access, private-IP VMs reach the **default** domain
-  `storage.googleapis.com` on its public IPs with no DNS change. That requires a default
-  route to the internet gateway and no blocking egress firewall, which section 2 confirms.
-  However, a NetworkPolicy would then have to allow 443 to all public IP space, which
-  would give Spark executors general internet egress.
-- **Recommended: `google_apis: private`.** Use `private.googleapis.com` (199.36.153.8/30)
-  with a **Cloud DNS private zone** for `googleapis.com`:
-  - `private.googleapis.com` A records 199.36.153.8–11;
-  - `*.googleapis.com` CNAME to `private.googleapis.com`.
+### 3.2 Private Google API access for GCS (O2 resolved 2026-12-10)
+Three separate things are involved:
 
-  Egress is then limited to that /30. The zone applies VPC-wide, so GKE system components
-  also use the VIP (a supported configuration). The documentation summary also lists
-  34.126.0.0/18 for routes and firewalls. **Before rendering, confirm whether that range
-  is used for `private.googleapis.com` DNS answers;** if it is, add it to
-  `PRIVATE_GOOGLE_APIS`.
-- **Fallback: `google_apis: public`.** No DNS change, but broader egress for the Bronze
-  reader and writer pods.
-- Sources: [configure Private Google Access](https://docs.cloud.google.com/vpc/docs/configure-private-google-access),
-  [Private Google Access](https://docs.cloud.google.com/vpc/docs/private-google-access).
+| Layer | Attempt-9 value | Status |
+|---|---|---|
+| **DNS target** (what `storage.googleapis.com` resolves to) | `private.googleapis.com` VIP **199.36.153.8–11**, served by a Cloud DNS private zone on network `default` | Zone to be created (approval) |
+| **Route** (how the VPC reaches it) | Existing `0.0.0.0/0` route to `default-internet-gateway` covers 199.36.153.8/30. With Private Google Access, the traffic stays on Google's network | Present (read-only check) |
+| **VPC firewall** | No egress deny rule; implied allow-egress | Present |
+| **Pod NetworkPolicy destination** | `gdelt-google-apis`: 199.36.153.8/30 on TCP 443 only | Rendered (`529378d`) |
+
+- **34.126.0.0/18 is not needed.** The search summaries of the Cloud Storage
+  [gRPC direct connectivity](https://docs.cloud.google.com/storage/docs/direct-connectivity)
+  page and of [Private Google Access](https://docs.cloud.google.com/vpc/docs/configure-private-google-access)
+  tie that range to **DirectPath**: gRPC with ALTS that bypasses the Google Front End. It is
+  needed in routes and firewalls only. It never appears in `private.googleapis.com` DNS
+  answers, and no DNS records are created for it.
+- **The Bronze client does not use DirectPath.** `storage/objects.py` uses
+  `google.cloud.storage.Client` (JSON API over HTTPS):
+  - `upload_from_string(..., if_generation_match=0, checksum='md5')`;
+  - streamed reads.
+  
+  If a future client enables gRPC or DirectPath, revisit this. The pilot check
+  `gcs_dns_answers_in_allowed_ranges` confirms the DNS answers live.
+- **Zone scope.**
+  - **Recommended (least blast radius):** a private zone for the single name
+    `storage.googleapis.com.`, with A records 199.36.153.8–11. Only GCS traffic moves to the
+    VIP; node agents (logging, monitoring, STS) and image pulls (`*-docker.pkg.dev`) are
+    unaffected.
+  - **Documented alternative:** the `googleapis.com.` zone (A records for
+    `private.googleapis.com`, `*.googleapis.com` CNAME). It moves every Google API call in the
+    VPC, including the GKE metadata server's STS calls, onto the VIP.
+  
+  The single-name zone is an inference from how DNS works, not a quoted Google pattern; the
+  pilot's DNS check validates it.
+- **Fallback `google_apis: public`:** no DNS change, but 443 to all public IPv4 for the
+  Bronze reader and writer pods (including Spark executors). Not recommended.
 
 ### 3.3 Least-privilege IAM (Workload Identity)
 
@@ -96,101 +112,226 @@ combination so that upgrades do not break token fetches.
 | `gdelt-bronze-reader` | `roles/storage.objectViewer` | `gdelt-driver`, `gdelt-worker` |
 
 - Each GSA grants `roles/iam.workloadIdentityUser` to
-  `serviceAccount:<project>.svc.id.goog[gdelt-a9/<ksa>]`.
-- The writer has no delete permission, so it cannot overwrite an object. The client
-  also writes with `if_generation_match=0`.
-- **Accepted over-grant:** `gdelt-driver` is shared by the serving, probe and verify Jobs,
-  so they get Bronze **read** access too. Bronze is public GDELT data; splitting the KSA is
-  possible later.
-- No keys are created, mounted or rendered (tested).
-- **Open item O1:** every pod sets `automountServiceAccountToken: false`. Whether the
-  GKE metadata server still issues tokens to such pods is **not verified**. Pilot step
-  P5 tests it with a throwaway pod before any Job depends on it. If it fails, the fix is
-  to set `automountServiceAccountToken: true` on the three bound KSAs only, which is a
-  reviewed change.
+  `serviceAccount:<project>.svc.id.goog[gdelt-a9/<ksa>]`. No keys are created.
+- **Rendered identity map** (checked 2026-12-10):
 
-### 3.4 Workload Identity enablement: cluster and node-pool changes, disruption
+  | KSA | Used by | Network access to the metadata server |
+  |---|---|---|
+  | `gdelt-ingestion` | ingestion, prepare | Yes |
+  | `gdelt-driver` | driver, serving, probe, reference | Yes |
+  | `gdelt-driver` | verify | **No.** The verify component is not selected by `gdelt-google-apis` and `gdelt-deny-default` blocks it, so it cannot obtain a token |
+  | `gdelt-worker` | Spark workers | Yes |
+  | All other KSAs | — | Unannotated, and no Google API egress |
+
+- Every pod keeps `automountServiceAccountToken: false`. This is not relaxed for Workload
+  Identity (see O1 below).
+- **Identity sameness:** any cluster in the project with namespace `gdelt-a9` and the same
+  KSA name gets the same grant. There is one cluster.
+
+**O1 (`automountServiceAccountToken: false`): expected compatible; proven only by the pilot.**
+- According to the search summary of
+  [About Workload Identity Federation for GKE](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity),
+  the GKE metadata server intercepts the pod's metadata request and asks the Kubernetes API
+  server for a KSA token that identifies the workload. It does not read a token mounted in
+  the pod, so automount should not matter.
+- No source states this explicitly for `automountServiceAccountToken: false`.
+- **Pilot check:** `service_account_token_not_mounted` plus `identity` and `token`.
+- **If the pilot fails only there: stop.** Do not enable automount; that would give pods
+  Kubernetes API credentials and weaken isolation. Review alternatives first.
+
+### 3.4 Workload Identity enablement: cluster and node-pool changes (O3 bounded)
 1. `gcloud container clusters update gdelt-trial --zone us-central1-a --workload-pool=<project-id>.svc.id.goog`
 2. `gcloud container node-pools update default-pool --cluster gdelt-trial --zone us-central1-a --workload-metadata=GKE_METADATA`
 
-- **Disruption.** The documentation warns that the node-pool change immediately moves
-  workloads to the GKE metadata server, so they lose the node service account. Attempt 8
-  uses no Google credentials: the Compute metadata server is blocked by NetworkPolicy,
-  `AWS_EC2_METADATA_DISABLED=true` is set, and the attempt-8 image has no GCP client.
-- **Recreation is unconfirmed.** Whether this change **recreates nodes**, and whether it
-  respects maintenance windows, could not be confirmed. **Plan for recreation:** run it
-  only while attempt 8 is scaled to zero (step P3).
-- **Recreation cost** with the current settings (`maxUnavailable: 1`, no surge): one node
-  at a time, **no extra VM**, so the 8-vCPU limit holds. Confirm `maxSurge` is 0 just
-  before running; if not, set `--max-surge-upgrade=0 --max-unavailable-upgrade=1` first.
-- **Side effects:** the GKE metadata server DaemonSet takes some allocatable
-  capacity on each node. Measure it after P4 and re-run `preflight` before `apply`.
+**Read-only facts (2026-12-10):**
+- Node pool:
+  - `upgradeSettings {strategy: SURGE, maxUnavailable: 1}`; `maxSurge` is absent, which means 0;
+  - autoRepair and autoUpgrade on;
+  - node service account is the Compute default with the `cloud-platform` scope;
+  - `workloadMetadataConfig` unset.
+- Both nodes carry both `gdelt.io/*` labels from the node-pool config.
+- Maintenance:
+  - exclusion `stage-ab` from 2026-12-08 to **2027-01-07**, with empty options (default scope);
+  - weekly window on Saturdays 01:00–05:00 UTC.
+- APIs: `iamcredentials` enabled; `sts.googleapis.com` **not enabled**. Whether Workload
+  Identity on GKE needs it enabled in the project is unconfirmed; the pilot shows it, and
+  enabling it needs approval.
+- `kube-system` has no `gke-metadata-server` DaemonSet yet.
+
+**Whether step 2 recreates nodes, and whether it waits for maintenance policies: not
+established.**
+- The search summaries of
+  [managing clusters](https://cloud.google.com/kubernetes-engine/docs/concepts/managing-clusters)
+  and the [gcloud reference](https://cloud.google.com/sdk/gcloud/reference/container/node-pools/update)
+  did not show the table row for this setting.
+- **Before step 2, the owner reads that row in a browser** (WebFetch is not permitted in
+  this session).
+
+**Bounded either way:**
+- **If it recreates nodes using the upgrade strategy:**
+  - one node at a time, delete then create (maxSurge 0), so **2 nodes / 8 vCPU are never
+    exceeded and no extra boot disk is created**;
+  - attempt 8 is already at zero, so nothing is disrupted;
+  - retained PVs reattach by zone.
+- **If it respects maintenance policies:** the `stage-ab` exclusion could hold it until
+  2027-01-07. Detect it:
+  - `gcloud container operations list` shows the operation pending; or
+  - nodes lack the label `iam.gke.io/gke-metadata-server-enabled=true`; or
+  - no `gke-metadata-server` pods are running.
+
+  Owner options:
+  - shorten the exclusion temporarily (it protected attempt 8, which is then at zero);
+  - or trigger a manual same-version node-pool upgrade (`gcloud container clusters upgrade
+    gdelt-trial --node-pool default-pool --cluster-version <current>`). This is believed to
+    recreate nodes with the pending configuration regardless of maintenance policy; unverified.
+- **Guard:** immediately before step 2, confirm `maxSurge` is 0. A surge node would
+  temporarily add 4 vCPU and a 50 GB boot disk, giving 290 GB against the 250 GB quota.
+- **After step 2:**
+  - the `gke-metadata-server` DaemonSet takes allocatable capacity on each node (not
+    measured); re-run `preflight`;
+  - kubelet image pulls keep using the node service account; only pod metadata requests
+    change.
+- **Step 1 on a zonal cluster:** expected to make the control plane briefly unavailable
+  (not measured). Running pods are not restarted.
 
 ### 3.5 Bucket and retention (unlocked)
 - **Bucket:** `us-central1`, Standard class, uniform bucket-level access, public access
   prevention enforced, no versioning.
-- **Retention:** policy of **30 days, not locked**.
+- **Retention:** 30 days, **not locked**, applied **after** the pilot. Pilot objects are
+  then deleted by the owner and never fall under retention.
   - An unlocked policy can be removed or shortened.
-  - **Locking is irreversible.** It then blocks bucket deletion until every object has
-    met the period. Do not lock in the coursework timeline.
-  - Objects under retention cannot be deleted or replaced. Teardown therefore needs
-    the policy removed first. Soft delete (default 7 days) adds a short storage tail.
+  - **Locking is irreversible.** It then blocks bucket deletion until every object has met
+    the period. Do not lock in the coursework timeline.
+  - Objects under retention cannot be deleted or replaced. Teardown needs the policy
+    removed first; soft delete (default 7 days) adds a short tail.
 - Sources: [Bucket Lock](https://docs.cloud.google.com/storage/docs/bucket-lock),
   [using Bucket Lock](https://docs.cloud.google.com/storage/docs/using-bucket-lock).
 
-### 3.6 Disk quota (verified blocker, resolved by sizing)
-Attempt 9 with attempt 8's volume sizes would need 80 GB, giving 260 / 250 GB, which
-**exceeds the SSD quota**.
-- With Bronze on GCS, SeaweedFS holds only Iceberg data (MB-scale so far), so attempt 9
-  uses `seaweedfs: 10Gi`: 6 × 10 GB = 60 GB, for **240 / 250 GB**.
-- No attempt-8 disk is deleted.
-- Node recreation replaces boot disks one at a time (no surge), so peak usage does not
-  rise.
+### 3.6 Persistent Disk budget (measured 2026-12-10)
+**Inventory** (`gcloud compute disks list`, all zones; evidence
+`.local-data/a9-readiness-20261210/`): **8 disks, 180 GB, all `pd-balanced`, all in
+`us-central1-a`.**
+- Quota: `SSD_TOTAL_GB` **180 / 250**; `DISKS_TOTAL_GB` (pd-standard) 0 / 2048.
+- No orphaned, unattached-unclaimed or retained-without-claim disks. No snapshots.
+- The earlier "240 / 250" was the **projected** figure with attempt 9, not current usage.
 
-## 4. Data preservation and cutover from attempt 8
+| Disk | GB | Claim (`gdelt-cloud`, class `gdelt-retain`, reclaim **Retain**) | Attached | Used |
+|---|---|---|---|---|
+| boot `…-d6bx` | 50 | node | d6bx | — |
+| boot `…-q4f2` | 50 | node | q4f2 | — |
+| `pvc-c51bea92…` | 30 | seaweedfs | d6bx | 2.63 GB (Iceberg `gdelt-curated` 2.54 GB, Bronze 0.09 GB) |
+| `pvc-5a0746d2…` | 10 | clickhouse | d6bx | 0.69 GB |
+| `pvc-114183c7…` | 10 | kafka | d6bx | 0.51 GB |
+| `pvc-40b7411d…` | 10 | postgres | d6bx | 0.08 GB |
+| `pvc-f49c9178…` | 10 | grafana | d6bx | 0.09 GB |
+| `pvc-a07a5834…` | 10 | epoch | none (Job-only volume) | — |
 
-Attempt 8 is **preserved, not retired**: its namespace, PVCs, PVs, disks and publications
-stay. Two deployments cannot run at once within 8 vCPUs, so attempt 8 is **scaled to
-zero** with the documented shutdown and can be resumed for audit or rollback.
+- **Scaling attempt 8 to zero releases no quota.** PVCs stay Bound, PVs are Retain, and
+  quota counts provisioned disks whether attached or not.
+- **Correction:** Iceberg on SeaweedFS is **2.54 GB, not "MB-scale"**. That is 36 sources
+  (epochs 1 and 2), about 70 MB per source including accumulated Gold snapshots. Bronze is
+  0.09 GB.
+- **Sharing:** none is safe.
+  - Every volume is RWO and holds deployment-specific state: Kafka topics and cluster ID;
+    PostgreSQL control and catalog (identity and claims used by C5); ClickHouse
+    publications; Iceberg tables; epoch checkpoints; Grafana state.
+  - Reusing an attempt-8 volume means rebinding a Retain PV, which mutates attempt 8 and
+    mixes identities. The cutover's purpose is a fresh deployment with attempt 8 intact.
+
+**Attempt-9 requirement:** 6 PVCs at the 10 GB `pd-balanced` minimum = **60 GB**
+(`seaweedfs: 10Gi`; others unchanged), giving **240 / 250 GB**, 10 GB headroom.
+
+| Volume | Size | Attempt-8 use for the same data | Margin |
+|---|---|---|---|
+| seaweedfs (Iceberg only) | 10 GB | 2.54 GB for 36 sources | About 130 sources at the attempt-8 rate. Enough for the P9 replay plus successors; **not** for long continuous runs |
+| clickhouse, kafka, postgres, grafana, epoch | 10 GB each | ≤ 0.7 GB | Large |
+
+- **Recommended before long runs:** request an `SSD_TOTAL_GB` quota increase (for example
+  to 500 GB; no charge for quota itself), then size SeaweedFS at 30 GB.
+- Moving low-I/O volumes to `pd-standard` would need a new Retain StorageClass and a
+  per-volume class in the toolkit (currently one `storage_class`). That is a code change,
+  not proposed.
+
+## 4. Safe execution sequence (attempt 8 preserved, not retired)
+Two deployments cannot run at once within 8 vCPUs, so attempt 8 is **scaled to zero** with
+the documented shutdown and can be resumed for audit or rollback.
 
 | Step | Action | Approval |
 |---|---|---|
-| P0 | Approve ADR-005, this plan, the bucket, IAM, DNS zone and image push | Owner |
-| P1 | **Freeze and record attempt 8:** `status` (no unresolved epoch Job); `collect`; inventory of PVC → PV → disk IDs; active publication `f0cf9769…`; ClickHouse project-table checksums; control and Bronze registration export (file version, SHA-256, size, URI), read-only | Read-only |
-| P2 | **Optional:** PD snapshots of attempt 8's 6 data disks (estimated a few GB of used data, well under US$1/month) | Owner (cloud change) |
-| P3 | **Scale attempt 8 to zero** (`deployment_foundation.md` shutdown steps 1–3; **do not** resize the node pool). Verify no `gdelt-cloud` pods remain and the PVCs stay Bound | Owner |
-| P4 | Enable Workload Identity (§3.4, both commands); wait for both nodes Ready with labels intact | Owner (cluster change) |
-| P5 | **Pilot (O1):** in a temporary namespace, one pod with `automountServiceAccountToken: false` bound to the reader GSA, using the rendered egress policy. Check it gets a token and can `list` the bucket, and that writes are refused. Then delete it | Owner |
-| P6 | Create the bucket and retention (§3.5), the GSAs and bucket bindings (§3.3), and the Cloud DNS private zone (§3.2) | Owner (cloud change) |
-| P7 | Push the attempt-9 image (Artifact Registry, digest-pinned) | Owner |
-| P8 | New namespace `gdelt-a9`: `apply`, placement procedure, `install-secrets`, `initialize`, `health`, `probe`. SeaweedFS has no Bronze bucket | Owner |
-| P9 | **Qualification run.** Acquire the attempt-8 epoch windows again from GDELT into GCS Bronze. **Cross-check** each source's SHA-256 and size against the P1 export: same GDELT bytes, new store. Then B1–B4-style driver, reference, serving and verify on epoch 1 and a successor epoch | Owner |
-| P10 | Observe C1 (index-cache bytes per poll, landing prune receipts, no landing growth) and C3 (batch count, runtime against epoch-2's 53 min); ClickHouse `metric_log` stable | — |
+| P0 | Approve ADR-005, this plan and every cloud item below | Owner |
+| P1 | **Freeze and record attempt 8**, read-only: `status`; `collect`; PVC → PV → disk inventory; publication `f0cf9769…`; ClickHouse project-table checksums; Bronze registration export (file version, SHA-256, size, URI) | — |
+| P2 | Optional: PD snapshots of attempt 8's 6 data disks (snapshot quota, not SSD quota) | Owner |
+| P3 | **Scale attempt 8 to zero** (`deployment_foundation.md` shutdown 1–3; no node-pool resize). Verify no `gdelt-cloud` pods remain, PVCs Bound, 180 / 250 GB unchanged | Owner |
+| P4 | Confirm `maxSurge` 0; owner reads the managing-clusters row (§3.4); enable Workload Identity (both commands); confirm the metadata-server label and DaemonSet on both nodes, node labels intact; re-run `preflight` | Owner (cluster) |
+| P5 | Create the GSAs (no keys), the `workloadIdentityUser` bindings for `gdelt-a9/{gdelt-ingestion,gdelt-driver,gdelt-worker}`, the bucket **without retention**, the bucket role grants, and the private DNS zone (§3.2) | Owner (cloud) |
+| P6 | **Pilot (§4.1)** with the attempt-8 image already in the registry: no push needed | Owner |
+| P7 | Owner deletes `gs://<bucket>/pilot/**`, then sets 30-day unlocked retention | Owner |
+| P8 | Push the attempt-9 image (Artifact Registry, digest-pinned; overlay `af5a7533…`, artifact `ed2d3faa…`) | Owner |
+| P9 | `gdelt-a9`: `apply`, placement, `install-secrets`, `initialize`, `health`, `probe`. Bronze has no SeaweedFS bucket. Expect 240 / 250 GB | Owner |
+| P10 | Qualification run: acquire the attempt-8 epoch windows again into GCS. **Cross-check** each source's SHA-256 and size against P1. Then the driver, reference, serving and verify Jobs on epoch 1 and a successor | Owner |
+| P11 | Observe C1 (index-cache bytes, landing-prune receipts), C3 (batch count; runtime against epoch-2's 53 min), C4 (`metric_log` stable), SeaweedFS growth per source | — |
 
-**Rollback:** scale `gdelt-a9` to zero, then scale attempt 8 back up (resume steps 2–3) and
-run `health`. GCS Bronze objects stay under retention. Nothing in attempt 8 depends on
-GCS or Workload Identity.
+**Rollback:**
+- Scale `gdelt-a9` to zero, then scale attempt 8 back up and run `health`.
+- Workload Identity does not affect attempt 8: it uses no Google credentials, its Compute
+  metadata access is already blocked by NetworkPolicy, and image pulls use the node
+  service account.
+- The DNS zone can be deleted.
+- GCS objects stay under retention.
 
-**Not done:** no migration or copy of attempt-8 Bronze to GCS; no Iceberg path rewrite;
-no deletion. Attempt-8 data stays on its retained disks (plus optional snapshots).
+### 4.1 Minimum live pilot (prepared; `tests/live/`)
+**Files:**
+- `a9_gcs_pilot.py`: standard library only, prints no tokens. It is outside the image source
+  allowlist, so the qualified artifact is unchanged. Delivered by ConfigMap.
+- `a9_pilot_manifests.py`: renders the pilot from the attempt-9 configuration and the
+  deployment render.
+- Unit tests: `tests/test_a9_gcs_pilot.py`.
+- The attempt-8 image (Python 3.14, CA store present) ran the script as uid 10001 locally.
+
+**Objects:**
+- From the render: Namespace, KSAs `gdelt-ingestion` and `gdelt-driver` (annotated),
+  NetworkPolicies `gdelt-deny-default`, `gdelt-dns` and `gdelt-google-apis`.
+- Added: ConfigMap `gdelt-pilot-script`, KSA `gdelt-pilot-unbound` (no annotation), and four
+  pods.
+- Each pod: 100m CPU / 128 Mi, run one at a time, the rendered Jobs' security contexts,
+  `automountServiceAccountToken: false`, no Secret volumes.
+- `gdelt-public-downloads` is deliberately absent, so the writer reaches Google APIs only
+  through the VIP.
+
+| Pod (role) | Component / KSA | Proves |
+|---|---|---|
+| `writer` | `gdelt-ingestion` / `gdelt-ingestion` | No mounted KSA token; metadata TCP matrix (80, 8080, 987, 988); DNS answers inside 199.36.153.8/30; identity = writer GSA (time to first answer); token; create with `ifGenerationMatch=0` and server-verified MD5; wrong MD5 rejected (400) and object absent; read-back SHA-256; second create → **412**; unconditional overwrite → **403**; delete → **403**; list; bucket IAM read → **403** |
+| `reader` | `driver` / `gdelt-driver` | Identity = reader GSA; read-back SHA-256 of the writer's object; create, delete and bucket IAM → 403; list |
+| `unbound` | `driver` / `gdelt-pilot-unbound` | Identity is the workload pool only; bucket read → 401/403 |
+| `isolated` | `gdelt-verify` / `gdelt-driver` | The metadata server is unreachable from a component outside `gdelt-google-apis`, although its KSA is bound |
+
+- **Pass:** all four pods print `summary: PASS`.
+- **Cleanup:** delete the pods, the ConfigMap and `gdelt-pilot-unbound`. The base objects are
+  reconciled by P9 `apply`. P7 removes the pilot objects.
+- **Not covered by the pilot:** the real `GcsStore` path and the kits. P10 covers them with
+  the attempt-9 image (O4).
 
 ## 5. Estimated incremental cost (list prices; estimates, not measured)
 - GCS Bronze: under US$1/month.
 - Cloud DNS private zone: about US$0.20/month.
-- Attempt-9 volumes: 60 GB pd-balanced, about US$6/month, on top of attempt 8's
-  retained 80 GB.
+- Attempt-9 volumes: 60 GB pd-balanced, about US$6/month, on top of attempt 8's retained
+  80 GB.
 - Optional snapshots: under US$1/month.
-- Workload Identity: no charge.
-- Compute is unchanged (same 2 nodes).
+- Workload Identity: no charge. Compute unchanged (same 2 nodes).
 
-## 6. Remaining open items
-- **O1** Workload Identity with `automountServiceAccountToken: false` (pilot P5).
-- **O2** Whether 34.126.0.0/18 is needed in `PRIVATE_GOOGLE_APIS` (§3.2).
-- **O3** Whether the node-pool metadata change recreates nodes (planned as if it does).
-- **O4** No end-to-end local test of `gs://` through the deployment kits. GCS object
-  semantics are tested against the emulator (`tests/test_objects_gcs.py`); the
-  deployment rendering is unit-tested (`tests/test_bronze_store_deployment.py`).
-- **O5 (closed locally):** at `03de84f`, overlay `sha256:af5a7533…` on A1 base
-  `b7674f7d…` (artifact `ed2d3faa…`) passes the storage, Spark and initializer kits
-  (`.local-data/deployment/stage-a-{storage-20261209T202833Z,spark-20261209T203105Z,initializer-20261209T203105Z}`).
-  It is not pushed. Later commits are documentation-only; rebuild if any code changes.
+## 6. Open items
+- **O1:** expected compatible (§3.3); decided by pilot P6. A failure stops the rollout; no
+  automount relaxation.
+- **O2 (resolved):** 34.126.0.0/18 is not required (§3.2).
+- **O3 (bounded, not resolved):** recreation and maintenance-policy behaviour of step 2. Safe
+  either way with `maxSurge` 0 and attempt 8 at zero. The owner reads the docs row; a
+  deferred change has a detection method and two remedies (§3.4).
+- **O4:** the end-to-end `gs://` path through the real store is first exercised in P10; the
+  pilot covers identity and the object semantics.
+- **O5 (closed locally):** at `03de84f`, overlay `sha256:af5a7533…` on A1 base `b7674f7d…`
+  (artifact `ed2d3faa…`) passes the storage, Spark and initializer kits. Later commits
+  change only `docs/` and `tests/`, which are outside the image source allowlist.
+- **O6 (new):** `sts.googleapis.com` is not enabled. If the pilot's token check fails with an
+  API-disabled error, enabling it needs approval.
+- **O7 (new):** SeaweedFS at 10 GB limits run length (§3.6). Quota increase recommended
+  before long runs.

@@ -133,7 +133,7 @@ WaitForFirstConsumer`, `allowVolumeExpansion: true`. Data PVCs total **80 GiB**:
 
 | Component | PVC | Disk type | Access | Retain | Sizing basis |
 |---|---:|---|---|---|---|
-| seaweedfs (Bronze archives, Iceberg data/metadata, staging) | 30Gi | pd-balanced (recommended) | RWO | Retain | Six-archive slot ≈ 12 MB ZIP; Silver/Gold and Iceberg snapshots are MB-scale; room for repeated epochs |
+| seaweedfs (Bronze archives, Iceberg data/metadata, staging) | 30Gi | pd-balanced (recommended) | RWO | Retain | Six-archive slot ≈ 12 MB ZIP; Silver/Gold and Iceberg snapshots were estimated MB-scale; **measured on attempt 8 (2026-12-10): Iceberg 2.54 GB for 36 sources**, see attempt-9 plan §3.6 |
 | postgres (control + Iceberg JDBC catalog) | 10Gi | same | RWO | Retain | Small metadata; 10 GiB is the practical PD minimum |
 | kafka (log, 720 h retention) | 10Gi | same | RWO | Retain | 8,559 records per epoch, a few MB |
 | clickhouse (serving data and logs) | 10Gi | same | RWO | Retain | About 100k serving rows locally |
