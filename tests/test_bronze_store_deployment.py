@@ -62,7 +62,7 @@ class RenderTests(unittest.TestCase):
         selected = policy['podSelector']['matchExpressions'][0]['values']
         self.assertEqual(sorted(selected), sorted(['gdelt-ingestion', 'gdelt-prepare', 'driver', 'spark-worker', 'gdelt-reference']))
         rules = {(r['to'][0]['ipBlock']['cidr'], tuple(p['port'] for p in r['ports'])) for r in policy['egress']}
-        self.assertEqual(rules, {('169.254.169.254/32', (80, 8080)), ('169.254.169.252/32', (987, 988)), ('199.36.153.8/30', (443,))})
+        self.assertEqual(rules, {('169.254.169.254/32', (80,)), ('199.36.153.8/30', (443,))})
         public = items(render(with_store(google_apis='public')), 'NetworkPolicy')['gdelt-google-apis']['spec']['egress'][-1]
         self.assertIn('169.254.0.0/16', public['to'][0]['ipBlock']['except'])
 

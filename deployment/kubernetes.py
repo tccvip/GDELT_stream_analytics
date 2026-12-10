@@ -262,7 +262,9 @@ def render(c):
 # ADR-005 (proposed). Workload Identity: the GKE metadata server answers on these addresses; the
 # Dataplane V2 and >=1.21 variants are all allowed so node upgrades do not break token fetches
 # (GKE network-policy documentation; confirm against current docs before the first apply).
-GKE_METADATA=(('169.254.169.254/32',(80,8080)),('169.254.169.252/32',(987,988)))
+# O8 (2026-12-10): the only metadata-server egress Workload Identity needed on this cluster (Dataplane V2,
+# GKE 1.35): the P6 pilot passed with 169.254.169.254:80 alone; 8080 and 169.254.169.252:987/988 stayed blocked.
+GKE_METADATA=(('169.254.169.254/32',(80,)),)
 # private.googleapis.com VIPs; requires a Cloud DNS private zone mapping *.googleapis.com to them.
 PRIVATE_GOOGLE_APIS=('199.36.153.8/30',)
 BRONZE_WRITERS=('gdelt-ingestion','gdelt-prepare')
