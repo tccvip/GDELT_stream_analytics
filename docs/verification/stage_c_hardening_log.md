@@ -743,3 +743,82 @@ epochs in domain `cday`. P10 evidence and publications untouched; attempt 8 scal
 - The serving retry on a COMPLETE domain epoch (defect above).
 - C3 beyond two batches.
 - Late-data repair on a deployed domain.
+
+## Post-P11: completion retry fix, Option A (frozen-epoch Gold once), quality analysis (2026-12-10)
+Evidence: `.local-data/optA-20261210/` (`SHA256SUMS`). No push; attempt-9 resources unchanged. The P11 failed
+`gdelt-serving` Job, its evidence and all publications are preserved.
+
+**1. Completion retry fix (`a26d6aa`, `deployment/completion.py`; processing artifact unchanged `ed2d3faa…`).**
+- `published()` on the domain's latest epoch in state COMPLETE is now a **no-op** (no write, no regression) only if:
+  - the newest PASS serving record reproduces the recorded `publication_id` and activation `sequence`;
+  - the epoch has its verification hash.
+- Refused, with the state unchanged: a different publication, a different sequence, COMPLETE without a verification
+  record, a non-latest epoch (cutover refusal), and no passing serving record.
+- ACTIVE and AUTHORIZING behaviour is unchanged.
+- Tests: 5 new in `tests/test_completion.py`. Without the fix: 3 failures and 1 error; with it: 13/13.
+
+**2. Option A, an epoch-level batch recomputation (`7144afe`; not incremental Gold; ADR-006 option A).**
+- `Pipeline(gold_mode='per-batch' | 'epoch')`; the default is unchanged for all existing callers. The deployment
+  driver passes `'epoch'`.
+- In epoch mode every micro-batch applies and receipts Silver and advances the consumer as before. Its batch plan is
+  completed with `gold: DEFERRED_TO_EPOCH`.
+- The existing `Gold.run()` runs **once**, when `complete_versions` equals the whole frozen population (digest-verified
+  Silver).
+- `tick()` returns `WAITING_FOR_EPOCH_SILVER` rather than compute Gold over a partial epoch.
+- A drained epoch without an accepted generation fails the run (exit 1) and records `epoch_gold`.
+- A crash in the final Gold is resumed by Spark re-delivering the uncommitted batch through the existing
+  completed-Silver resume path.
+- Unchanged: Gold formulas, windows, baselines, accounting, owner and claim, recovery and publication.
+- The processing artifact changes to **`a1ff2707…`**.
+- Unit tests (`tests/test_epoch_gold.py`, 9; red without the implementation: 5 failures, 3 errors) cover:
+  - the per-batch mode is unchanged;
+  - Gold runs once after all Silver;
+  - no scope or Gold head exists before completion;
+  - the timer never computes partial Gold;
+  - a crash in the final Gold resumes without re-applying Silver;
+  - an incomplete population gets no Gold;
+  - the driver wiring.
+- **Local real-Spark qualification:** the same frozen slot `20261106001500` (8,559 records) as C3, local stack, pinned
+  JDK, `local[1]`.
+
+| Run | Micro-batches | Gold invocations (local control DB) | Gold time | Wall |
+|---|---|---|---|---|
+| A3 (C3, per-batch) | 5 | 5 | 87.6 s (17–19 s each) | 221 s |
+| B3 (C3, one batch) | 1 | 1 | 22.3 s | 82 s |
+| **C (epoch mode)** | **5** | **1** | **22.9 s** | **157 s** |
+
+- C equals A3 and B3 on all 5 Silver tables and on the final Gold (windows 44,730, baselines 27,783, bursts 27,783;
+  order-independent content hashes; only structural IDs excluded). C's Gold namespace holds 1 generation (A3: 5).
+- Independent batch reference on C: **PASS 6/6**; 0 Gold mismatches; re-normalization 0.
+
+**Live improvement, measured basis (P11, attempt 9).** Option A runs exactly P11 epoch 2's final invocation (2 ends,
+full Silver 55,817).
+- Epoch-2 Gold drops from 189.6 s to **90.3 s** (−52 %).
+- The epoch-2 driver run is estimated to drop from 507 s to about 408 s: an estimate, not yet measured live.
+- Epoch 1 is unchanged (a single batch).
+- For attempt-8-style batching (22 batches, 23 generations), Gold invocations drop to 1.
+
+**3. Quality rule:** analysis and proposal in [ADR-007](../architecture/adr/ADR-007-window-scoped-quality.md).
+- The policy is unchanged.
+- Window-scoped attribution would leave 145,257 of the 211,116 epoch-2 windows quality-complete, against 0 today
+  (prediction).
+
+**Images** (all three kits PASS each; not pushed):
+
+| Image | Revision | Artifact | Storage | Spark | Initializer |
+|---|---|---|---|---|---|
+| 1 `sha256:8057fc0d…` | `a26d6aa` (fix only; built from a detached worktree) | `ed2d3faa…` | 5/5 | 6/6, Kafka 30/30 | 7/7 |
+| 2 `sha256:3ac41b0f…` | `58d73c2` (fix + Option A + ADR-007) | `a1ff2707…` | 5/5 | 6/6, Kafka 30/30 | 7/7 |
+
+- Contents were checked inside each image: revision, artifact, the fix, and the epoch wiring (image 2 only).
+- **Environment incidents:**
+  - Image 2's first kit attempt stopped at the memory precondition, because my local stack (started for run C) was
+    still up. It was stopped and the re-run passed.
+  - To make room, I removed only superseded artifacts of the `03de84f` qualification: unpushed image `af5a7533` and
+    its kit volumes (list in `removed-kit-volumes-03de84f.txt`). Its results remain in
+    `.local-data/deployment/stage-a-*-20261209T203105Z`.
+- **Tests:** full suite 444 OK, 41 skipped.
+- **Scans:** no project ID, project number, bucket name or key or token pattern in tracked files or history.
+- **Rollout plan:** §7 of the attempt-9 plan.
+  - R1: image 1 by U0 on attempt 9, then re-run the failed retry.
+  - R2: image 2 needs a new frozen deployment or a U0 amendment, and is blocked by the disk quota.

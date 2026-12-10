@@ -336,3 +336,40 @@ the documented shutdown and can be resumed for audit or rollback.
 - **O10 (new):** the application-level GCS smoke test (`deployment/live_checks/gcs_smoke.py`) runs first in P8, after
   the image push and before any deployment. Its objects (128 KiB under `smoke/`) stay under the 30-day retention.
 - **P7 (done 2026-12-10):** pilot object deleted; bucket empty; 30-day retention, unlocked.
+
+## 7. Post-P11 rollout plan (prepared 2026-12-10; nothing executed; each step needs owner approval)
+
+Two qualified images, because the U0 guarded update (`deployment/update.py`) allows only an image change with an
+**unchanged processing artifact** ("Processing artifact change requires a new frozen deployment").
+
+| Image | Revision | Contains | Processing artifact | Rollout path |
+|---|---|---|---|---|
+| **1** | `a26d6aa` | Completion retry fix (`deployment/completion.py`) | `ed2d3faa…` (unchanged) | U0 in place on attempt 9 |
+| **2** | `58d73c2` | Fix + Option A (`processing/streaming`, `gold_mode='epoch'` in the driver) | **`a1ff2707…` (new)** | New frozen deployment, or an approved U0 amendment |
+
+### R1: completion fix on attempt 9 (image 1)
+1. Push image 1 to Artifact Registry and verify the registry digest equals the local ID.
+2. Collect (already in P11 `f8-collect-final`). Then retire the failed `gdelt-serving` Job, which is required: U0
+   refuses while Jobs are unresolved. Its Job JSON and log are preserved in the P11 evidence.
+3. `update-image` plan, then `--execute`: only `gdelt-config`, the namespace annotation and the Spark pods change;
+   workers roll one at a time. Then `probe` and both workers registered.
+4. Re-run the P11 retry: `serving --epoch 8bb9ab9aa30f -- publish`.
+   - Expect a no-op: same publication `80676727…`, sequence 2, domain epoch still COMPLETE with unchanged history.
+   - Then `verify --epoch 8bb9ab9aa30f -- retry`; expect `UNCHANGED`.
+5. Acceptance: no serving sequence change, no new activation, the P10 and epoch-1 publications untouched.
+
+### R2: Option A live (image 2)
+- **Path:** U0 refuses the artifact change. The options are a new frozen deployment (attempt 10) or an owner-approved
+  U0 amendment for new epochs only.
+- **Disk quota blocker:** a new deployment needs 60 GB at 240 / 250 GB SSD. That requires a quota increase or retiring
+  attempt 8 or attempt 9 (owner decision; not proposed here).
+- **Live acceptance:** replay the P11 window with the same two cumulative epochs. GCS Bronze already holds the bytes;
+  registration reuses matching objects.
+  - One Gold invocation per epoch (operations and run record `epoch_gold: ACCEPTED`).
+  - B3 reference PASS for both epochs.
+  - Published Gold equal to P11's publications `ec3c9b84…` and `80676727…`, excluding generation and publication IDs.
+  - Epoch-2 driver run below P11's 507 s.
+- **Measured basis from P11** (the final invocation is exactly what Option A runs):
+  - epoch 2 Gold 189.6 s → **90.3 s**;
+  - epoch 1 unchanged (one batch, 66.8 s);
+  - driver run 507 s → about 408 s (estimate: minus the first invocation's 99.3 s).
