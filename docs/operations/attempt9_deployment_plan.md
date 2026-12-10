@@ -266,7 +266,7 @@ the documented shutdown and can be resumed for audit or rollback.
 | P5 | Create the GSAs (no keys), the `workloadIdentityUser` bindings for `gdelt-a9/{gdelt-ingestion,gdelt-driver,gdelt-worker}`, the bucket **without retention**, the bucket role grants, and the private DNS zone (§3.2) | Owner (cloud) |
 | P6 | **Pilot (§4.1)** with the attempt-8 image already in the registry: no push needed | Owner |
 | P7 | Owner deletes `gs://<bucket>/pilot/**`, then sets 30-day unlocked retention | Owner |
-| P8 | Push the attempt-9 image (Artifact Registry, digest-pinned; overlay `af5a7533…`, artifact `ed2d3faa…`) | Owner |
+| P8 | Push the attempt-9 image (Artifact Registry, digest-pinned; overlay `95a1ca1c…` at `b86dd21`, artifact `ed2d3faa…`); then run the GCS smoke Jobs (O10) before any deployment | Owner |
 | P9 | `gdelt-a9`: `apply`, placement, `install-secrets`, `initialize`, `health`, `probe`. Bronze has no SeaweedFS bucket. Expect 240 / 250 GB | Owner |
 | P10 | Qualification run: acquire the attempt-8 epoch windows again into GCS. **Cross-check** each source's SHA-256 and size against P1. Then the driver, reference, serving and verify Jobs on epoch 1 and a successor | Owner |
 | P11 | Observe C1 (index-cache bytes, landing-prune receipts), C3 (batch count; runtime against epoch-2's 53 min), C4 (`metric_log` stable), SeaweedFS growth per source | — |
@@ -326,11 +326,13 @@ the documented shutdown and can be resumed for audit or rollback.
   maintenance exclusion. Reused Node objects do **not** get the protected `iam.gke.io/gke-metadata-server-enabled` label,
   so a 2 → 0 → 2 resize was needed to register fresh nodes. Any future pool on this cluster needs the same check.
 - **O4:** the real `GcsStore` path through the kits is first exercised in P10.
-- **O5 (closed locally):** at `03de84f`, overlay `sha256:af5a7533…` on A1 base `b7674f7d…` (artifact `ed2d3faa…`).
-  Later commits change only `docs/` and `tests/`.
+- **O5 (superseded by O8):** the `03de84f` overlay `sha256:af5a7533…` is replaced by `sha256:95a1ca1c…` at `b86dd21`.
 - **O6 (resolved):** `sts.googleapis.com` is not needed; tokens were issued with it disabled.
 - **O7:** SeaweedFS at 10 GB limits run length (§3.6).
-- **O8 (new):** narrow `GKE_METADATA` in `deployment/kubernetes.py` to `169.254.169.254/32:80`, the only metadata
-  egress this cluster needed. It is a toolkit change that alters the processing artifact (re-qualify before P8).
-- **O9 (new):** `verify -- retry` is single-use per epoch by design (create-only evidence). Post-restore checks use
-  `health` and fingerprints.
+- **O8 (resolved, `c912198`):** the rendered metadata egress is `169.254.169.254/32:80` only, identical to the P6
+  policy. Image re-qualified at `b86dd21` (overlay `sha256:95a1ca1c…`, artifact `ed2d3faa…` unchanged by design).
+- **O9 (resolved, `2261cd9`):** the refused `verify -- retry` is the intentional create-only guard
+  (`Verification evidence exists; preserve it`), established from code and pinned by a regression test. Not a defect.
+- **O10 (new):** the application-level GCS smoke test (`deployment/live_checks/gcs_smoke.py`) runs first in P8, after
+  the image push and before any deployment. Its objects (128 KiB under `smoke/`) stay under the 30-day retention.
+- **P7 (done 2026-12-10):** pilot object deleted; bucket empty; 30-day retention, unlocked.

@@ -441,3 +441,62 @@ data acquisition (P7–P11 not approved).
   policy (`deployment/kubernetes.py`, `GKE_METADATA`) still allows all four. Narrowing it is a toolkit code change
   (it changes the processing artifact) for review before P8.
 - **DNS:** `storage.googleapis.com` resolved to 199.36.153.8–11 inside pods; GCS traffic used only 199.36.153.8/30:443.
+
+## P7, O8, O9, smoke test and re-qualification (2026-12-10)
+Evidence: `.local-data/a9-p7-20261210/` (P7), `.local-data/hardening-20261209/kits-o8b.out` and
+`smoke-emulator-image.out`. P8 (image push) and later steps are not started.
+
+- **P7 (owner-approved).**
+  - The bucket held exactly one live object, the P6 pilot object (65,555 B); it was deleted, leaving 0 live
+    objects. The bucket's default 7-day soft delete keeps a soft-deleted copy.
+  - Then `--retention-period=30d`. Effective `retentionPeriod` 2,592,000 s. The JSON API returns no `isLocked`
+    (present only when locked), and no lock command was run.
+  - UBLA and public access prevention unchanged.
+- **O8 resolved (`c912198`).** `GKE_METADATA` is now `169.254.169.254/32:80` only. The rendered `gdelt-google-apis`
+  policy for the attempt-9 configuration is identical to the policy proven in the P6 pilot. Attempt 8 renders
+  no such policy.
+- **O9 resolved: intentional guard, not a defect (`2261cd9`).**
+  - The in-pod handler (`deployment/node.py` `main`) prints only the exception type, never the message
+    (connection errors can carry DSNs).
+  - Every `ValueError` before the guard in `verify()` (`completed_execution`, executor placement, reference,
+    serving evidence, first verification) reads epoch-volume files only. Their code is identical in the image
+    revision `57e36e9` and HEAD, and the image and configuration matched the C4 run, whose retry passed them on
+    2026-12-09. The only epoch-volume change since then is that run's own `verification-retry/verification-result.json`.
+  - That leaves `if (output/'verification-result.json').exists(): raise ValueError('Verification evidence exists;
+    preserve it')`, which fires before `serving.real.run`, consistent with the 1-s exit.
+  - The new regression test reproduces the sequence offline: first verify, retry, second retry. It asserts this
+    exact message, that `serving.real.run` is not called, and that the first retry's evidence is byte-identical.
+  - The message is inferred from code and test, not observed: no Job was created to observe it, by design.
+- **Application-level GCS smoke test (`b86dd21`, prepared, not run on GKE).**
+  - `deployment/live_checks/gcs_smoke.py` ships in the image and uses the production path: `node.load`, the
+    runtime identity check, `node.configure`, `Settings.environment()`, then `Objects`/`GcsStore` with ADC.
+  - Writer: 11 checks (create, head, verify, read, bounded download, idempotent re-create, conflicting create,
+    server 412, overwrite 403, object unchanged, wrong checksum). Reader: 3 (verify, bounded download, create 403).
+  - Jobs (`tests/live/a9_smoke_jobs.py`) derive from the rendered ingestion and probe Jobs, keeping only the
+    config ConfigMap and emptyDirs: no credential Secret, no epoch PVC.
+  - Offline tests: 4/4.
+  - In the new image against the pinned fake-gcs-server, 9/11 writer checks passed. The two IAM refusals
+    (overwrite and object unchanged) cannot pass on an emulator without IAM, as expected.
+  - Running it on GKE needs the image in the registry, which is P8, so it has not run live.
+  - It writes 128 KiB under `smoke/<run>/`, which the 30-day retention keeps.
+- **`SSL_CERT_FILE` check.** In the attempt-9 image, `requests`/`google-cloud-storage` reached GCS (HTTP 200) with
+  `SSL_CERT_FILE` pointing to a private-only CA bundle (certifi is used), so `configure()` does not break GCS TLS.
+- **Re-qualification at `b86dd21`.** Source overlay `sha256:95a1ca1c…` on A1 base `b7674f7d…`. Processing artifact
+  `ed2d3faa…` is unchanged by design: it covers only `ingestion/`, `storage/` and `processing/`.
+
+| Kit | Result | Evidence |
+|---|---|---|
+| Storage | **PASS** (5/5) | `.local-data/deployment/stage-a-storage-20261210T023112Z` |
+| Spark | **PASS** (6/6; Kafka read 30/30) | `.local-data/deployment/stage-a-spark-20261210T023334Z` |
+| Initializer | **PASS** (7/7) | `.local-data/deployment/stage-a-initializer-20261210T023334Z` |
+
+  - The first attempt (`…T023036Z`) stopped at the kit's memory precondition (3,659,256 of 3,670,016 KiB
+    available). No Docker action ran; the re-run passed.
+- **Tests:** 429 OK, 41 skipped. Opt-in emulator tests (`RUN_GCS_EMULATOR=1 tests.test_objects_gcs`) OK.
+- **Scans:**
+  - Tracked files and full Git history contain no project ID, project number, bucket name, kube context or Kafka
+    cluster IDs.
+  - No private-key, OAuth-token, API-key or access-key patterns; the only `PRIVATE KEY` match is a format check
+    in `deployment/certificates.py`.
+  - The private directory is mode 0700 with files 0600; `.local-data/` is ignored, with 0 tracked files.
+  - Both GSAs have 0 user-managed keys.
