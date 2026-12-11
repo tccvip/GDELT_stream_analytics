@@ -21,7 +21,7 @@ def main():
         p=sub.add_parser(name);p.add_argument('--gold-namespace',required=True)
         p.add_argument('--directory',type=Path,default=Path('.local-data/phase4/publication'))
         p.add_argument('--ivy',default='.local-data/phase3/ivy')
-        if name=='publish':p.add_argument('--fault',choices=['STAGED:windows','VALIDATED','AUTHORIZED','ACTIVATED'])
+        if name=='publish':p.add_argument('--fault',choices=['EXPORT:windows','CHUNK:windows:1','CHUNK:bursts:1','STAGED:windows','VALIDATED','AUTHORIZED','ACTIVATED'])
         if name=='watch':p.add_argument('--interval',type=float,default=60)
     args=parser.parse_args()
     if args.command=='init':

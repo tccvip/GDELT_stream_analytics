@@ -51,8 +51,22 @@ class Source:
             receipt=manifest['outputs'][name]
             if logical_digest(frames[name])!=(receipt['row_count'],receipt['content_hash']):
                 raise ValueError('Pinned Gold content does not match accepted receipt')
-            rows[name]=[canonical(r.asDict(recursive=True)) for r in export_frame(frames[name]).toLocalIterator()]
+            rows[name]=PinnedRows(frames[name])
         return before,manifest,rows
 
     def close(self):
         self.spark.stop();self.control.close()
+
+
+class PinnedRows:
+    """Re-iterable rows of one pinned Gold output (Iceberg versionAsOf the accepted receipt).
+
+    Each iteration re-reads the same immutable snapshot partition by partition (no prefetch), so the driver
+    holds one partition and Python holds one row at a time. The publisher proves that two iterations yield the
+    same multiset; it never assumes it.
+    """
+    def __init__(self,frame):self.frame=frame
+
+    def __iter__(self):
+        for r in export_frame(self.frame).toLocalIterator(prefetchPartitions=False):
+            yield canonical(r.asDict(recursive=True))

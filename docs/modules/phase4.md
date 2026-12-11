@@ -87,6 +87,36 @@ by the publisher or verification script.
    sequence. Unfinished staging has no marker and stays hidden; superseded unapproved
    staging is retained without authorizing it.
 
+**Bounded-memory publication (2026-12-11).** Steps 1–2 now stream; the protocol above
+is unchanged.
+- **Pass 1 (plan)** reads the pinned Gold snapshot once. The snapshot is the Iceberg
+  `versionAsOf` the accepted receipts. Pass 1 projects each row, checks duplicate keys
+  and builds the inventory with the same `digest()` definition. It keeps only 32-byte
+  key and row digests: about 73.5 B per row, measured.
+- **Pass 2 (stage)** re-reads the same snapshot. It proves the rows are the planned
+  multiset (count, XOR and sum of row hashes) and inserts RowBinary chunks.
+  `M07_INSERT_CHUNK_ROWS` sets the chunk size: default 2,000, allowed 100–20,000.
+  Each insert forms one ClickHouse block, so it makes one part.
+- **Retries** stream the staged rows back and refuse any row that isn't planned. They
+  insert only the missing rows.
+- **Verification** streams the staged rows back and requires exact digest equality.
+  Verify's active-release check streams the same way.
+
+Payload memory is bounded by the chunk, but the digest index grows linearly; this is
+not constant-memory. Local profile (synthetic rows calibrated to live widths, no Spark
+JVM):
+
+| Rows | Python peak |
+|---|---|
+| 406k | 90 MiB |
+| 713k | 125 MiB |
+| 1.21M | 182–201 MiB |
+| 2.4M | 319 MiB |
+
+The previous materializing path cost about 4.6 KB per row (834 MiB at 200k). A new
+serving digest means new publication IDs; the coexistence characterization is in
+`serving/tests/test_streaming.py`.
+
 The ordered publisher uses an existing PostgreSQL session advisory lock per target.
 It never takes over the canonical commit-owner role or changes canonical ownership.
 No new SQL migration is needed: existing JSON heads permissions suffice. Local M07

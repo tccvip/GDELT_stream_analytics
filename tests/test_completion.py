@@ -192,6 +192,9 @@ class VerifyEpochTests(unittest.TestCase):
         test = self
 
         class Reader:
+            def stream(self, sql, params=None):  # the streamed read returns the same rows
+                yield from self.query(sql, params)
+
             def query(self, sql, params=None):
                 if 'active_releases' in sql: return [test.release]
                 if 'GROUP BY eligibility' in sql: return [{'eligibility': 'RANKED' if test.ranked else 'INSUFFICIENT_HISTORY', 'rows': 1, 'max_support': 0}]

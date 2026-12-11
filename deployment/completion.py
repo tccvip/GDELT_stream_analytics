@@ -146,7 +146,7 @@ def verify_epoch(work, identities, output, *, control=None, reader=None, dashboa
     import time
     from datetime import datetime
     from storage.local import atomic_json as write
-    from serving.projection import digest
+    from serving.projection import digest_sorted, row_hash
     work, output = Path(work), Path(output)
     contract = json.loads((work / 'contract.json').read_text())
     started, begun = now(), time.monotonic()
@@ -177,10 +177,11 @@ def verify_epoch(work, identities, output, *, control=None, reader=None, dashboa
             raise ValueError('No publication receipt for the active release')
         counts = {}
         for name, inventory in receipt['plan']['inventory'].items():
-            rows = reader.query('SELECT * FROM active_' + name + ' WHERE scope={scope:String}', scope)
-            if digest(rows) != (inventory['count'], inventory['sha256']):
+            # Streamed row by row: the active relation is never held in memory (same digest() definition).
+            hashes = sorted(row_hash(r) for r in reader.stream('SELECT * FROM active_' + name + ' WHERE scope={scope:String}', scope))
+            if digest_sorted(hashes) != (inventory['count'], inventory['sha256']):
                 raise ValueError('Active ' + name + ' rows differ from the publication inventory')
-            counts[name] = len(rows)
+            counts[name] = len(hashes)
         bursts = reader.query("SELECT eligibility,count() AS rows,max(support) AS max_support FROM active_bursts "
                               "WHERE scope={scope:String} GROUP BY eligibility ORDER BY eligibility", scope)
         if any(row['eligibility'] == 'RANKED' for row in bursts):
