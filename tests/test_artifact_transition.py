@@ -146,6 +146,37 @@ class EpochArtifactGateTests(unittest.TestCase):
         self.assertEqual(json.loads(err.getvalue())['error_type'], 'ValueError')
         self.assertEqual(calls, [])  # refused before any domain/serving write
 
+    def run_abandon(self, artifact, *rest):
+        t = tempfile.TemporaryDirectory();self.addCleanup(t.cleanup)
+        work = Path(t.name) / 'epochs' / 'e097a435cad2';work.mkdir(parents=True)
+        (work / 'contract.json').write_text(json.dumps({'artifact': artifact, 'gold_namespace': 'p5_g_livea', 'query_epoch': 'e097a435cad2'}))
+        calls = []
+        with patch.object(node, 'load', lambda path: {'application_artifact': NEW}), \
+             patch('deployment.runtime.verify', lambda: {'processing_artifact': NEW}), \
+             patch.object(node, 'configure', lambda c: 'domain'), \
+             patch.object(node, 'epoch_root', lambda epoch: work), \
+             patch('storage.manifests.artifact', lambda: ('rev', NEW)), \
+             patch('deployment.completion.authorize', lambda *a: calls.append('authorize')), \
+             patch('deployment.completion.published', lambda *a: calls.append('published')), \
+             patch('serving.__main__.main', lambda: calls.append(list(__import__('sys').argv))), \
+             patch.dict('os.environ', {'GDELT_CONFIG': 'x'}):
+            import io, contextlib
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = node.main(['serving', '--epoch', 'e097a435cad2', *rest])
+        return code, calls, err.getvalue()
+
+    def test_abandon_targets_only_this_epoch_scope_without_authorization(self):
+        code, calls, _ = self.run_abandon(NEW, 'abandon', 'b' * 64)
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, [['serving', 'abandon', '--gold-namespace', 'p5_g_livea', '--publication', 'b' * 64, '--reason',
+                                  'superseded: epoch e097a435cad2 is served under a newer serving-code digest']])
+        for rest in (('abandon',), ('abandon', 'B' * 64), ('abandon', 'b' * 63), ('abandon', 'b' * 64, 'extra')):
+            code, calls, err = self.run_abandon(NEW, *rest)
+            self.assertEqual((code, calls), (1, []), rest)
+        code, calls, err = self.run_abandon(OLD, 'abandon', 'b' * 64)  # artifact guard still applies
+        self.assertEqual((code, calls, json.loads(err)['error_type']), (1, [], 'ValueError'))
+
     def test_verify_of_an_old_epoch_is_refused_before_writing(self):
         with patch.object(node, 'completed_execution', lambda work: ({'artifact': OLD}, {'run_id': 'r'})), \
              patch('storage.manifests.artifact', lambda: ('rev', NEW)):

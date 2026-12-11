@@ -430,6 +430,17 @@ def main(argv=None):
                 verify(c,work,retry=rest==['retry'])
                 from .completion import domain_of,verified
                 if domain_of(work) and rest!=['retry']:print(json.dumps({'domain_epoch':verified(work)['state']}),flush=True)
+            elif rest[:1]==['abandon']:
+                # Supersede a never-authorized publication of this epoch's own Gold scope. No authorization, no epoch
+                # transition; staged rows stay invisible. The publisher refuses AUTHORIZED/ACTIVE publications.
+                import re
+                if len(rest)!=2 or not re.fullmatch('[0-9a-f]{64}',rest[1]):raise ValueError('Expected abandon <64-hex publication id>')
+                value=json.loads((work/'contract.json').read_text())
+                require_epoch_artifact(c,value)
+                from serving.__main__ import main as serving
+                sys.argv=['serving','abandon','--gold-namespace',value['gold_namespace'],'--publication',rest[1],
+                          '--reason','superseded: epoch '+value['query_epoch']+' is served under a newer serving-code digest']
+                serving()
             else:
                 if len(rest)!=1 or rest[0] not in ('publish','resume','refresh'):raise ValueError('Expected publish, resume or refresh')
                 value=json.loads((work/'contract.json').read_text())

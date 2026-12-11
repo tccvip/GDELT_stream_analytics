@@ -117,6 +117,37 @@ The previous materializing path cost about 4.6 KB per row (834 MiB at 200k). A n
 serving digest means new publication IDs; the coexistence characterization is in
 `serving/tests/test_streaming.py`.
 
+**One release per Gold generation (2026-12-11; not yet deployed).** Inside
+the canonical lock and transaction that allocate the activation sequence, authorization
+refuses a publication when another publication of the same target, scope and Gold
+generation is already AUTHORIZED or ACTIVE. The same check also runs before staging, so
+a refused plan stages nothing. This closes a gap: a different serving-code digest (an
+older or newer image) could otherwise activate the same generation as an extra sequence.
+`publish` already takes a non-blocking per-target advisory lock, so concurrent
+publishers are refused rather than interleaved. The in-lock re-check is the authority.
+
+**Abandoning an obsolete plan (supported operation).** `serving abandon` on a PLANNED or
+VALIDATED publication records ABANDONED, with `abandoned_from` and a reason. On the
+deployment it runs as `serving --epoch <key> abandon <publication>`, restricted to that
+epoch's scope and keeping the artifact guard. An abandoned publication can never be
+staged or authorized again. AUTHORIZED and ACTIVE publications are never abandoned.
+
+- **Staged rows stay invisible.** Released views select only activated publications.
+- **Removing staged rows is a separate administrative step.** First confirm the record
+  is ABANDONED and that `activations` holds no row for the publication. Then delete it,
+  scoped by `scope` and `publication_id`, as the ClickHouse admin: the publisher only
+  has INSERT.
+- **Older images lack both the guard and the ABANDONED state.** They must not run
+  `serving publish` for an epoch already served under a newer digest.
+
+Procedure for `livea` epoch 2 (prepared, not executed):
+1. Deploy the guarded image.
+2. Abandon `b31ace3c`, which is PLANNED.
+3. Run `serving publish` for epoch `e097a435cad2`. It plans a new publication ID, stages
+   it, verifies it, and activates it as sequence 2.
+4. Run verify.
+5. Purge the staged rows of `b31ace3c` later, under review.
+
 The ordered publisher uses an existing PostgreSQL session advisory lock per target.
 It never takes over the canonical commit-owner role or changes canonical ownership.
 No new SQL migration is needed: existing JSON heads permissions suffice. Local M07

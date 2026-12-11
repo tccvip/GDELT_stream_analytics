@@ -65,6 +65,11 @@ class Publisher:
                                            head['manifest_ref']['sha256'],source_artifact]).encode()).hexdigest()
         key=self.key+':publication:'+publication
         with self.c.lock('m07-writer:'+self.target):
+            previous=self.c.get('heads',key)
+            if previous and previous.get('state')=='ABANDONED':
+                raise ValueError('Publication '+publication+' was abandoned; it can never be staged or authorized again')
+            if not (previous and 'activation' in previous):
+                self.refuse_second_release(head['generation_id'],publication)  # early: no staging for a refused plan
             self.refresh()
             if set(rows)!=set(manifest['required_outputs']) or set(rows)!= {'windows','baselines','bursts'}:
                 raise ValueError('A complete Gold generation requires all three outputs')
@@ -130,6 +135,11 @@ class Publisher:
                         raise ValueError('Superseded/unaccepted Gold cannot authorize serving')
                     if repairs.pending(self.c,p) or any(r['gold_head']==head['id'] and r['state']!='COMPLETE' for r in self.c.rows('repairs')):
                         raise ValueError('Pending correction prevents new serving authorization')
+                    # Invariant (checked inside the canonical lock and transaction that allocate the sequence): one
+                    # accepted Gold generation is released under at most one publication per target and scope.
+                    if (self.c.get('heads',key) or {}).get('state')=='ABANDONED':
+                        raise ValueError('Publication '+publication+' was abandoned; it can never be authorized')
+                    self.refuse_second_release(head['generation_id'],publication)
                     seqkey=self.key+':sequence';old=self.c.get('heads',seqkey)
                     sequence=(old or {}).get('sequence',0)+1
                     activation={'scope':self.namespace,'publication_id':publication,'sequence':sequence,
@@ -150,6 +160,32 @@ class Publisher:
                 raise ValueError('Activation receipt mismatch')
             record={**record,'state':'ACTIVE','finished_at':now()}
             self.c.put('heads',key,record);self.refresh()
+            return record
+
+    def releases_of(self,generation):
+        """Publication records of this target/scope for one Gold generation."""
+        return [r for r in self.c.rows('heads') if str(r.get('plan',{}).get('id','')).startswith(self.key+':publication:')
+                and r['plan'].get('source_head',{}).get('generation_id')==generation]
+
+    def refuse_second_release(self,generation,publication):
+        for r in self.releases_of(generation):
+            if r['plan']['publication_id']!=publication and r.get('state') in ('AUTHORIZED','ACTIVE'):
+                raise ValueError(f"Gold generation {generation} is already {r['state']} under publication "
+                                 f"{r['plan']['publication_id']}; a second publication of the same generation is refused")
+
+    def abandon(self,publication,reason):
+        """Supersede an obsolete, never-authorized plan. Its staged rows stay invisible (no activation can reference
+        it); removing them is a separate administrative step. Authorized or active publications are never abandoned."""
+        if not reason or not reason.strip():raise ValueError('An abandonment reason is required')
+        key=self.key+':publication:'+publication
+        with self.c.lock('m07-writer:'+self.target):
+            record=self.c.get('heads',key)
+            if not record:raise ValueError('Unknown publication '+publication+' for this target and scope')
+            if record.get('state')=='ABANDONED':return record
+            if record.get('state') not in ('PLANNED','VALIDATED') or 'activation' in record:
+                raise ValueError('Only a PLANNED or VALIDATED publication can be abandoned; '+publication+' is '+str(record.get('state')))
+            record={**record,'state':'ABANDONED','abandoned_from':record['state'],'abandoned_at':now(),'abandon_reason':reason.strip()}
+            self.c.put('heads',key,record)
             return record
 
     def staged(self,name,publication):

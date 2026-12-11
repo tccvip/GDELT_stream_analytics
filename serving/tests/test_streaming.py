@@ -210,39 +210,125 @@ class Faults(Fixture):
         self.assertEqual(record['state'],'ACTIVE')
 
 
-class Coexistence(Fixture):
-    """Characterization of the existing lifecycle across two publication IDs of the same accepted generation
-    (as produced by two serving-code digests). These assertions describe current behaviour, not a desired policy."""
+class TryLockControl(ControlFixture):
+    """pg_try_advisory_lock semantics: a held lock is refused, never waited for."""
+    def __init__(self):
+        super().__init__();import threading;self.locks={};self.guard=threading.Lock()
+    def lock(self,key):
+        import threading
+        from contextlib import contextmanager
+        with self.guard:lock=self.locks.setdefault(key,threading.Lock())
+        @contextmanager
+        def held():
+            if not lock.acquire(blocking=False):raise RuntimeError('Another operation owns this scope')
+            try:yield
+            finally:lock.release()
+        return held()
+    def put(self,table,key,value):
+        with self.guard:super().put(table,key,value)
+
+
+class PublicationGuard(Fixture):
+    """One accepted Gold generation is released under at most one publication per target and scope."""
     def publish_as(self,digest_value,head,manifest,rows,fault=lambda s:None):
         with patch('serving.publisher.artifact',return_value=digest_value):return self.p.publish(head,manifest,rows,fault)
 
-    def test_two_planned_publications_coexist_and_either_can_activate(self):
-        head,manifest,rows=self.generation(n=15);self.p=self.publisher()
-        def crash(stage):
-            if stage=='STAGED:windows':raise InterruptedError(stage)
-        with self.assertRaises(InterruptedError):self.publish_as('old-digest',head,manifest,rows,crash)
-        old=[v for (t,k),v in self.c.data.items() if t=='heads' and ':publication:' in k][0]
-        self.assertEqual(old['state'],'PLANNED')
-        new=self.publish_as('new-digest',head,manifest,rows)
-        self.assertNotEqual(new['plan']['publication_id'],old['plan']['publication_id'])
-        self.assertEqual((new['state'],new['activation']['sequence']),('ACTIVE',1))
-        # The obsolete PLANNED publication's staged rows exist but are not released.
-        self.assertTrue(self.ch.final('windows','fixture',old['plan']['publication_id']))
-        self.assertEqual(self.ch.active('fixture')['publication_id'],new['plan']['publication_id'])
-        # Current behaviour (gap): running the old serving code again completes the old plan and activates it as a
-        # NEW sequence for the same accepted generation; nothing at M07 level prevents it.
-        late=self.publish_as('old-digest',head,manifest,rows)
-        self.assertEqual((late['plan']['publication_id'],late['activation']['sequence']),(old['plan']['publication_id'],2))
-        self.assertEqual(self.ch.active('fixture')['publication_id'],old['plan']['publication_id'])
+    def crash(self,stage):
+        def fault(s):
+            if s==stage:raise InterruptedError(s)
+        return fault
 
-    def test_a_superseded_generation_cannot_be_activated_by_either_digest(self):
-        head,manifest,rows=self.generation('g1',n=5);self.p=self.publisher()
-        with self.assertRaises(InterruptedError):
-            self.publish_as('old-digest',head,manifest,rows,lambda s:(_ for _ in ()).throw(InterruptedError(s)) if s=='STAGED:windows' else None)
-        self.generation('g2',n=5)  # a newer accepted Gold head
-        for value in ('old-digest','new-digest'):
-            with self.assertRaisesRegex(ValueError,'Superseded'):self.publish_as(value,head,manifest,rows)
-        self.assertIsNone(self.ch.active('fixture'))
+    def release_count(self):return len(self.ch.final('activations','fixture'))
+
+    def test_either_publication_may_authorize_first_and_the_other_is_refused(self):
+        for first,second in (('old-digest','new-digest'),('new-digest','old-digest')):
+            with self.subTest(first=first):
+                self.setUp();head,manifest,rows=self.generation(n=12);self.p=self.publisher()
+                with self.assertRaises(InterruptedError):self.publish_as(second,head,manifest,rows,self.crash('STAGED:windows'))
+                winner=self.publish_as(first,head,manifest,rows)
+                self.assertEqual((winner['state'],winner['activation']['sequence']),('ACTIVE',1))
+                with self.assertRaisesRegex(ValueError,'already ACTIVE under publication '+winner['plan']['publication_id']):
+                    self.publish_as(second,head,manifest,rows)
+                self.assertEqual(self.release_count(),1)
+                self.assertEqual(self.ch.active('fixture')['publication_id'],winner['plan']['publication_id'])
+                self.assertEqual(self.c.get('heads',self.p.key+':sequence')['sequence'],1)
+
+    def test_an_authorized_publication_blocks_another_and_still_resumes(self):
+        head,manifest,rows=self.generation(n=10);self.p=self.publisher()
+        with self.assertRaises(InterruptedError):self.publish_as('a',head,manifest,rows,self.crash('AUTHORIZED'))
+        with self.assertRaisesRegex(ValueError,'already AUTHORIZED'):self.publish_as('b',head,manifest,rows)
+        self.assertEqual(len(self.p.resume_authorized()),1)
+        self.assertEqual((self.release_count(),self.c.get('heads',self.p.key+':sequence')['sequence']),(1,1))
+
+    def test_refusal_happens_before_any_staging_of_the_second_plan(self):
+        head,manifest,rows=self.generation(n=10);self.p=self.publisher()
+        winner=self.publish_as('a',head,manifest,rows);physical=[self.ch.physical(n) for n in rows]
+        with self.assertRaises(ValueError):self.publish_as('b',head,manifest,rows)
+        self.assertEqual([self.ch.physical(n) for n in rows],physical)
+        self.assertEqual(self.publish_as('a',head,manifest,rows)['activation'],winner['activation'])  # same-publication retry
+
+    def test_a_new_generation_is_not_blocked_by_an_older_release(self):
+        self.p=self.publisher();self.publish_as('a',*self.generation('g1',5))
+        newer=self.publish_as('a',*self.generation('g2',5))
+        self.assertEqual(newer['activation']['sequence'],2)
+
+    def test_abandoned_publication_never_stages_or_authorizes_and_does_not_block(self):
+        head,manifest,rows=self.generation(n=10);self.p=self.publisher()
+        with self.assertRaises(InterruptedError):self.publish_as('old',head,manifest,rows,self.crash('STAGED:windows'))
+        old=[v for (t,k),v in self.c.data.items() if t=='heads' and ':publication:' in k][0]['plan']['publication_id']
+        with self.assertRaisesRegex(ValueError,'reason is required'):self.p.abandon(old,' ')
+        record=self.p.abandon(old,'superseded by bounded-memory serving')
+        self.assertEqual((record['state'],record['abandoned_from']),('ABANDONED','PLANNED'))
+        self.assertEqual(self.p.abandon(old,'again')['abandon_reason'],'superseded by bounded-memory serving')  # idempotent
+        staged=self.ch.physical('windows')
+        with self.assertRaisesRegex(ValueError,'was abandoned'):self.publish_as('old',head,manifest,rows)
+        self.assertEqual(self.ch.physical('windows'),staged)  # nothing staged after abandonment
+        new=self.publish_as('new',head,manifest,rows)
+        self.assertEqual((new['state'],new['activation']['sequence']),('ACTIVE',1))
+        self.assertTrue(self.ch.final('windows','fixture',old))  # old staging retained, never released
+        self.assertEqual(self.ch.active('fixture')['publication_id'],new['plan']['publication_id'])
+
+    def test_authorized_or_active_publications_cannot_be_abandoned(self):
+        head,manifest,rows=self.generation(n=5);self.p=self.publisher()
+        with self.assertRaises(InterruptedError):self.publish_as('a',head,manifest,rows,self.crash('AUTHORIZED'))
+        pub=[v for (t,k),v in self.c.data.items() if t=='heads' and ':publication:' in k][0]['plan']['publication_id']
+        with self.assertRaisesRegex(ValueError,'Only a PLANNED or VALIDATED'):self.p.abandon(pub,'x')
+        self.p.resume_authorized()
+        with self.assertRaisesRegex(ValueError,'Only a PLANNED or VALIDATED'):self.p.abandon(pub,'x')
+        with self.assertRaisesRegex(ValueError,'Unknown publication'):self.p.abandon('0'*64,'x')
+
+    def test_concurrent_publishers_release_the_generation_exactly_once(self):
+        import threading
+        for trial in range(5):
+            with self.subTest(trial=trial):
+                self.c=TryLockControl();self.o=ObjectsFixture();self.ch=StatefulClickHouse()
+                head,manifest,rows=self.generation(n=30)
+                start=threading.Barrier(2);results={}
+                def run(name):
+                    p=self.publisher()
+                    try:
+                        start.wait()
+                        with patch('serving.publisher.artifact',return_value=name):results[name]=p.publish(head,manifest,rows)['state']
+                    except Exception as exc:results[name]=type(exc).__name__+': '+str(exc)[:60]
+                threads=[threading.Thread(target=run,args=(n,)) for n in ('x','y')]
+                for t in threads:t.start()
+                for t in threads:t.join()
+                self.assertEqual(sorted(results.values()).count('ACTIVE'),1,results)
+                self.assertEqual(self.release_count(),1)
+                loser=[n for n,v in results.items() if v!='ACTIVE'][0]
+                self.p=self.publisher()
+                with self.assertRaisesRegex(ValueError,'second publication of the same generation is refused'):
+                    self.publish_as(loser,head,manifest,rows)  # retried after the race: still refused
+
+    def test_authorization_section_rechecks_inside_the_lock(self):
+        """Both publishers pass every check before authorization; only the first authorization succeeds."""
+        head,manifest,rows=self.generation(n=8);self.p=self.publisher()
+        def interleave(stage):
+            if stage=='VALIDATED':
+                with patch('serving.publisher.artifact',return_value='other'):self.p.publish(head,manifest,rows)
+        with patch('serving.publisher.artifact',return_value='first'):
+            with self.assertRaisesRegex(ValueError,'already ACTIVE under publication'):self.p.publish(head,manifest,rows,interleave)
+        self.assertEqual(self.release_count(),1)
 
 
 if __name__=='__main__':

@@ -17,6 +17,8 @@ from .publisher import Publisher
 def main():
     parser=argparse.ArgumentParser(description=__doc__);sub=parser.add_subparsers(dest='command',required=True)
     sub.add_parser('init',help='Create serving tables/views/roles using explicitly selected admin credentials')
+    ab=sub.add_parser('abandon',help='Supersede a never-authorized publication (PLANNED/VALIDATED); staged rows stay invisible')
+    ab.add_argument('--gold-namespace',required=True);ab.add_argument('--publication',required=True);ab.add_argument('--reason',required=True)
     for name in ('publish','watch','refresh','resume'):
         p=sub.add_parser(name);p.add_argument('--gold-namespace',required=True)
         p.add_argument('--directory',type=Path,default=Path('.local-data/phase4/publication'))
@@ -34,6 +36,10 @@ def main():
     storage=StorageSettings.environment('CANONICAL');c=Control(storage.control_dsn)
     publisher=Publisher(c,Client(Settings.environment()),Objects(storage,role='OWNER'),args.gold_namespace)
     try:
+        if args.command=='abandon':
+            import json
+            record=publisher.abandon(args.publication,args.reason)
+            print(json.dumps({k:record.get(k) for k in ('state','abandoned_from','abandoned_at','abandon_reason')}));return
         if args.command=='resume':
             print(publisher.resume_authorized());return
         if args.command=='refresh':
