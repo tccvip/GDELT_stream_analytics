@@ -42,14 +42,25 @@ FINAL = ('COMPLETE',)
 # Final Silver/Gold do not depend on batching (every epoch's reference compares them to a
 # single-pass batch Gold). Bound a single batch instead; the operator may lower it.
 FROZEN_EPOCH_MAX_OFFSETS = 50000
+# Upper safety bound for an operator override: 2x the largest single batch measured live (99,881 offsets).
+MAX_FROZEN_EPOCH_OFFSETS = 200000
 
 
-def frozen_max_offsets(accepted, override=None):
-    if override is not None:
-        if isinstance(override, bool) or not isinstance(override, int) or override < 1:
-            raise ValueError('max_offsets override must be a positive integer')
-        return max(1, min(accepted, override))
-    return max(1, min(accepted, FROZEN_EPOCH_MAX_OFFSETS))
+def frozen_max_offsets(override=None):
+    """Spark maxOffsetsPerTrigger for a frozen epoch, in Kafka offsets.
+
+    The value is frozen as requested and never derived from the accepted record count: the two are different
+    units, and Spark prorates the limit per partition with floor(), so a limit exactly equal to the range
+    leaves a few offsets for an extra micro-batch (smob: cap 99,881 = range -> 99,880 + 1). The admitted
+    range [initial_offsets, end) stays the only input boundary (exclusive_range, availableNow, barriers);
+    a cap above the range simply consumes it in one micro-batch."""
+    if override is None:
+        return FROZEN_EPOCH_MAX_OFFSETS
+    if isinstance(override, bool) or not isinstance(override, int) or override < 1:
+        raise ValueError('max_offsets override must be a positive integer')
+    if override > MAX_FROZEN_EPOCH_OFFSETS:
+        raise ValueError(f'max_offsets override {override} exceeds the qualified bound {MAX_FROZEN_EPOCH_OFFSETS}')
+    return override
 
 
 def slot_time(s):
@@ -192,6 +203,7 @@ def prepare_epoch(c, name, cutoff, *, create_start=None, base=Path('/work'), max
     from storage.local import locked
     from storage.manifests import artifact
     from serving.real import TERMINAL
+    frozen_max_offsets(max_offsets)  # refuse an invalid cap before any admission or Kafka write
     base = Path(base)
     with locked(base / 'domains'):
         domain, path = load_domain(base, name)
@@ -259,6 +271,7 @@ def publish_epoch(c, manifest, selected, bronze, directory, max_offsets=None):
     from storage.manifests import artifact, sha256
     from storage.publication import destination, publish
     from .contract import validate
+    cap = frozen_max_offsets(max_offsets)  # validated before anything is written or published
     key = manifest['key'];directory.mkdir(parents=True, exist_ok=False)
     state = {'key': key, 'domain': manifest['domain'], 'cutoff': manifest['cutoff'], 'state': 'PREPARING', 'started_at': now()}
     atomic_json(directory / 'state.json', state)
@@ -286,7 +299,7 @@ def publish_epoch(c, manifest, selected, bronze, directory, max_offsets=None):
                     'batch_id': batch['id'], 'publications': {p['source_version']: p['id'] for p in publications},
                     'silver_namespace': manifest['silver_namespace'], 'gold_namespace': manifest['gold_namespace'],
                     'initial_offsets': start, 'ends': manifest['ends'], 'as_of': now(),
-                    'max_offsets': frozen_max_offsets(accepted, max_offsets)}
+                    'max_offsets': cap}
         validate(c, contract)
         atomic_json(directory / 'contract.json', contract)
         atomic_json(directory / 'input.json', {'started_at': state['started_at'], 'finished_at': now(), 'command': sys.argv,
@@ -299,7 +312,8 @@ def publish_epoch(c, manifest, selected, bronze, directory, max_offsets=None):
                                                'contract_sha256': checksums['contract.json']})
         print(json.dumps({'prepared_epoch': key, 'directory': str(directory), 'contract_sha256': checksums['contract.json'],
                           'contract_json': (directory / 'contract.json').read_text()}, sort_keys=True), flush=True)
-        return {'key': key, 'contract_sha256': checksums['contract.json'], 'accepted': accepted}
+        return {'key': key, 'contract_sha256': checksums['contract.json'], 'accepted': accepted,
+                'offset_distance': exclusivity['records_in_range'], 'max_offsets': contract['max_offsets']}
     except BaseException as exc:
         atomic_json(directory / 'state.json', {**json.loads((directory / 'state.json').read_text()), 'state': 'FAILED',
                                                'failed_at': now(), 'error_type': type(exc).__name__})
