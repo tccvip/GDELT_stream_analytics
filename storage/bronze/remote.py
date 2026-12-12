@@ -128,7 +128,9 @@ class Bronze:
                 if candidate['file_id'] == row['file_id']:
                     candidate['selected_by_resolution'] = candidate['id'] == version
                     candidate.setdefault('resolution_history', []).append(decision)
-                    self.control.put('sources', candidate['id'], candidate)
+                    # UPDATE only: resolution changes registered rows and never creates one, so the canonical role's
+                    # documented UPDATE grant on sources suffices (an upsert would also need INSERT).
+                    self.control.update('sources', candidate['id'], candidate)
             dirty_id = identity('source-resolution', version, reason)
             self.control.put('dirty', dirty_id,
                              {'id': dirty_id, 'kind': 'source-resolution', **decision, 'requires_rebuild': True})

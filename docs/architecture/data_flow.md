@@ -1,7 +1,7 @@
 # End-to-end data flow, consistency and recovery (B′)
 
 **Status:** target design, accepted under [ADR-008](adr/ADR-008-continuous-slot-incremental-spark.md) (2026-12-11).
-**Not implemented.**
+**Not deployed.** Local implementation (2026-12-12): the §6 historical bootstrap (`storage/bootstrap.py`, [M6 record](../verification/m6_bootstrap_qualification.md)), which writes the §3 slot-ledger rows below `W` (`storage/sql/bprime-ledger.sql`). The handoff is not implemented.
 - The running attempt-9 deployment uses the legacy frozen-epoch path described in §12.
 - This is the single end-to-end data-flow document. Gold algorithms are specified in
   [window computation](window_computation.md); the serving contract in the

@@ -47,6 +47,14 @@ class Control:
             ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=now()''',
                                 (key, json.dumps(value, allow_nan=False)))
 
+    def update(self, table, key, value):
+        """Replace an existing row only. Needs UPDATE privilege alone (`put` is an upsert and also needs INSERT)."""
+        self._table(table)
+        changed = self.connection.execute(f'UPDATE m04.{table} SET payload=%s::jsonb, updated_at=now() WHERE id=%s',
+                                          (json.dumps(value, allow_nan=False), key)).rowcount
+        if changed != 1:
+            raise ValueError(f'No existing {table} row {key!r} to update')
+
     def rows(self, table):
         self._table(table)
         return [r['payload'] for r in self.connection.execute(

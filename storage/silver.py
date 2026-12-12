@@ -180,7 +180,9 @@ class Silver:
         record['receipts'][step] = found
         self.control.put('operations', operation, record)
 
-    def ingest(self, batch_id, operation_id=None, fault=lambda point: None):
+    def ingest(self, batch_id, operation_id=None, fault=lambda point: None, partitions=None):
+        """partitions: archive-reader tasks (default: the original min(sources, 2)). Read parallelism only; the
+        operation identity and input digest do not depend on it."""
         manifest = self.bronze.load_batch(batch_id)
         if manifest['artifact_digest'] != artifact()[1]:
             raise ValueError('Current code differs from frozen batch artifact; use the pinned code or freeze a new batch')
@@ -191,7 +193,7 @@ class Silver:
         bound = identity('silver-input-v1', manifest, self.settings.namespace)
         stamp = datetime.fromisoformat(manifest['created_at_utc'])
         settings = replace(self.settings, control_dsn='', catalog_password='')
-        rdd = self.spark.sparkContext.parallelize(manifests, max(1, min(len(manifests), 2))).mapPartitions(
+        rdd = self.spark.sparkContext.parallelize(manifests, max(1, min(len(manifests), partitions or 2))).mapPartitions(
             lambda partition: archive_rows(partition, settings, stamp))
         incoming = self.spark.createDataFrame(rdd, SCHEMA)
         return self.apply(batch_id, incoming, {'kind':'archive','manifest':manifest}, operation, bound, fault=fault)

@@ -1,0 +1,272 @@
+# M6 historical bootstrap: local qualification and cloud replay plan
+
+**Date:** 2026-12-12. **Scope:** local implementation and tests, plus read-only cloud inspection. Nothing was acquired,
+written to GCS, run on GKE or published.
+
+**Status:** M6 bootstrap is **implemented and locally qualified on synthetic data, with a real-data run on the 8-slot
+P11 sample**. It is **not cloud-qualified and not deployed**. Handoff to live streaming is not implemented (out of scope).
+
+Evidence: `.local-data/m6-local-20261212/`:
+- `run5/result.json`: the synthetic qualification, 16/16 checks;
+- `real3/result-recovered.json`: the real-data run;
+- `real1-failed-seaweedfs-oom-silver-unresolved/`: an UNRESOLVED-operation case, see §5;
+- `isolated-control-databases-export.json`;
+- `tests/*.log`;
+- failed attempts, kept with their reasons in the directory names.
+
+## 1. Design basis (what M6 must do)
+
+| Requirement | Source |
+|---|---|
+| Batch over `[W − 28 d, W)` from Bronze, never through Kafka | ADR-008 A4, A17; data flow §6 |
+| Same transformation code as live: `normalize`, `canonical_sql`, cell builders, endpoint assembler | Data flow §6.2 |
+| "Committed through W": every source `< W` is `HISTORICAL_COMMITTED` with commit evidence, or `MISSING` | Data flow §6.1 |
+| Gates: ledger complete below `W`; first RANKED rows where data permit; reconciliation passes | Roadmap M6 |
+| Serialized writer: no stream on the namespace during the bootstrap | Data flow §6.2 |
+| Contracts: Silver schema and identities (ADR-004); Gold `m05-v2` quality and `m05-v3` output | ADR-007; window computation §5–§7 |
+
+**Owned by M6:**
+- inventory;
+- frozen batch;
+- Silver and Gold generation;
+- validation;
+- the completion record;
+- the ledger rows below `W`.
+
+**Not M6:**
+- publishing slots `≥ W` and the stream's start offsets (handoff, M3/M4);
+- serving (M5).
+
+## 2. Implementation
+
+`storage/bootstrap.py` (`python -m storage.bootstrap SPEC [--fault STAGE[:kill]] [--ivy DIR]`) provides one code path for any range. The two-day and 28-day ranges differ only in `start` and `watermark`.
+
+| Stage | Existing contract reused | Durable evidence |
+|---|---|---|
+| PREPARED | `Coverage` selection, which must equal `[start, W)` exactly. Every expected source must be REGISTERED or EMPTY (one bound version) or MISSING / REJECTED (with evidence); EXPECTED and UNAVAILABLE block. Then `Bronze.freeze` under the ingestion role | Batch manifest (versions, code revision, artifact digest, selection revision); plan in `heads['bootstrap:<id>']` |
+| SILVER | `Silver.ingest`: Bronze archives read directly, `normalize`, full `canonical_sql`. Tables are pre-created with the B′ merge-on-read properties | Operation receipts (Iceberg snapshot properties); namespace head |
+| GOLD | `gold_assembly.build_cells` / `compute` / `evidence_table`, for every end in `(start, W]`. Intermediates go to Iceberg in `<gold>_work` | Receipted commits of `cells_distinct`, `cells_events`, `evidence`, `windows`, `baselines`, `bursts`, each with a `logical_digest` |
+| VALIDATED | See the list after this table | `validation` in the record |
+| COMPLETE | One PostgreSQL transaction: the record and, if `ledger_id` is set, `HISTORICAL_COMMITTED` / `MISSING` ledger rows | `require_complete()` is the only accessor a handoff may use |
+
+The VALIDATED stage checks:
+- **Silver accounting** per version: rows = distinct row numbers = maximum row number, minimum 1; valid-empty versions have no rows; no foreign versions.
+- **Canonical keys** are unique.
+- **Receipts** are on the table lineage, and **no write happened after a receipt**.
+- **Oracle reconciliation:** `Gold.compute` at the spec's oracle ends, same Silver snapshot and coverage, exact multiset with the A03/A04 arrays masked; the window computation §9 tolerance is the fallback.
+- **Evidence reconstruction** (G9).
+
+**Safety properties:**
+- **Fresh namespaces only.** A namespace holding rows without this generation's receipts is refused.
+- **Resume from durable state.** Rerunning with the same spec continues from the recorded stage. Iceberg steps resume through receipts or snapshot evidence.
+- **Spec immutability.** A spec change, or a code change after the freeze (artifact digest), is refused.
+- **Ownership.** The persistent `canonical` owner is held for Silver, Gold and completion, as `Gold.run` does.
+- **Nothing is published or activated.**
+
+**Other changes:**
+- `Silver.ingest(partitions=…)`: optional reader parallelism. The legacy default (≤ 2 tasks) is unchanged, and the operation identity doesn't depend on it.
+- `storage/sql/bprime-ledger.sql`: the slot ledger of data flow §3, with `HISTORICAL_COMMITTED` as a terminal insert state and INSERT for the canonical role. The incremental path's stream batch markers are not part of M6.
+- `storage/bprime_tables.py`: the B′ Silver table definition (`initialize_silver`): merge-on-read tables partitioned by `days(observed_at)`. It is the single definition for every B′ Silver writer, so a later incremental writer creates identical tables.
+- Harness helpers (`Checks`, `cpu_seconds`, `rss_mb`, `dir_bytes`) are in `processing/qualification.py`. The harnesses use the synthetic archive generator `processing/bprime_fixtures.py`.
+- **Fingerprint.** This change set adds and changes files under `storage/` and `processing/`, which `artifact()` hashes. As in [M1 qualification §7](m1_qualification.md#7-code-fingerprint-and-the-r1-rerun-from-the-commit-content), Silver batches frozen with earlier code are refused by `Silver.ingest` and `Silver.apply`: process them with their pinned code or freeze a new batch. The bootstrap freezes its own batch at PREPARED, so a code change between freeze and completion is refused as well (spec immutability, above).
+
+**Deviation (inherited from M1):** `windows` keeps the `sources` / `evidence` columns. They are empty for the
+by-reference A03 and A04 rows; dropping the columns is an M5 change.
+
+## 3. Local tests and results
+
+**Environment:**
+- local containers: PostgreSQL 16.10, SeaweedFS 4.53 (S3 Bronze and warehouse), the Iceberg JDBC catalog;
+- runtime: Spark 4.1.3 `local[4]`, Python 3.14.4, **pinned JDK 17.0.21.0.3+1** unpacked from the A1-qualified packages, because the laptop's JDK had drifted to 17.0.21.1;
+- **isolation:** each run uses a fresh control database `m6_<key>` with the standard migrations, so test operations can't touch or be blocked by the shared local control state.
+
+| Command | Result |
+|---|---|
+| `python -m processing.bootstrap_local RUN IVY` (synthetic, 26 h range = 104 slots, 624 expected sources) | **16/16 PASS** (run5, 421 s) |
+| `python -m processing.bootstrap_real RUN IVY` (real P11 Bronze, 8 slots, 48 files) | COMPLETE; all validation checks pass (real3) |
+| `python -m unittest tests.test_bootstrap` | 10 OK |
+| `python -m processing.bootstrap_local RUN IVY`, rerun on the commit content (HEAD plus this change set only, 2026-12-12) | **16/16 PASS**, same checks and details as run5 except the random test dates (`.local-data/c3-verify-20261212/m6-run/`, 432 s) |
+| Default suite, clean environment: `python -m unittest discover -s tests` | **612 OK, 95 skipped** (`tests/default-suite.log`) |
+| `python -m compileall storage processing ingestion deployment serving` | OK |
+| Red checks on file copies, restored byte-identical: UNAVAILABLE treated as terminal; offsets check removed from `consumable` | Each caught (1 failure each) |
+
+**Invalid runs, kept and labelled.** The default suite with `.local-data/m04.env` sourced gave 12 environment-induced
+failures in `test_ingestion` and `test_publication`; both modules pass in a clean environment. One mistaken `-t .`
+invocation is also kept.
+
+**Synthetic scenario (run5):**
+
+| Case | Result |
+|---|---|
+| Invalid archive | Refused by Bronze validation, recorded REJECTED |
+| Two registered versions of one source | Reconciliation refuses ("Ambiguous"). The bootstrap refuses the non-terminal inventory before writing anything (no batch). After an explicit resolution the inventory is terminal: 105 REGISTERED, 1 EMPTY, 517 MISSING, 1 REJECTED |
+| External SIGKILL while Silver reads Bronze | No commit; operation RUNNING, no receipts; record not COMPLETE |
+| Kill between the observations commit and its receipt | Receipts empty; the commit exists only as snapshot evidence. The resume found it and did not duplicate |
+| Kill after Gold `windows` | Receipts for cells_distinct, cells_events, evidence, windows; resumed from them |
+| Kill after validation, before completion | Stage VALIDATED, `require_complete` refuses |
+| Final resume | COMPLETE. Oracle at **all 104 ends** (`m05-v2`, `m05-v3`): windows 26,901, baselines 1,430, bursts 1,430, each 0/0 differences; evidence 0/0 |
+| Ledger | 106 HISTORICAL_COMMITTED + 518 MISSING = 624 |
+| Rerun of a COMPLETE bootstrap | No-op; record unchanged |
+| Independent second bootstrap, same inventory | Identical `logical_digest` for all 5 Silver tables (ingestion clock excluded) and all 6 Gold tables (generation id excluded) |
+| A row appended to `windows` after its receipt | Validation fails (`gold_unchanged_since_receipt`), state FAILED, `require_complete` refuses |
+
+**Real data (real3, P11 = 2026-12-10 01:45–03:45, `m05-v2`):**
+- **Silver:** 55,817 accepted + 3 INVALID_UTF8 quarantined, equal to R1.
+- **Gold:** windows 712,461, baselines 458,534, bursts 458,534, evidence 572,568, cells_distinct 91,205, cells_events 2,181.
+- **Oracle at the watermark end 03:45:** windows 118,051, baselines 74,288, bursts 74,288, each 0/0; evidence 0/0. Quality-complete is 52,192 of 118,051, **exactly R1's independently checked `m05-v2` result for 03:45**.
+
+### What this does and does not qualify
+
+- **Synthetic `m05-v2`:** the full-range reconciliation passed.
+- **Real `m05-v2`:** one endpoint (03:45 on P11) equals the oracle. That is **not** the outstanding M1 real-data `m05-v2` comparison (R5, 32 endpoints), and not real-data rule (b)/(c) qualification: P11 has 0 DISPUTED rows.
+- **M1 dependencies remain as recorded** in the [M1 qualification](m1_qualification.md):
+  - `m05-v1` endpoints 26–31;
+  - `m05-v2` on real data;
+  - rules (b)/(c) on real data;
+  - the per-dataset §7.5 assumption.
+
+  M6 relies on the assembler only together with its own oracle reconciliation at the bootstrap's oracle ends. A bootstrap whose reconciliation fails is never COMPLETE.
+
+## 4. Local resource measurements (not cloud measurements)
+
+| Run | Input | Wall time | Spark totals | Process |
+|---|---|---|---|---|
+| Synthetic B (clean) | 106 small sources | startup 5 s, Silver 25 s, Gold 27 s, validation 21 s | — | Peak RSS 3.2 GB (`local[4]`, driver and executors in one JVM); scratch peak 167 MB |
+| Real P11 (real3) | 48 files, 78.9 MB compressed, 252.8 MB expanded | startup 9 s, Silver 126 s, Gold 82 s, validation (1 end) 42 s | 1,227 tasks; input read 8.5 GB; shuffle write 4.07 GB; memory spill 2.28 GB; disk spill 0.39 GB; max task peak execution memory 470 MB | Driver 2g |
+
+Shuffle written was about 52× the compressed Bronze input on real data: Iceberg re-reads, full canonical, cells and assembly.
+
+## 5. Findings
+
+1. **The unfinished-operation guard is global by design, not a defect.**
+   - One control database is one canonical authority: deployment design §4.1, "independent concurrent experiments require isolated control/catalog state"; the runbook requires "no unreconciled prior operation".
+   - The earlier block came from my incremental harness running inside the shared local control database. It affects that local database and the legacy path there, not M6 in the cloud: the cluster has 0 unfinished operations and the canonical owner is STOPPED.
+   - The M6 harness uses isolated databases. The stale incremental test operation (run3, namespace `bp_00c3af1f32`) is left in place as evidence. Its contract recovery is rerunning the same operation on its checkpoint; not done, as instructed.
+2. **An UNRESOLVED Silver operation had no recovery procedure (M6 blocker class). Resolved locally 2026-12-12, see §9.**
+   - In real1, local SeaweedFS was OOM-killed at its 512 MiB limit during the `gkg` canonical commit. The operation became UNRESOLVED.
+   - `Silver._step` then refuses to retry "for explicit repair", but no repair command exists.
+   - In the cloud, a transient GCS failure during a Silver commit would leave the bootstrap stuck and, through the global guard, block all canonical work in the domain.
+   - **Proposal, not implemented:** a reviewed `reconcile-operation` command.
+     - It runs only with a stopped owner and a dead writer.
+     - It proves that **no** snapshot carrying the operation and step properties exists in the table's whole snapshot list. Iceberg commits are atomic, and the properties are part of the commit.
+     - It then moves UNRESOLVED back to retryable, with the evidence appended.
+     - If a tagged snapshot exists, it records the receipt instead.
+   - Tests needed: a commit failure before the catalog swap, a commit that succeeded, a snapshot on an abandoned branch.
+3. **The documented roles couldn't run `resolve-source`** (pre-existing). **Resolved 2026-12-12, see §9.**
+   - The canonical role lacks INSERT on `sources`, which `INSERT … ON CONFLICT DO UPDATE` needs; the ingestion role lacks `dirty`.
+   - The test ran the resolution as the schema owner. A grant change needs approval.
+4. **Iceberg catalog cache staleness** in a long-running session (found on the incremental path). The bootstrap session also sets `spark.sql.catalog.lake.cache-enabled=false`.
+5. **`snapshot-id` reads** are no longer accepted by Iceberg 1.12 (`versionAsOf` is). Fixed in the new code.
+6. **`<gold>_work` intermediates** are left after COMPLETE. They should be purged after completion: a follow-up, a storage cost only.
+7. **Local JDK drift:** 17.0.21.1 on the laptop against the pinned 17.0.21.0.3. The runtime check fails closed, as designed.
+
+## 6. Cloud capacity (read-only, 2026-12-12)
+
+| Item | Value |
+|---|---|
+| Nodes | 2 × e2-standard-4, 3.92 CPU and 13.0 GiB allocatable each |
+| Requested CPU / memory | rh0f 3.57 CPU, 11.1 GiB; sjd9 3.18 CPU, 8.4 GiB. Actual use is low (0.41 / 0.25 CPU) |
+| Ephemeral storage requested | 17 of 17.5 GiB per node (spark-workers, 17Gi each) |
+| Spark | 2 workers × 2 cores, 8 GiB executor memory in total; worker containers request 2 CPU / 6Gi, limit 8Gi; `scratch` emptyDir 20Gi |
+| Driver profile (`gdelt-config`) | Request 500m / 4Gi, limit 2 / 6Gi. **Fits only on sjd9** (≈ 0.74 CPU, 4.5 GiB free by requests) |
+| Control database | 0 unfinished operations, canonical owner STOPPED, no `requires_rebuild` |
+| Quotas | CPUs 8 of 12, SSD 240 of 250 GB. No extra node is approved |
+
+**Driver scheduling.** The driver profile requests no ephemeral storage, so the 17Gi worker requests don't block it.
+It must keep its local temporary data small: no shuffle runs on the driver. The driver does read the stage-1
+inventory and Bronze manifests and runs the oracle comparison's collect-free plans.
+
+**Scratch: keep the current configuration; don't reduce it.**
+- At 8Gi, the X3 real-data build (same 96 Bronze slots, chunked full canonical: 82.9 GB shuffle, 39.3 GB spill) evicted the workers 5 times.
+- With the owner-approved 20Gi emptyDir and 17Gi request, the X3 bench peaked at 14.0 GiB of `/work` with no eviction.
+- Locally, M6 Silver is one canonical pass rather than 12, which lowers shuffle. But real data showed a 52× shuffle-to-Bronze ratio, and the two-day Bronze is 2.73 GB.
+- There's no evidence that 8Gi is safe, and lowering the request isn't needed to schedule the driver. **Recommendation: keep the 20Gi emptyDir and 17Gi request for the two-day run, and measure the per-worker peak.**
+
+**Executor memory risk.** The X3 bench executor ran out of memory at the worker's 8Gi limit inside `Gold.compute`.
+Therefore: `oracle_ends = 'watermark'` (one end) for the cloud run, `spark.sql.shuffle.partitions` ≥ 16, and the
+bootstrap as the only Spark application.
+
+**Kafka** is not used by M6. Its 5.5 GB free against a live-retention estimate of at least 13 GB stays a separate
+prerequisite for continuous live operation.
+
+## 7. Two-day dataset (2026-12-10 00:00 → 2026-12-12 00:00 UTC)
+
+| Item | Value (read-only) |
+|---|---|
+| Upstream (master file lists, range read of the tail) | 1,152 of 1,152 files listed; 192 of 192 slots complete; 2.73 GB |
+| Already in GCS Bronze | 576 objects = 96 contiguous complete slots, 2026-12-10 01:45 → 2026-12-11 01:30; one version each; all 576 REGISTERED in the cluster control database |
+| To acquire | 576 files (96 slots: 12-10 00:00–01:30 and 12-11 01:45 → 12-12 00:00), **1.33 GB** |
+| Temporary acquisition storage | Landing on the epoch PVC (7.98 GiB free). The supervisor prunes promoted landing files |
+| Bronze contract | Standard fixed keys, create-only, PostgreSQL registration. The existing 576 versions are reused. A source whose upstream MD5 differs from the registered version becomes a second version and blocks the bootstrap until explicitly resolved |
+| Auditable inventory | A `Coverage` selection `[2026-12-10T00:00Z, 2026-12-12T00:00Z)`, reconciled against Bronze after acquisition. Its revision and the frozen batch manifest are bound into the bootstrap record |
+
+## 8. Cloud replay plan (two days, not executed)
+
+1. **Revision.** Use the commit that contains the M6 code. Build an image on the A1 parent under the packaging rule, push it, verify the pull, and record the digest. No current image contains this code.
+2. **Acquisition.** Run the standard acquisition Job for the 96 missing slots into the fixed Bronze paths. Create the `Coverage` selection, reconcile it, and require 1,152 REGISTERED (or explicitly MISSING) sources.
+3. **Outputs.** Fresh namespaces `m6s_2d_<id>` (Silver) and `m6g_2d_<id>` (Gold) in catalog `iceberg_bprime`, warehouse `gs://gdelt-a9-lake-ebef9616/warehouse`. No `ledger_id` in the first run, so no control-schema migration is needed; the ledger rows come with the handoff work.
+4. **Spec.** `m05-v2`, `m05-v3`, `oracle_ends: 'watermark'`, `partitions: 16`. `BPRIME_EVENT_LOG` on a GCS or PVC path for stage metrics.
+5. **Resources.**
+   - The driver Job uses the existing driver profile (500m / 4Gi), pinned to sjd9, with no ephemeral request and `spark.driver.memory=3g`.
+   - Executors: both workers, 2 cores each.
+   - No other Spark application runs, the incremental stream included.
+6. **Monitoring.** Spark REST stage metrics (shuffle, spill, skew); node ephemeral free space and worker `/work`; container memory; per-stage timings in the record.
+7. **Abort criteria.** Node ephemeral free space below 2 GiB, a worker eviction, or an executor running out of memory. The bootstrap stays non-COMPLETE and resumes on rerun.
+8. **Failure handling.**
+   - **UNRESOLVED operation:** stop and report (finding 2).
+   - **Crash:** after proving the driver is dead, release the owner explicitly, then rerun the same spec.
+   - **Cleanup:** drop the `_work` namespace after COMPLETE. Keep the outputs until reviewed.
+9. **Completion.** The record is COMPLETE with every check passing, and `require_complete` accepts it. Report row counts, receipts, timings, shuffle and spill, the scratch peak, GCS bytes and wall time.
+10. **Scale-up.** Only if the two-day peaks leave headroom: 7 days, then 28 days (≈ 39 GB of Bronze, ≈ 2,688 ends). Size the shuffle from the two-day measurement first. **The two-day run does not demonstrate the 20–100 GB replay objective.**
+
+## 9. Update 2026-12-12: UNRESOLVED reconciliation and source-resolution authorization
+
+**Implemented:**
+- `storage/reconcile.py` and `python -m storage reconcile-operation OP [--apply]`. Proof rules are in the
+  [operations runbook](../../storage/docs/operations.md#reconcile-an-unresolved-silver-operation).
+- `Control.update`, an UPDATE-only write, now used by `Bronze.resolve`.
+- No grant changes and no new role. The global guard, `Silver._step`, the owner protocol and `storage/gold.py` are unchanged.
+
+**How UNRESOLVED arises.** `Silver._step` marks a step RUNNING, executes the receipted SQL and then records the receipt.
+Any exception in between makes the operation UNRESOLVED:
+- an object-store, catalog or executor failure before or during the commit;
+- a failure after the commit: a lost receipt, a failed desired-state check, or a fault hook.
+
+A retry adopts a commit tagged with the operation's snapshot properties (acceptance C08). Without one it refuses.
+That untagged case is the one reconciliation now proves: committed, not committed, or ambiguous.
+
+**Authorization.**
+- **resolve-source:** run by the canonical operator identity, as the CLI and runbook already specified. It previously
+  failed because `Control.put` is an upsert, and PostgreSQL requires INSERT privilege for `INSERT … ON CONFLICT DO
+  UPDATE`; the canonical role has only UPDATE on `sources` by design.
+- **reconcile-operation:** same identity. `--apply` requires the persistent `canonical` owner, which the RLS policy
+  limits to the canonical role.
+
+**Qualification** (`python -m processing.reconcile_local RUN IVY`; evidence `.local-data/reconcile-local-20261212/`):
+**25/25 PASS**. Each case ran in a fresh control database with real Spark, Iceberg (JDBC catalog) and S3, and the
+Silver data and receipts were checked after recovery, not just the operation state.
+
+| Case | Real failure | Result |
+|---|---|---|
+| C1 | The S3 store container was SIGKILLed while `observations` was RUNNING | UNRESOLVED, no receipts. `--apply` refused while the dead writer's owner marker was RUNNING. After release: retry refused ("Unknown commit…"); unrelated work refused by the guard. Classified NOT_COMMITTED; applied → FAILED; guard **still** refused unrelated work; resumed → COMPLETE. Repeated reconciliation a no-op. All 5 Silver tables equal a clean build of the same batch (`logical_digest`, every column; 83,406 observations, 166,612 quarantined); receipts on lineage and equal to the head. Guard lifts only after COMPLETE |
+| C2 | Real `gkg` commit, then the receipt lost | UNRESOLVED without a gkg receipt. The CLI reported COMMITTED, and `--apply` → FAILED. The resume added no gkg snapshot (1 → 1) and no rows; Silver equals the clean build; receipts valid |
+| C3 | Real `events` commit over a non-empty base, then rolled back; then the tagged snapshot expired | Both AMBIGUOUS (off the lineage; then the metadata log shows another current snapshot). Nothing applied, UNRESOLVED kept, resume refused, guard refused unrelated work |
+| C4 | Two registered versions of one source | resolve-source: canonical allowed; ingestion and worker refused (InsufficientPrivilege). Reconcile `--apply` as ingestion refused (RLS on owners) |
+
+Other checks:
+- Proof-rule unit tests: `tests/test_reconcile.py`, 7 OK, including truncated history, a replaced table, two tags,
+  a different input, receipts off the lineage, and records without pre-operation evidence.
+- Red check: disabling the expiry rule is caught.
+- **Not rerun on the commit content.** A rerun of `processing.reconcile_local` stopped before its first check: Bronze is create-only, and the harness writes fixed slot dates (2041-01-01 to 2041-04-01) that the first run already holds, with different archive bytes. Rerunning needs a fresh Bronze bucket or key-derived dates. Since the 25/25 run, `storage/reconcile.py` is byte-identical: its newer file time comes from the red check, which restored a copy taken after the run. The harness changed only its helper import, and its isolated databases no longer create the incremental `stream_batches` table, which no case uses. `tests/test_reconcile.py` passes on the commit content (7 OK). Evidence: `.local-data/c3-verify-20261212/reconcile-run.log`.
+- Default suite, clean environment: **619 OK, 95 skipped**. compileall OK.
+
+**Limits for a GCS run (not verified locally).**
+- The proofs rely on Iceberg's atomic catalog commit and on snapshot properties being part of that commit. Those are
+  catalog properties, the same for `GCSFileIO`, but GCS failure behaviour itself has not been exercised.
+- `NOT_COMMITTED` needs the metadata log to reach back to the operation start; the default
+  `write.metadata.previous-versions-max` is 100. Long-running operations on busy tables can become AMBIGUOUS instead.
+  That is safe but needs escalation.
+- An AMBIGUOUS operation still has no automatic resolution; that is by design.
+- Snapshot expiry must not run on a namespace with an UNRESOLVED operation (runbook rule).
+- Reconciling a bootstrap Silver operation leaves the bootstrap record FAILED. Rerunning the bootstrap spec resumes it;
+  this follows from the C1 path but wasn't run as a separate bootstrap test.
