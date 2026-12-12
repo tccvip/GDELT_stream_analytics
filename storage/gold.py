@@ -13,6 +13,8 @@ from storage.spark import execute, table_identity, committed_step
 from storage import repairs
 
 POLICY = 'm05-v1'
+# ADR-007 §7: window-scoped quality. Opt-in; m05-v1 stays the default legacy policy.
+QUALITY_POLICIES = ('m05-v1', 'm05-v2')
 WIDTHS = (15, 60, 1440)
 OUTPUTS = ('windows', 'baselines', 'bursts')
 
@@ -35,6 +37,63 @@ dimension_kind STRING, dimension STRING, count BIGINT, denominator BIGINT, share
 support BIGINT, expected DOUBLE, excess DOUBLE, lift DOUBLE, score DOUBLE,
 eligibility STRING, rank INT'''
 SCHEMAS = dict(windows=WINDOW_SCHEMA, baselines=BASELINE_SCHEMA, bursts=BURST_SCHEMA)
+
+# Baseline/burst SQL shared by every output contract. The dense rendering is the exact m05-v1
+# text; m05-v3 (window computation §7) only parameterizes the label set and its join.
+BASELINE_SQL = '''WITH labels AS (
+          {labels}
+        ), samples AS (
+          SELECT r.window_end,r.width_minutes,l.dimension_kind,l.dimension,h.window_end training_end,
+          try_divide(coalesce(d.count,0),h.denominator) p
+          FROM m05_requests r {label_join} JOIN m05_document_totals h
+          ON h.width_minutes=r.width_minutes AND h.window_end>=r.window_end-INTERVAL 28 DAYS
+          AND h.window_end<=r.window_end-INTERVAL 1 DAY
+          AND pmod(unix_timestamp(r.window_end)-unix_timestamp(h.window_end),86400)=0
+          LEFT JOIN m05_all_windows d ON d.window_end=h.window_end AND d.width_minutes=h.width_minutes
+          AND d.metric='A03' AND d.dimension_kind=l.dimension_kind AND d.dimension=l.dimension
+          WHERE r.current AND h.source_complete AND h.quality_complete AND h.denominator>0
+          AND h.window_end <= r.window_end - make_interval(0,0,0,0,0,r.width_minutes,0)
+        ) SELECT r.window_end,r.width_minutes,l.dimension_kind,l.dimension,count(s.p) support,
+          avg(s.p) mean_share,stddev_samp(s.p) stddev_share,
+          r.window_end - make_interval(0,0,0,0,0,r.width_minutes,0) training_cutoff,
+          sort_array(collect_set(s.training_end)) training_ends
+          FROM m05_requests r {label_join} LEFT JOIN samples s
+          ON s.window_end=r.window_end AND s.width_minutes=r.width_minutes
+          AND s.dimension_kind=l.dimension_kind AND s.dimension=l.dimension WHERE r.current
+          GROUP BY r.window_end,r.width_minutes,l.dimension_kind,l.dimension'''
+BURST_SQL = '''WITH values AS (
+          SELECT b.*,coalesce(d.count,0) count,t.denominator,
+          try_divide(coalesce(d.count,0),t.denominator) share,
+          t.denominator*b.mean_share expected,coalesce(d.count,0)-t.denominator*b.mean_share excess,
+          t.source_complete AND t.quality_complete eligible
+          FROM m05_baselines b JOIN m05_document_totals t USING(window_end,width_minutes)
+          LEFT JOIN m05_all_windows d ON d.window_end=b.window_end AND d.width_minutes=b.width_minutes
+          AND d.metric='A03' AND d.dimension_kind=b.dimension_kind AND d.dimension=b.dimension
+        ), scored AS (SELECT *,CASE WHEN eligible AND denominator>0 AND support>=7
+          THEN (share-mean_share)/greatest(stddev_share,0.0001) END score,
+          CASE WHEN eligible AND denominator>0 AND support>=7 THEN (share+0.0001)/(mean_share+0.0001)-1 END lift,
+          CASE WHEN NOT eligible THEN 'INCOMPLETE_OR_DEGRADED' WHEN denominator=0 THEN 'NO_DOCUMENTS'
+          WHEN support<7 THEN 'INSUFFICIENT_HISTORY' WHEN count>=10 AND excess>=5 THEN 'RANKED' ELSE 'BELOW_THRESHOLD' END eligibility
+          FROM values)
+          SELECT window_end,width_minutes,dimension_kind,dimension,count,denominator,share,support,
+          expected,excess,lift,score,eligibility,
+          CASE WHEN eligibility='RANKED' THEN cast(sum(CASE WHEN eligibility='RANKED' THEN 1 ELSE 0 END)
+          OVER(PARTITION BY window_end,width_minutes,dimension_kind ORDER BY score DESC,excess DESC,dimension) as int) END rank FROM scored'''
+DENSE_LABELS = ("SELECT DISTINCT dimension_kind,dimension FROM m05_all_windows WHERE metric='A03' AND dimension_kind<>'total'", 'CROSS JOIN labels l')
+# Sparse m05-v3: only labels with a positive current count at their own (E, w).
+SPARSE_LABELS = ("SELECT DISTINCT window_end,width_minutes,dimension_kind,dimension FROM m05_all_windows "
+                 "WHERE metric='A03' AND dimension_kind<>'total' AND count>0",
+                 'JOIN labels l ON l.window_end=r.window_end AND l.width_minutes=r.width_minutes')
+# Counted-row predicates and identities shared by Gold.compute (the oracle) and storage.gold_cells.
+# Aliases: e (events), m (mentions), g (gkg); {events} is the canonical events relation.
+COUNTED_EVENT = "status='VALID'"
+COUNTED_MENTION = """m.collection_id=1 AND m.status='VALID' AND NOT EXISTS
+          (SELECT 1 FROM {events} e WHERE e.event_id=m.event_id AND e.status='DISPUTED')"""
+COUNTED_GKG = "g.status='VALID' AND g.collection_id=1"
+DOC = 'struct({a}.collection_id,{a}.document_identifier)'
+LABEL_KINDS = (('theme', 'themes'), ('person', 'persons'), ('organization', 'organizations'))
+OUTPUT_CONTRACTS = ('dense-v1', 'm05-v3')
+DENSE = 'dense-v1'
 
 
 def utc(value):
@@ -109,11 +168,127 @@ def coverage_rows(ends, as_of, sources, versions, feeds=('main', 'translingual')
     return rows
 
 
-def logical_digest(frame):
-    """Hash sorted SHA-256 logical-row digests; never return large JSON payloads to Python."""
+def output_contract_value(value):
+    if value not in OUTPUT_CONTRACTS:
+        raise ValueError('Unsupported Gold output contract: %r' % (value,))
+    return value
+
+
+def quality_policy_value(value):
+    if value not in QUALITY_POLICIES:
+        raise ValueError('Unsupported Gold quality policy: %r' % (value,))
+    return value
+
+
+def rejected_slots(sources, rejected_versions):
+    """m05-v2 rule (a): map file versions with rejects/quarantine to (dataset, slot).
+
+    ADR-007 §7.5 assumes rejected rows lie inside their source file slot. A version whose
+    slot is not registered cannot be attributed: it degrades its whole dataset
+    (slot None), never fewer windows.
+    """
+    known = {row['id']: (row['source']['dataset'], row['source']['slot']) for row in sources
+             if isinstance(row.get('source'), dict) and row['source'].get('slot')}
+    result = set()
+    for version, dataset in rejected_versions:
+        slot = known.get(version)
+        if slot and dataset in (None, slot[0]):
+            result.add(slot)
+        else:
+            result.update((name, None) for name in ((dataset,) if dataset else ('events', 'mentions', 'gkg')))
+    return result
+
+
+def attribute_slot_quality(coverage, degraded):
+    """Clear quality on windows [E-w, E) whose quarter slots include a degraded (dataset, slot)."""
+    globally = {d for d, slot in degraded if slot is None}
+    result = []
+    for end, width, dataset, missing, complete, quality in coverage:
+        if quality and dataset in globally:
+            quality = False
+        elif quality:
+            start = end - timedelta(minutes=width)
+            quality = not any((dataset, (start + timedelta(minutes=15 * k)).strftime('%Y%m%d%H%M%S')) in degraded
+                              for k in range(width // 15))
+        result.append((end, width, dataset, missing, complete, quality))
+    return result
+
+
+# Sorted row hashes the driver receives per partition: driver memory stays bounded whatever the output size.
+DIGEST_PARTITION_ROWS = 262144
+# Hashes per block an executor sends to the driver (65,536 x 65 bytes = 4.3 MB per block).
+DIGEST_BLOCK_ROWS = 65536
+
+
+def row_hash(columns):
+    """Column expression: SHA-256 (hex) of the canonical JSON of ``columns`` in sorted name order, nulls as null."""
     from pyspark.sql import functions as F
-    values = frame.select(F.sha2(F.to_json(F.struct(*[F.col(c) for c in sorted(frame.columns)]),
-                                   options={'ignoreNullFields': 'false'}), 256).alias('row')).orderBy('row')
+    return F.sha2(F.to_json(F.struct(*[F.col(c) for c in sorted(columns)]), options={'ignoreNullFields': 'false'}), 256)
+
+
+def _row_hashes(frame):
+    """Per-row SHA-256 (hex) of the canonical JSON: columns in sorted name order, nulls written as null."""
+    return frame.select(row_hash(frame.columns).alias('row'))
+
+
+def logical_digest(frame, partition_rows=DIGEST_PARTITION_ROWS, block_rows=DIGEST_BLOCK_ROWS):
+    """(row count, SHA-256 over the sorted per-row hex hashes, each followed by a newline).
+
+    Hash sorted SHA-256 logical-row digests; never return large JSON payloads to Python. The value is
+    identical to logical_digest_reference: order- and partitioning-independent, duplicates counted with
+    multiplicity. Row hashes are computed once (the reference's global sort evaluated the wide projection
+    twice, once for range sampling) and spilled to disk at 64 bytes per row. They are then range-partitioned into
+    ceil(count / partition_rows) sorted partitions. Executors join each partition's hashes, in order, into blocks of
+    at most block_rows lines ("<hex>\\n" each); the driver feeds the blocks to SHA-256 in partition order, one
+    partition at a time. SHA-256 is a streaming hash, so update(b1); update(b2) equals update(b1 + b2): the input
+    bytes are exactly the reference's, block boundaries do not matter. Partition k holds only hashes below those of
+    partition k+1 (range partitioning), and toLocalIterator yields partitions by index, so the concatenation is
+    the global sort. The driver holds one partition's blocks (about partition_rows x 65 bytes) at a time.
+    """
+    from pyspark import StorageLevel
+    hashes = _row_hashes(frame).persist(StorageLevel.DISK_ONLY)
+    try:
+        count = hashes.count()
+        digest, seen = hashlib.sha256(), 0
+        if count:
+            seen = _digest_blocks(_sorted_partitions(hashes, count, partition_rows), digest, block_rows)
+        if seen != count:
+            raise RuntimeError(f'Digest stream returned {seen} of {count} row hashes')
+        return count, digest.hexdigest()
+    finally:
+        hashes.unpersist()
+
+
+def _blocks(rows, block_rows):
+    """Executor side: ordered hashes of one partition -> (lines, '<hex>\\n...') blocks, order kept."""
+    lines = []
+    for row in rows:
+        lines.append(row[0])
+        if len(lines) == block_rows:
+            yield len(lines), '\n'.join(lines) + '\n'
+            lines = []
+    if lines:
+        yield len(lines), '\n'.join(lines) + '\n'
+
+
+def _digest_blocks(ordered, digest, block_rows):
+    """Feed the ordered blocks to ``digest``; returns the number of hashes consumed."""
+    seen = 0
+    blocks = ordered.rdd.mapPartitions(lambda rows: _blocks(rows, block_rows))
+    for lines, block in blocks.toLocalIterator(prefetchPartitions=False):
+        digest.update(block.encode('ascii'))
+        seen += lines
+    return seen
+
+
+def _sorted_partitions(hashes, count, partition_rows):
+    """Globally sorted hashes in ascending partition order, about partition_rows per partition."""
+    return hashes.repartitionByRange(max(1, -(-count // partition_rows)), 'row').sortWithinPartitions('row')
+
+
+def logical_digest_reference(frame):
+    """Previous implementation (one global orderBy; partition size grows with output). Differential tests only."""
+    values = _row_hashes(frame).orderBy('row')
     digest, count = hashlib.sha256(), 0
     for row in values.toLocalIterator():
         digest.update(row.row.encode() + b'\n')
@@ -130,9 +305,17 @@ class Gold:
         self.prefix, self.head_key = 'lake.' + namespace, 'gold:' + namespace
         self.objects = Objects(settings, role='OWNER')
 
-    def compute(self, frames, ends, as_of, generation, coverage):
-        """Spark performs filtering, exact distinct and grouping before bounded result hashing."""
+    def compute(self, frames, ends, as_of, generation, coverage, quality_policy=POLICY, output_contract=DENSE):
+        """Spark performs filtering, exact distinct and grouping before bounded result hashing.
+
+        m05-v2 replaces the population-wide disclosure with ADR-007 §7.2 rules (b) and (c);
+        rule (a) arrives slot-attributed in ``coverage`` (see Gold.run).
+        output_contract 'm05-v3' keeps baseline/burst rows only for labels with a positive current
+        count (window computation §7); windows rows and every formula are unchanged.
+        """
         from pyspark.sql import functions as F
+        quality_policy = quality_policy_value(quality_policy)
+        output_contract = output_contract_value(output_contract)
         all_ends = sorted({end - timedelta(days=k) for end in ends for k in range(29)})
         requests = [(end, width, end in ends) for end in all_ends for width in WIDTHS]
         self.spark.createDataFrame(requests, 'window_end TIMESTAMP, width_minutes INT, current BOOLEAN').createOrReplaceTempView('m05_requests')
@@ -143,14 +326,13 @@ class Gold:
         self.spark.sql('''SELECT r.*, e.* FROM m05_requests r CROSS JOIN m05_events e
           WHERE e.observed_at < r.window_end AND
           e.observed_at >= r.window_end - make_interval(0,0,0,0,0,r.width_minutes,0)''').createOrReplaceTempView('m05_event_rows')
-        self.spark.sql("SELECT * FROM m05_event_rows WHERE status='VALID'").createOrReplaceTempView('m05_e')
-        self.spark.sql('''SELECT r.*, m.*, struct(m.collection_id,m.document_identifier) doc
+        self.spark.sql("SELECT * FROM m05_event_rows WHERE " + COUNTED_EVENT).createOrReplaceTempView('m05_e')
+        self.spark.sql('''SELECT r.*, m.*, ''' + DOC.format(a='m') + ''' doc
           FROM m05_requests r CROSS JOIN m05_mentions m
           WHERE m.observed_at < r.window_end AND m.observed_at >= r.window_end - make_interval(0,0,0,0,0,r.width_minutes,0)
-          AND m.collection_id=1 AND m.status='VALID' AND NOT EXISTS
-          (SELECT 1 FROM m05_events e WHERE e.event_id=m.event_id AND e.status='DISPUTED')''').createOrReplaceTempView('m05_m')
-        self.spark.sql('''SELECT r.*, g.*, struct(g.collection_id,g.document_identifier) doc
-          FROM m05_requests r CROSS JOIN m05_gkg g WHERE g.status='VALID' AND g.collection_id=1
+          AND ''' + COUNTED_MENTION.replace('{events}', 'm05_events')).createOrReplaceTempView('m05_m')
+        self.spark.sql('''SELECT r.*, g.*, ''' + DOC.format(a='g') + ''' doc
+          FROM m05_requests r CROSS JOIN m05_gkg g WHERE ''' + COUNTED_GKG + '''
           AND g.observed_at < r.window_end AND g.observed_at >= r.window_end - make_interval(0,0,0,0,0,r.width_minutes,0)''').createOrReplaceTempView('m05_g')
         self.spark.sql('''SELECT window_end,width_minutes,doc,source_name,document_identifier,
           'theme' dimension_kind,explode(themes) dimension FROM m05_g UNION ALL
@@ -190,68 +372,88 @@ class Gold:
         for kind, column in (('root','event_root_code'),('base','event_base_code'),('action','event_code')):
             queries.append(f"SELECT e.window_end,e.width_minutes,'A02','{kind}',coalesce(e.{column},'UNKNOWN'),count(DISTINCT e.event_id),t.E,try_divide(count(DISTINCT e.event_id),t.E),null,null,null,null,array(),array(),0,true,true,'events_feed_union_v1' FROM m05_e e JOIN m05_totals t USING(window_end,width_minutes) GROUP BY e.window_end,e.width_minutes,e.{column},t.E")
         raw = self.spark.sql(' UNION ALL '.join(queries))
-        raw.createOrReplaceTempView('m05_raw')
-        # Any excluded source rows are disclosed conservatively, even when their timestamp is unavailable.
-        degraded = {name: frames[name].filter("status<>'VALID'").limit(1).count() > 0 for name in ('events','mentions','gkg')}
-        quarantine = frames['quarantine'].limit(1).count() > 0
-        all_windows = self.spark.sql('''SELECT r.* EXCEPT(missing_sources,source_complete,quality_complete),
-          c.missing_sources,c.source_complete,c.quality_complete FROM m05_raw r JOIN m05_coverage c
-          ON r.window_end=c.window_end AND r.width_minutes=c.width_minutes AND c.dataset=
-          CASE r.population WHEN 'events_feed_union_v1' THEN 'events' WHEN 'web_documents_v1' THEN 'gkg' ELSE 'mentions' END''')
-        bad_populations = [population for dataset,population in (('events','events_feed_union_v1'),('mentions','web_mentions_v1'),('gkg','web_documents_v1')) if degraded[dataset] or quarantine or dataset=='mentions' and degraded['events']]
-        all_windows = all_windows.withColumn('quality_complete', F.col('quality_complete') & ~F.col('population').isin(bad_populations))
+        all_windows = self._qualify(raw, frames, quality_policy)
         # Truncate the repeated aggregate/self-join plan in this bounded Spark job.
         # This is local batch materialization, not a streaming checkpoint or recovery authority.
         all_windows = all_windows.localCheckpoint(eager=True)
         all_windows.createOrReplaceTempView('m05_all_windows')
         self.spark.sql("SELECT * FROM m05_all_windows WHERE metric='A03' AND dimension_kind='total'").createOrReplaceTempView('m05_document_totals')
-        # Include genuine zeros for absent labels only in eligible N>0 historical windows.
-        baseline = self.spark.sql('''WITH labels AS (
-          SELECT DISTINCT dimension_kind,dimension FROM m05_all_windows WHERE metric='A03' AND dimension_kind<>'total'
-        ), samples AS (
-          SELECT r.window_end,r.width_minutes,l.dimension_kind,l.dimension,h.window_end training_end,
-          try_divide(coalesce(d.count,0),h.denominator) p
-          FROM m05_requests r CROSS JOIN labels l JOIN m05_document_totals h
-          ON h.width_minutes=r.width_minutes AND h.window_end>=r.window_end-INTERVAL 28 DAYS
-          AND h.window_end<=r.window_end-INTERVAL 1 DAY
-          AND pmod(unix_timestamp(r.window_end)-unix_timestamp(h.window_end),86400)=0
-          LEFT JOIN m05_all_windows d ON d.window_end=h.window_end AND d.width_minutes=h.width_minutes
-          AND d.metric='A03' AND d.dimension_kind=l.dimension_kind AND d.dimension=l.dimension
-          WHERE r.current AND h.source_complete AND h.quality_complete AND h.denominator>0
-          AND h.window_end <= r.window_end - make_interval(0,0,0,0,0,r.width_minutes,0)
-        ) SELECT r.window_end,r.width_minutes,l.dimension_kind,l.dimension,count(s.p) support,
-          avg(s.p) mean_share,stddev_samp(s.p) stddev_share,
-          r.window_end - make_interval(0,0,0,0,0,r.width_minutes,0) training_cutoff,
-          sort_array(collect_set(s.training_end)) training_ends
-          FROM m05_requests r CROSS JOIN labels l LEFT JOIN samples s
-          ON s.window_end=r.window_end AND s.width_minutes=r.width_minutes
-          AND s.dimension_kind=l.dimension_kind AND s.dimension=l.dimension WHERE r.current
-          GROUP BY r.window_end,r.width_minutes,l.dimension_kind,l.dimension''')
-        baseline = baseline.localCheckpoint(eager=True)
-        baseline.createOrReplaceTempView('m05_baselines')
-        bursts = self.spark.sql('''WITH values AS (
-          SELECT b.*,coalesce(d.count,0) count,t.denominator,
-          try_divide(coalesce(d.count,0),t.denominator) share,
-          t.denominator*b.mean_share expected,coalesce(d.count,0)-t.denominator*b.mean_share excess,
-          t.source_complete AND t.quality_complete eligible
-          FROM m05_baselines b JOIN m05_document_totals t USING(window_end,width_minutes)
-          LEFT JOIN m05_all_windows d ON d.window_end=b.window_end AND d.width_minutes=b.width_minutes
-          AND d.metric='A03' AND d.dimension_kind=b.dimension_kind AND d.dimension=b.dimension
-        ), scored AS (SELECT *,CASE WHEN eligible AND denominator>0 AND support>=7
-          THEN (share-mean_share)/greatest(stddev_share,0.0001) END score,
-          CASE WHEN eligible AND denominator>0 AND support>=7 THEN (share+0.0001)/(mean_share+0.0001)-1 END lift,
-          CASE WHEN NOT eligible THEN 'INCOMPLETE_OR_DEGRADED' WHEN denominator=0 THEN 'NO_DOCUMENTS'
-          WHEN support<7 THEN 'INSUFFICIENT_HISTORY' WHEN count>=10 AND excess>=5 THEN 'RANKED' ELSE 'BELOW_THRESHOLD' END eligibility
-          FROM values)
-          SELECT window_end,width_minutes,dimension_kind,dimension,count,denominator,share,support,
-          expected,excess,lift,score,eligibility,
-          CASE WHEN eligibility='RANKED' THEN cast(sum(CASE WHEN eligibility='RANKED' THEN 1 ELSE 0 END)
-          OVER(PARTITION BY window_end,width_minutes,dimension_kind ORDER BY score DESC,excess DESC,dimension) as int) END rank FROM scored''')
+        baseline, bursts = self._baselines_and_bursts(*(DENSE_LABELS if output_contract == DENSE else SPARSE_LABELS))
         current = all_windows.join(self.spark.table('m05_requests').filter('current').select('window_end','width_minutes'), ['window_end','width_minutes'])
         result = dict(windows=current, baselines=baseline, bursts=bursts)
         return {name: frame.withColumn('generation_id', F.lit(generation)).select(*[field.name for field in self.spark.createDataFrame([], SCHEMAS[name]).schema]) for name,frame in result.items()}
 
-    def run(self, ends, as_of, silver_head=None, fault=lambda stage: None, *, selection_id=None, repair=None, owner=None, claim=None):
+    def _qualify(self, raw, frames, quality_policy):
+        """Attach per-population coverage and quality (m05-v1 or m05-v2) to raw window rows.
+
+        Shared by compute() and the replay assembler; requires the m05_requests, m05_coverage and m05_<dataset>
+        views compute() registers.
+        """
+        from pyspark.sql import functions as F
+        raw.createOrReplaceTempView('m05_raw')
+        all_windows = self.spark.sql('''SELECT r.* EXCEPT(missing_sources,source_complete,quality_complete),
+          c.missing_sources,c.source_complete,c.quality_complete FROM m05_raw r JOIN m05_coverage c
+          ON r.window_end=c.window_end AND r.width_minutes=c.width_minutes AND c.dataset=
+          CASE r.population WHEN 'events_feed_union_v1' THEN 'events' WHEN 'web_documents_v1' THEN 'gkg' ELSE 'mentions' END''')
+        if quality_policy == 'm05-v1':
+            # Any excluded source rows are disclosed conservatively, even when their timestamp is unavailable.
+            degraded = {name: frames[name].filter("status<>'VALID'").limit(1).count() > 0 for name in ('events','mentions','gkg')}
+            quarantine = frames['quarantine'].limit(1).count() > 0
+            bad_populations = [population for dataset,population in (('events','events_feed_union_v1'),('mentions','web_mentions_v1'),('gkg','web_documents_v1')) if degraded[dataset] or quarantine or dataset=='mentions' and degraded['events']]
+            all_windows = all_windows.withColumn('quality_complete', F.col('quality_complete') & ~F.col('population').isin(bad_populations))
+        else:
+            # m05-v2 (b): canonical DISPUTED rows by observation quarter, per dataset.
+            # (c): VALID collection-1 mentions referencing a DISPUTED event (the rows the
+            # A04 NOT EXISTS exclusion removes), attributed to the mention's quarter.
+            # A DISPUTED row without an observation time cannot be placed: degrade the dataset everywhere.
+            self.spark.sql('''SELECT 'events' dataset,observed_at FROM m05_events WHERE status='DISPUTED' UNION ALL
+              SELECT 'mentions',observed_at FROM m05_mentions WHERE status='DISPUTED' UNION ALL
+              SELECT 'gkg',observed_at FROM m05_gkg WHERE status='DISPUTED' UNION ALL
+              SELECT 'mentions',m.observed_at FROM m05_mentions m LEFT SEMI JOIN
+                (SELECT event_id FROM m05_events WHERE status='DISPUTED') d ON m.event_id=d.event_id
+              WHERE m.collection_id=1 AND m.status='VALID' ''').createOrReplaceTempView('m05_degraded_rows')
+            self.spark.sql('''SELECT DISTINCT r.window_end,r.width_minutes,d.dataset FROM m05_requests r
+              JOIN m05_degraded_rows d ON d.observed_at IS NULL OR (d.observed_at < r.window_end AND
+              d.observed_at >= r.window_end - make_interval(0,0,0,0,0,r.width_minutes,0))''').createOrReplaceTempView('m05_degraded_windows')
+            all_windows.createOrReplaceTempView('m05_attributed')
+            all_windows = self.spark.sql('''SELECT a.* EXCEPT(quality_complete),
+              a.quality_complete AND d.dataset IS NULL quality_complete FROM m05_attributed a
+              LEFT JOIN m05_degraded_windows d ON d.window_end=a.window_end AND d.width_minutes=a.width_minutes
+              AND d.dataset=CASE a.population WHEN 'events_feed_union_v1' THEN 'events'
+                WHEN 'web_documents_v1' THEN 'gkg' ELSE 'mentions' END''')
+        return all_windows
+
+    def _baselines_and_bursts(self, labels, label_join):
+        """Existing baseline/burst SQL over a label set; requires the views compute() registered."""
+        # Include genuine zeros for absent labels only in eligible N>0 historical windows.
+        baseline = self.spark.sql(BASELINE_SQL.replace('{labels}', labels).replace('{label_join}', label_join))
+        baseline = baseline.localCheckpoint(eager=True)
+        baseline.createOrReplaceTempView('m05_baselines')
+        return baseline, self.spark.sql(BURST_SQL)
+
+    def densify(self, sparse, generation):
+        """Test/reconciliation densifier (window computation §7.4.5).
+
+        Call directly after compute(..., output_contract='m05-v3') in the same session. Omitted rows
+        are regenerated with the same SQL over the dense label set and unioned with the sparse rows.
+        """
+        from pyspark.sql import functions as F
+        dense = self.spark.sql(f"SELECT r.window_end,r.width_minutes,l.dimension_kind,l.dimension FROM m05_requests r "
+                               f"CROSS JOIN ({DENSE_LABELS[0]}) l WHERE r.current").alias('l')
+        present = sparse['baselines'].alias('s')
+        same = [F.col('l.' + k).eqNullSafe(F.col('s.' + k)) for k in ('window_end', 'width_minutes', 'dimension_kind', 'dimension')]
+        dense.join(present, same[0] & same[1] & same[2] & same[3], 'left_anti').createOrReplaceTempView('m05_missing_labels')
+        baseline, bursts = self._baselines_and_bursts('SELECT * FROM m05_missing_labels', SPARSE_LABELS[1])
+        result = dict(sparse)
+        for name, frame in (('baselines', baseline), ('bursts', bursts)):
+            names = [field.name for field in sparse[name].schema]
+            result[name] = sparse[name].unionByName(frame.withColumn('generation_id', F.lit(generation)).select(*names))
+        return result
+
+    def run(self, ends, as_of, silver_head=None, fault=lambda stage: None, *, selection_id=None, repair=None, owner=None, claim=None,
+            quality_policy=POLICY, output_contract=DENSE):
+        quality_policy = quality_policy_value(quality_policy)
+        output_contract = output_contract_value(output_contract)
         ends = sorted(set(aligned(end) for end in ends))
         as_of = utc(as_of)
         if not ends or max(ends)>as_of:
@@ -300,15 +502,26 @@ class Gold:
                                         quality &= bool(not row or row['quality_complete'])
                                 coverage.append((end,width,dataset,missing,missing==0,quality))
                 revision_bindings = repairs.bindings(self.control, silver_head, versions, selection_id)
-                if any(head.get('parser_rejections',{}).values()):
-                    # Match the bounded path's conservative global quarantine quality policy.
-                    coverage=[(e,w,d,m,s,False) for e,w,d,m,s,q in coverage]
-            plan = {'policy': POLICY, 'silver_head': silver_head, 'silver_input': head,
+                if quality_policy == 'm05-v1':
+                    if any(head.get('parser_rejections',{}).values()):
+                        # Match the bounded path's conservative global quarantine quality policy.
+                        coverage=[(e,w,d,m,s,False) for e,w,d,m,s,q in coverage]
+                else:
+                    # m05-v2 (a): parser rejects and quarantined rows degrade only windows containing their slot.
+                    rejected={(v,None) for v,n in head.get('parser_rejections',{}).items() if n}
+                    rejected.update((r.file_version_id,r.dataset) for r in
+                                    frames['quarantine'].select('file_version_id','dataset').distinct().toLocalIterator())
+                    coverage=attribute_slot_quality(coverage,rejected_slots(sources,rejected))
+            # The legacy plan is unchanged; only the opt-in policy alters the policy value (and identity).
+            plan = {'policy': quality_policy, 'silver_head': silver_head, 'silver_input': head,
                     'ends': [e.isoformat() for e in ends], 'as_of': as_of.isoformat(),
                     'namespace': self.namespace, 'artifact_digest': artifact()[1],
                     'selection_id':selection_id, 'source_versions':sorted(versions),
                     'revision_bindings':revision_bindings, 'repair':repair,
                     'coverage': [[e.isoformat(),w,d,m,s,q] for e,w,d,m,s,q in coverage]}
+            if output_contract != DENSE:
+                # Absent for the legacy dense contract, so its plan and generation identity are unchanged.
+                plan['output_contract'] = output_contract
             plan['dependencies']={'current_ends':plan['ends'],
                  'training_ends':sorted({(end-timedelta(days=k)).isoformat() for end in ends for k in range(1,29)}),
                  'corrects_generations':repairs.dependency_inventory(self.control,self.namespace)['generations'] if repair else []}
@@ -333,7 +546,9 @@ class Gold:
             if record['plan']!=plan:
                 raise ValueError('Generation input changed')
             self.control.put('operations',generation,record)
-            outputs = self.compute(frames,ends,as_of,generation,coverage)
+            outputs = (self.compute(frames,ends,as_of,generation,coverage)
+                       if (quality_policy, output_contract) == (POLICY, DENSE)
+                       else self.compute(frames,ends,as_of,generation,coverage,quality_policy,output_contract))
             self.spark.sql('CREATE NAMESPACE IF NOT EXISTS '+self.prefix)
             inventory={}
             for name,frame in outputs.items():

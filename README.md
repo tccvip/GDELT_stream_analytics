@@ -14,7 +14,7 @@ The deployed pipeline runs on GKE with the legacy frozen-epoch model and M09 ope
 - GDELT → Bronze (GCS) → Kafka → one long-running Spark Structured Streaming application → Iceberg Silver/Gold (GCS) → ClickHouse → Grafana;
 - historical backfill runs as Spark batch from Bronze.
 
-It is not implemented yet. Its 120 s p95 latency objective is not yet demonstrated. The B′ design documents are listed in the [documentation index](docs/README.md).
+It is partially implemented, locally only: the M1 analytical core is partially qualified on a laptop ([status](docs/README.md#current-status)). No B′ component is deployed, and the 120 s p95 latency objective is not yet demonstrated. The B′ design documents are listed in the [documentation index](docs/README.md).
 
 ## Phase 1 ingestion
 

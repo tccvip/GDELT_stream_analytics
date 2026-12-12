@@ -2,7 +2,12 @@
 
 **Status:** target design, accepted under [ADR-008](adr/ADR-008-continuous-slot-incremental-spark.md) (A8–A14),
 with quality policy `m05-v2` ([ADR-007 §7](adr/ADR-007-window-scoped-quality.md#7-accepted-policy-m05-v2-2026-12-11-normative)).
-**Not implemented.**
+**Partly implemented, not deployed** (2026-12-12):
+`m05-v2` (`quality_policy`), the `m05-v3` sparse baselines and bursts with the densifier (`output_contract`; window
+rows keep their arrays until M5), the §4 occurrence, gap and cell functions (`storage/gold_cells.py`), and the §5
+endpoint assembler (`storage/gold_assembly.py`, promoted 2026-12-12). M1 is **PARTIALLY QUALIFIED**
+([M1 qualification](../verification/m1_qualification.md)): R1 passed on real data; R5 is incomplete. Not yet built:
+Iceberg persistence of `occ` and cells, serving and streaming integration.
 - Deployed code computes `m05-v1` by bounded full recomputation (`storage/gold.py`).
 - The metric definitions and formulas in the [analytics specification](../project/business_problem.md) and in
   `Gold.compute` are **unchanged**.
