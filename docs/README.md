@@ -13,3 +13,4 @@ Start here. Requirements and architecture decisions are listed in the root [READ
 | Area | State |
 |---|---|
 | B′ M1 analytics (2026-12-12) | **PARTIALLY QUALIFIED**, local only, not deployed. R1 passed on real P11 data. The assembler is promoted to `storage/gold_assembly.py`. R5 was stopped on purpose; open: `m05-v1` endpoints 26–31 and all `m05-v2` endpoints. See the [M1 qualification](verification/m1_qualification.md) |
+| B′ M2 storage: X1 Iceberg on GCS (2026-12-12) | **PASS** on GKE in a scratch bucket and catalog: Workload Identity, merge-on-read, compaction, expiry, restart and concurrency checks; commit p95 1.03 s against the 2 s gate. Four configuration findings for B′ production; F5 is fixed in `storage.spark`. A permanent B′ warehouse passed a smoke test. No production workload uses it. See the [X1 record](verification/x1_gcs_qualification.md) |

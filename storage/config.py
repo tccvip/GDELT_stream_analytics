@@ -33,6 +33,12 @@ PACKAGES = (
     f"org.apache.iceberg:iceberg-aws-bundle:{VERSIONS['iceberg']}",
     f"org.postgresql:postgresql:{VERSIONS['postgresql_jdbc']}",
 )
+# B′ (X1): GCSFileIO is in the Iceberg Spark runtime; the bundle supplies the Google client libraries.
+# It is loaded from a pinned file through spark.jars, never spark.jars.packages: PySpark puts package
+# JARs on the Python path, and the bundle's proto-only top-level grpc/ directory then imports as an
+# empty namespace package that breaks the Python Google client (X1 finding F5).
+GCP_PACKAGE = f"org.apache.iceberg:iceberg-gcp-bundle:{VERSIONS['iceberg']}"
+GCP_BUNDLE_SHA256 = '8ca80292913a5868ccad3d87dc9b1f27aedfe25dd90ec1bcf2b0cc98cf5ee286'
 BUILD_PROFILE = (f"spark-{VERSIONS['spark']}-scala-{SCALA_BINARY}"
                  f"-iceberg-{VERSIONS['iceberg']}-jdbc-{VERSIONS['postgresql_jdbc']}")
 
@@ -107,8 +113,8 @@ class Settings:
     def __post_init__(self):
         if not re.fullmatch(r'[a-z][a-z0-9_]{0,47}', self.namespace):
             raise ValueError('Namespace must be a lowercase SQL identifier')
-        if not self.warehouse.startswith('s3://'):
-            raise ValueError('An S3 warehouse is required; no local fallback')
+        if not self.warehouse.startswith(('s3://', 'gs://')):
+            raise ValueError('An S3 or GCS warehouse is required; no local fallback')
         if self.bronze_scheme not in ('s3', 'gs'):
             raise ValueError('Bronze scheme must be s3 or gs')
 

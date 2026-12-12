@@ -376,7 +376,7 @@ def supervise(arguments,root='/work/acquisition',factory=None):
 
 
 def main(argv=None):
-    p=argparse.ArgumentParser();p.add_argument('mode',choices=['spark-master','spark-worker','initialize','health','driver','recover','ingestion','stage-contract','probe','prepare','serving','reference','verify','telemetry'])
+    p=argparse.ArgumentParser();p.add_argument('mode',choices=['spark-master','spark-worker','initialize','health','driver','recover','ingestion','stage-contract','probe','prepare','serving','reference','verify','telemetry','lake'])
     p.add_argument('arguments',nargs=argparse.REMAINDER);args=p.parse_args(argv)
     try:
         c=load(os.environ['GDELT_CONFIG'])
@@ -391,6 +391,10 @@ def main(argv=None):
                      '--host',os.environ['POD_IP'],'--port','7077' if cls=='Master' else '7078']
             if cls=='Worker':command+=['--cores','2','--memory','4g',f'spark://spark-master.{domain}:7077']
             os.execv(command[0],command)
+        elif args.mode=='lake':
+            # B′ X1: Iceberg-on-GCS qualification in an approved scratch catalog/bucket only.
+            from .qualify_lake import main as lake
+            lake([a for a in args.arguments if a!='--'])
         elif args.mode=='telemetry':
             # M09: read-only evidence collection into gdelt_ops (setup needs the admin role).
             from .telemetry import main as telemetry
