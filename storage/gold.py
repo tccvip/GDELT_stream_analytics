@@ -5,7 +5,7 @@ import json
 import math
 import re
 
-from storage.control import now, canonical
+from storage.control import FINISHED, now, canonical
 from storage.manifests import artifact, identity, serialize, sha256, verify_manifest
 from storage.objects import Objects
 from storage.silver import Silver
@@ -468,7 +468,7 @@ class Gold:
             if work.get('completed_revision')==repair['revision']:
                 return self.control.get('operations',work['generation_id'])
         with canonical(self.control, owner):
-            if any(r['state']!='COMPLETE' and r.get('kind')!='gold-generation' for r in self.control.rows('operations')):
+            if any(r['state'] not in FINISHED and r.get('kind')!='gold-generation' for r in self.control.rows('operations')):
                 raise RuntimeError('Reconcile unfinished Silver operations before Gold')
             head,frames = Silver(self.settings,self.bronze,self.spark).read_head(silver_head)
             batch = self.control.get('operations',head['operation_id'])['batch_id']
@@ -534,7 +534,7 @@ class Gold:
                 # representation on first execution and receipt recovery.
                 plan['claim']=json.loads(serialize(claim))
             generation = identity('gold-generation-v1',plan)
-            if any(r['state']!='COMPLETE' and r['id']!=generation for r in self.control.rows('operations')):
+            if any(r['state'] not in FINISHED and r['id']!=generation for r in self.control.rows('operations')):
                 raise RuntimeError('Reconcile unfinished canonical generation before starting another')
             record = self.control.get('operations',generation)
             if record and record['state']=='COMPLETE':

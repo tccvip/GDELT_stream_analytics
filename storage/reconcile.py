@@ -131,3 +131,99 @@ def reconcile(spark, control, operation, *, apply=False):
                 control.put('operations', operation, record)
                 applied = True
     return {'operation': operation, 'outcome': outcome, 'reasons': reasons, 'applied': applied}
+
+
+# -- Retirement of a never-started operation ----------------------------------------------------------------------
+# A PENDING operation whose input batch can no longer be processed (e.g. frozen with code that is no longer deployed)
+# blocks all canonical work forever: `reconcile` handles only UNRESOLVED steps, and FAILED is still unfinished. It can
+# be retired only if durable evidence shows it never started and never committed:
+#   - state PENDING, no receipts, no active step (`Silver._step` marks a step RUNNING before executing anything);
+#   - every table in `base_snapshots` is the same table (UUID) at its pre-operation snapshot;
+#   - no snapshot anywhere carries `m04.operation` = this operation;
+#   - each table's metadata log, reaching back to before the operation was created, never showed another current
+#     snapshot since then.
+# Applying holds the persistent `canonical` owner, re-reads all evidence, and only moves PENDING -> RETIRED with the
+# evidence and a stated reason. RETIRED is terminal (`storage.control.FINISHED`): never reprocessed, nothing deleted.
+
+def retire_evidence(spark, record):
+    """Read-only Iceberg metadata for every table the operation recorded a pre-operation snapshot for."""
+    from storage.spark import table_identity
+    namespace, base = record.get('namespace'), record.get('base_snapshots') or {}
+    if not namespace or not base:
+        return {'available': False, 'reason': 'record lacks namespace or base_snapshots'}
+    tables = {}
+    for name in sorted(base):
+        table = f'lake.{namespace}.{name}'
+        ident = table_identity(spark, table)
+        tagged = [r['snapshot_id'] for r in spark.sql(f'SELECT snapshot_id, summary FROM {table}.snapshots').collect()
+                  if r['summary'].get('m04.operation') == record['id']]
+        log = [{'at_ms': r['at_ms'], 'snapshot_id': r['latest_snapshot_id']} for r in spark.sql(
+            f'SELECT unix_millis(timestamp) at_ms, latest_snapshot_id FROM {table}.metadata_log_entries '
+            f'ORDER BY timestamp').collect()]
+        tables[name] = {'table': table, 'table_uuid': ident['table_uuid'], 'current': ident['snapshot_id'],
+                        'tagged': tagged, 'metadata_log': log}
+    return {'available': True, 'tables': tables}
+
+
+def classify_retire(record, ev):
+    """Pure rules: ('RETIREABLE' | 'NOT_RETIREABLE', reasons)."""
+    reasons = []
+    if record.get('state') != 'PENDING':
+        reasons.append(f"state is {record.get('state')}, not PENDING")
+    if record.get('receipts'):
+        reasons.append(f"receipts exist: {sorted(record['receipts'])}")
+    if record.get('active_step'):
+        reasons.append(f"a step was started: {record['active_step']}")
+    if 'created_at' not in record:
+        reasons.append('no creation time recorded')
+    if reasons:
+        return 'NOT_RETIREABLE', reasons
+    if not ev.get('available'):
+        return 'NOT_RETIREABLE', ['insufficient evidence: ' + ev.get('reason', 'unavailable')]
+    base = record['base_snapshots']
+    if set(ev['tables']) != set(base):
+        return 'NOT_RETIREABLE', ['evidence does not cover every pre-operation table']
+    start = millis(record['created_at'])
+    for name, t in sorted(ev['tables'].items()):
+        if t['table_uuid'] != base[name]['table_uuid']:
+            reasons.append(f'{name}: table was replaced (UUID differs)')
+        if t['current'] != base[name]['snapshot_id']:
+            reasons.append(f'{name}: current snapshot differs from the pre-operation snapshot')
+        if t['tagged']:
+            reasons.append(f"{name}: snapshots carry this operation: {t['tagged'][:3]}")
+        log = t['metadata_log']
+        if not log or log[0]['at_ms'] > start:
+            reasons.append(f'{name}: metadata log does not reach back to the operation start')
+        elif any(e['at_ms'] >= start and e['snapshot_id'] != base[name]['snapshot_id'] for e in log):
+            reasons.append(f'{name}: another snapshot was current after the operation started')
+    if reasons:
+        return 'NOT_RETIREABLE', reasons
+    return 'RETIREABLE', ['never started: no receipts or active step, every table unchanged since the operation began']
+
+
+def retire(spark, control, operation, *, reason, apply=False):
+    """Report (default) or apply PENDING -> RETIRED. Apply holds the canonical owner and re-reads all evidence."""
+    if not reason or not reason.strip():
+        raise ValueError('A retirement reason is required')
+    record = control.get('operations', operation)
+    if record is None:
+        raise ValueError('Unknown operation')
+    if not apply:
+        outcome, reasons = classify_retire(record, retire_evidence(spark, record) if record.get('state') == 'PENDING' else {})
+        return {'operation': operation, 'outcome': outcome, 'reasons': reasons, 'applied': False}
+    with control.owner('canonical'):
+        record = control.get('operations', operation)
+        ev = retire_evidence(spark, record) if record.get('state') == 'PENDING' else {}
+        outcome, reasons = classify_retire(record, ev)
+        applied = False
+        if outcome == 'RETIREABLE':
+            with control.transaction():
+                if control.get('operations', operation) != record:
+                    raise RuntimeError('Operation changed during retirement; nothing applied')
+                record.update(state='RETIRED', retired={
+                    'at': now(), 'reason': reason.strip(), 'reasons': reasons,
+                    'evidence': {n: {k: t[k] for k in ('table', 'table_uuid', 'current', 'tagged')}
+                                 for n, t in ev['tables'].items()}})
+                control.put('operations', operation, record)
+                applied = True
+    return {'operation': operation, 'outcome': outcome, 'reasons': reasons, 'applied': applied}

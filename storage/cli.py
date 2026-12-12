@@ -137,6 +137,11 @@ def main(argv=None):
     reconcile_op.add_argument('operation')
     reconcile_op.add_argument('--apply', action='store_true',
                               help='Move a proven COMMITTED/NOT_COMMITTED step to the retryable FAILED state')
+    retire_op = sub.add_parser('retire-operation', help='Retire a never-started PENDING Silver operation on Iceberg '
+                               'evidence; report only unless --apply (canonical owner must be STOPPED)')
+    retire_op.add_argument('operation')
+    retire_op.add_argument('--reason', required=True)
+    retire_op.add_argument('--apply', action='store_true', help='Move a proven never-started PENDING operation to RETIRED')
     gold = sub.add_parser('gold', help='Compute and accept bounded Gold windows/baselines from pinned Silver')
     gold.add_argument('--ends', nargs='+', required=True, help='Quarter-hour-aligned ISO timestamps with UTC offset')
     gold.add_argument('--as-of', required=True, help='Explicit information-availability clock with UTC offset')
@@ -156,7 +161,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     control_role = None
     if args.command in ('ingest', 'rebuild', 'activate-rebuild', 'resolve-source', 'gold', 'inspect-gold', 'repair-plan', 'repair-run',
-                        'reconcile-operation'):
+                        'reconcile-operation', 'retire-operation'):
         control_role = 'CANONICAL'
     elif args.command in ('promote', 'freeze', 'publish', 'coverage-plan', 'coverage-record', 'coverage-reconcile'):
         control_role = 'INGESTION'
@@ -259,6 +264,14 @@ def main(argv=None):
                 spark = session(settings, options={'spark.sql.catalog.lake.cache-enabled': 'false'})
                 try:
                     result = reconcile(spark, ctl, args.operation, apply=args.apply)
+                finally:
+                    spark.stop()
+            elif args.command == 'retire-operation':
+                from storage.reconcile import retire
+                from storage.spark import session
+                spark = session(settings, options={'spark.sql.catalog.lake.cache-enabled': 'false'})
+                try:
+                    result = retire(spark, ctl, args.operation, reason=args.reason, apply=args.apply)
                 finally:
                     spark.stop()
             elif args.command in ('gold', 'inspect-gold', 'repair-run'):

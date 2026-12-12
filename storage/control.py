@@ -6,6 +6,10 @@ from pathlib import Path
 import uuid
 from storage.local import now
 
+# Operation states that no longer block new canonical work. RETIRED: a never-started operation retired on evidence
+# (storage/reconcile.py `retire`); it committed nothing and is kept, not deleted, for audit.
+FINISHED = ('COMPLETE', 'RETIRED')
+
 TABLES = ('sources', 'batches', 'publications', 'operations', 'heads', 'owners', 'dirty', 'selections', 'coverage', 'repairs')
 
 

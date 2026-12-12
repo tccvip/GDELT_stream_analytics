@@ -3,7 +3,7 @@ from datetime import datetime
 from dataclasses import replace
 import json
 
-from storage.control import now, canonical
+from storage.control import FINISHED, now, canonical
 from storage.manifests import artifact, identity
 from storage.normalize import normalize, POLICY
 from storage.spark import execute, table_identity, committed_step
@@ -52,7 +52,7 @@ def activate_rebuild(control, bronze, candidate_namespace, expected_operation):
         candidate_batch = bronze.load_batch(candidate_operation['batch_id'])
         for source in candidate_batch['sources']:
             bronze.registered(source['file_version_id'])
-        if any(r['state'] != 'COMPLETE' for r in control.rows('operations')):
+        if any(r['state'] not in FINISHED for r in control.rows('operations')):
             raise RuntimeError('Unresolved canonical operation')
         result = {**candidate, 'namespace': candidate_namespace,
                   'previous': current, 'id': 'active-silver'}
@@ -242,7 +242,7 @@ class Silver:
                 raise
             with canonical(self.control, owner):
                 unfinished = [r for r in self.control.rows('operations')
-                              if r.get('state') != 'COMPLETE' and r['id'] != operation]
+                              if r.get('state') not in FINISHED and r['id'] != operation]
                 if unfinished:
                     raise RuntimeError('Another canonical operation is unfinished; reconcile it first')
                 self.initialize()
@@ -274,6 +274,13 @@ class Silver:
                             ON i.row_id=t.row_id WHERE i.{predicate}''').limit(1).count() == 0
                         self._step(operation, name, sql, expected, fault)
                         fault(name)
+                    # Last use of the input rows: the canonical datasets below read the committed observations.
+                    # Collect the stream input's versions now, then release the cached input before the canonical
+                    # MERGEs, where scratch peaks (cached input + desired frames + their shuffles).
+                    input_versions = (None if input_plan['kind'] == 'archive' else
+                                      {r.file_version_id for r in incoming.select('file_version_id').distinct().collect()})
+                    self.spark.catalog.dropTempView('m04_incoming')
+                    incoming.unpersist()
                     for name in DATASETS:
                         # Full canonical relation is intentionally the correctness reference first.
                         # Equality compares complete payload, not hash alone, across all dates/feeds.
@@ -322,7 +329,7 @@ class Silver:
                                 'receipts': record['receipts'], 'batch_id': batch_id})
                         previous_head=self.control.get('heads',self.settings.namespace)
                         source_versions=sorted((set(manifest['versions']) if input_plan['kind']=='archive' else
-                            {r.file_version_id for r in incoming.select('file_version_id').distinct().collect()})|
+                            input_versions)|
                             set((previous_head or {}).get('source_versions',[])))
                         self.control.put('heads', self.settings.namespace, {'id': self.settings.namespace,
                             'operation_id': operation, 'snapshot_vector': record['receipts'],
