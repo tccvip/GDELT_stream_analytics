@@ -6,10 +6,105 @@ The [verification report](phase4-verification.md) owns actual results and limita
 the [operations guide](../operations/phase4.md) owns execution commands. No M09/M10
 completion or multi-node claim follows from this local phase.
 
+> **Architecture status (2026-12-11).**
+> - The sections after the B′ contract below describe the **implemented legacy** M07/M08: one release per Gold
+>   generation, embedded `sources` / `evidence` arrays and dense outputs (`m05-v1`).
+> - That contract is superseded as the target by the B′ serving contract that immediately follows
+>   ([ADR-008](../architecture/adr/ADR-008-continuous-slot-incremental-spark.md) A12–A14). The B′ contract is not
+>   implemented yet.
+> - The legacy sections stay authoritative for the running attempt-9 deployment until cutover.
+
+## B′ target serving contract (`m05-v3`)
+
+### Model
+
+There is one complete **revision** per endpoint `(scope, window_end, width_minutes)`. The 15 min, 1 h and 24 h
+results are revised and released independently.
+
+| ClickHouse object | Key | Content |
+|---|---|---|
+| `windows`, `baselines`, `bursts` | `(scope, window_end, width_minutes, revision, …)`, partitioned by `toYYYYMMDD(window_end)` | Gold `m05-v3` rows. No URL or source arrays. Sparse baselines and bursts ([window computation §7](../architecture/window_computation.md#7-sparse-baselines-and-bursts-output-contract-m05-v3-a10-d2)) |
+| `evidence` | `(scope, q, qrev, family, kind, label, collection_id, document_identifier, source_name)` | Distinct per-quarter document references. Each quarter revision is inserted once |
+| `releases` | `(scope, window_end, width_minutes, revision)` | `gold_snapshot`, `release_seq` (the Gold snapshot sequence number, monotonic), `row_counts` per table, `quarter_revs Array(Tuple(q, qrev))`, `released_at` |
+| `released_windows`, `released_baselines`, `released_bursts`, `released_evidence` (views) | — | Each joins `(scope, E, w)` to its release with the greatest `release_seq`. Evidence is restricted to that release's `quarter_revs` |
+
+### Revision identity
+
+`revision = hash(scope, window_end, width_minutes, gold_snapshot_id, attempt)`. This is deterministic and retry-safe.
+`attempt` starts at 0 and increments only when a previous attempt's rows are found partial.
+
+### Publication sequence
+
+This runs inside the streaming batch, after the Gold Iceberg commit:
+
+1. Insert the missing evidence quarter revisions.
+2. Insert the complete `windows`, `baselines` and `bursts` rows of the revision. Use the existing RowBinary encoder,
+   with **one INSERT per table per revision where it fits** (`max_insert_block_size`). Chunks are batched in units of
+   at least 100k rows, not the legacy 2,000-row default, to avoid excessive parts. Inserts are synchronous
+   (`async_insert=0`).
+3. Verify the expected row counts with `count() … WHERE revision = r` per table. Expected counts come from the Gold
+   revision.
+4. Insert the release row.
+5. Grafana reads only the `released_*` views.
+
+### Guarantees
+
+| Property | Status |
+|---|---|
+| A single INSERT block, and the release row | Atomic |
+| Cross-table transaction | **Not claimed** |
+| A whole revision | **Release-gated logical atomic visibility.** Rows of an unreleased revision are never read |
+| Partial or failed revision | Invisible. The retry uses `attempt + 1`. Orphans are removed by off-path clean-up |
+| Rows missing from a new revision | Can't stay visible: the views select only the latest release's revision, so rows of older revisions are never read. No tombstones are needed |
+| Repeated release insertion | Harmless. Selection is by `release_seq` and is idempotent |
+| Panels spanning several endpoints | May show different endpoint revisions (per-endpoint consistency only) |
+| Two queries in one dashboard | No shared snapshot |
+
+### Dashboard query contract
+
+- Every analytical panel queries `released_*` views only.
+- The A03 and A04 `sources` / `evidence` columns move to a **document drill-down panel** for the selected label or
+  event, which reads `released_evidence`. It reconstructs distinct `(collection_id, document_identifier)` across the
+  release's pinned quarters. Its distinct count equals the released `count`
+  ([window computation §6](../architecture/window_computation.md#6-document-evidence-a14-d1)).
+- Grafana never recomputes metrics.
+
+### Capacity and acceptance
+
+All of these are **unverified targets**.
+
+**Measured legacy size.** One livea endpoint, with about 2 h of data and no history, had about:
+- 179k window rows;
+- 214k baseline rows;
+- 214k burst rows (dense, all three widths together);
+- 156 MiB of embedded URL lists.
+
+**`m05-v3` sizes have not been measured.** Remeasure after removing the arrays and dense zero rows. Report rows and
+bytes **per table, per width and per complete endpoint revision**. There is no assumed total such as 250k rows.
+
+**Targets:**
+- endpoint publication (steps 1–4) p95 ≤ 5 s, per width;
+- released-view panel query p95 ≤ 2 s;
+- no unreleased rows visible during partial publication (kill-during-insert probes);
+- fewer than 300 active parts per partition.
+
+**Bytes per day** must be measured before deciding ClickHouse retention and PVC sizing (the PVC is 10 Gi today).
+
+**Clean-up** of superseded and orphaned revisions, and TTL retention, run off the critical path.
+
+### Required tests (R4)
+
+- An unreleased revision is invisible.
+- A new revision hides the rows of the old one.
+- A partial insert is followed by `attempt + 1`.
+- A duplicate release is idempotent.
+- The views never mix revisions within one `(scope, E, w)`.
+- The drill-down distinct count equals the released count.
+
 ## Scope and integration contract
 
 The accepted [architecture](../architecture/adr/ADR-001-spark-hybrid-baseline.md),
-[publication protocol](../architecture/data_flow.md#commit-and-publication-protocol),
+[publication protocol](../architecture/data_flow.md#12-legacy-frozen-epoch-path-migration-and-experiments-only),
 [module ownership](../architecture/component_responsibilities.md) and
 [A01–A07 catalogue](../project/business_problem.md) remain authoritative.
 

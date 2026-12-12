@@ -1,7 +1,17 @@
 # ADR-003: Kubernetes deployment with explicit frozen epochs
 
-- Status: **Accepted** (2026-12-09). The original proposal text below is unchanged;
-  the heading "Proposed decision" is kept for history.
+- Status: **Superseded as the live processing model** by
+  [ADR-008](ADR-008-continuous-slot-incremental-spark.md) (2026-12-11). Accepted 2026-12-09.
+  - **No longer normative for live processing:**
+    - frozen cumulative epochs;
+    - per-epoch Silver namespaces;
+    - the epoch chain of manual Jobs;
+    - in-line reference rebuilds;
+    - whole-generation serving.
+  - Frozen epochs stay available for migration, experiments and the legacy attempt-9 deployment until B′ passes
+    qualification (ADR-008 A2).
+  - **Still valid as deployment facts:** GKE, Spark Standalone on Kubernetes, and Amendment 1 (guarded image update).
+  - The original text below is unchanged, and the heading "Proposed decision" is kept for history.
 - Date: 2026-12-04 (proposed); 2026-12-09 (accepted).
 - Decision owner: project owner/user.
 - Approval evidence: in the 2026-12-07/08 sessions the owner approved cloud provisioning

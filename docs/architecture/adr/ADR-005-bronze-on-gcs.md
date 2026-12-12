@@ -1,6 +1,12 @@
 # ADR-005: Bronze archives and manifests on Google Cloud Storage (hybrid storage)
 
-- Status: **Proposed**. Not approved, not deployed.
+- Status: **Accepted** (2026-12-11), through [ADR-008](ADR-008-continuous-slot-incremental-spark.md). ADR-008 makes GCS
+  the target store for Bronze, Silver and Gold.
+  - History: this ADR was still Proposed when attempt 9 deployed Bronze on GCS with Workload Identity (2026-12-10).
+    That discrepancy is recorded here, not hidden.
+  - The original "Proposed. Not approved, not deployed." status text below this list is retained for history.
+  - Iceberg Silver/Gold on GCS is a separate decision (ADR-008 A15). It is accepted subject to qualification.
+- Original status: **Proposed**. Not approved, not deployed.
 - Date: 2026-12-10.
 - Decision owner: project owner/user.
 - Origin: the owner-requested storage architecture review recommended a hybrid. The owner

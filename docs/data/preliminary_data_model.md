@@ -54,6 +54,8 @@ Only fully acknowledged publication batches advance a contiguous accepted-row ch
 
 ## Logical tables and grains
 
+This table records the Candidate A / legacy logical model. Rows for control window ownership, control publications and future 15m cells describe the legacy frozen-epoch design. The B′ target tables are in [B′ layer contracts](#b-layer-contracts-target).
+
 | Layer / table | Grain and proposed identity | Principal attributes |
 | --- | --- | --- |
 | Bronze source objects | Original compressed file, keyed by dataset/feed/date/name/checksum | Original bytes, source URL, checksum, byte length, discovery/download times |
@@ -167,8 +169,32 @@ Action location, actor affiliation and document-mentioned countries must have di
 
 Candidate A uses Parquet-backed Iceberg for Silver and Gold. The approved Phase 2 [layout hypotheses and schema/retention contracts](../../storage/docs/data-contracts.md#partitioning-and-schema-evolution) refine the initial direction: Silver by relevant observation day, Gold by window-end day, and small baselines initially unpartitioned with width/slot retained as columns. Implementation and layout measurements remain pending. Candidate B uses immutable Parquet generations and explicit committed manifests. Do not partition by high-cardinality entities or by every 15-minute window. File-size targets such as 128–256 MiB are tuning hypotheses; sparse partitions need not reach them.
 
-Publish complete metric/window generations of absolute values, including zero/empty-window metadata, not additive retries. A publication chooses one authority for that whole window, so removing a dimension in a corrected generation cannot leave a stale row visible. Only the canonical commit owner may accept a staged candidate after epoch/revision checks; Gold object existence is insufficient. The serving reader selects the highest authorized activation sequence, then one publication's rows. It must not take the maximum count, mix generations, or sum every stored version. The [commit protocol](../architecture/data_flow.md#commit-and-publication-protocol) defines retry and incomplete/stale-generation rejection.
+**Legacy `m05-v1` publication (superseded by endpoint revisions under `m05-v3`, see [B′ layer contracts](#b-layer-contracts-target)):** publish complete metric/window generations of absolute values, including zero/empty-window metadata, not additive retries. A publication chooses one authority for that whole window, so removing a dimension in a corrected generation cannot leave a stale row visible. Only the canonical commit owner may accept a staged candidate after epoch/revision checks; Gold object existence is insufficient. The serving reader selects the highest authorized activation sequence, then one publication's rows. It must not take the maximum count, mix generations, or sum every stored version. The [commit protocol](../architecture/data_flow.md#12-legacy-frozen-epoch-path-migration-and-experiments-only) defines retry and incomplete/stale-generation rejection.
 
-Future 15m-cell scalar counts are additive only where identities cannot occur in multiple cells under the same metric. Rolling document and event-document distinct counts require exact membership union across 1/4/96 coherent cells, including denominator membership. See the [optimization contract](../architecture/window_computation.md#optimization-stages-after-the-initial-baseline); no scalar-sum shortcut is approved.
+Under B′, exact rolling distinct counts use the per-quarter occurrence and gap algorithm in [window computation](../architecture/window_computation.md#4-exact-distinct-counting-the-gap-algorithm-a9). Scalar sums are used only for metrics proven additive (distinct `event_id`).
 
 Version envelopes, parsers, taxonomy/country maps, metric definitions and baseline rules. Preserve additive compatibility where possible; incompatible changes create a new generation with replay and explicit review. See [data flow](../architecture/data_flow.md) for recovery and authority transitions.
+
+## B′ layer contracts (target)
+
+These contracts are accepted under [ADR-008](../architecture/adr/ADR-008-continuous-slot-incremental-spark.md) and are
+**not implemented**. Identities and parsing rules above (ADR-004) are unchanged.
+
+| Layer | Table | Grain / identity | Partitioning | Notes |
+| --- | --- | --- | --- | --- |
+| Bronze | Source objects + manifests | Original ZIP per source version (`file_version_id`) | GCS create-only objects | [ADR-005](../architecture/adr/ADR-005-bronze-on-gcs.md); immutable |
+| Control | Slot ledger | Source version `v = (dataset, feed, slot, file_version_id)` | PostgreSQL | State, `expected_records`, per-topic/partition offset ranges, consumed counts ([data flow §3](../architecture/data_flow.md#3-slot-ledger-and-kafka-completion-markers)) |
+| Silver | `observations` | `row_id` (deterministic occurrence) | Key-derived locator | Insert-only; deduplicated on `row_id` |
+| Silver | `quarantine` | `row_id` + reason | Ingestion day | Feeds reject accounting and `m05-v2` rule (a) |
+| Silver | Canonical `events` / `mentions` / `gkg` | `business_key` (events `str(event_id)`; mentions `identity('mention-v1', equality)`; GKG `identity('gkg-v2', record_id, collection_id, document_identifier)`) | Locator: `truncate(event_id, 1e6)` / `days(observed_at)` / GKG record-ID date prefix | Key-scoped canonical with merge-on-read ([data flow §4](../architecture/data_flow.md#4-incremental-silver)) |
+| Gold | `occ` | `(q, family, kind, label, item)`; `doc = struct(collection_id, document_identifier)` | `days(q)` | Counting identity only; 48 h retention |
+| Gold | `evidence` | `(q, qrev, family, kind, label, collection_id, document_identifier, source_name)` | `days(q)` | Provenance for drill-down; `source_name` is never a counting identity |
+| Gold | `cells_distinct` / `cells_events` | `(q, family, kind, label, gap)` / `(q, kind, dim)` and coordinates | `days(q)` | Recomputed per quarter |
+| Gold | `windows` | `(window_end, width_minutes, metric, dimension_kind, dimension, revision)` | `days(window_end)` | `m05-v3`: no `sources` / `evidence` arrays; positive counts only |
+| Gold | `baselines` / `bursts` | `(window_end, width_minutes, dimension_kind, dimension, revision)` | `days(window_end)` | `m05-v3` sparse: labels with `count_E > 0` only ([window computation §7](../architecture/window_computation.md#7-sparse-baselines-and-bursts-output-contract-m05-v3-a10-d2)) |
+| Serving | ClickHouse revisions, `evidence`, `releases`, `released_*` views | `(scope, window_end, width_minutes, revision)` | `toYYYYMMDD(window_end)` | [Serving contract](../modules/phase4.md#b-target-serving-contract-m05-v3) |
+
+Policy versions:
+- `m05-v1`: formulas, unchanged;
+- `m05-v2`: window-scoped quality ([ADR-007 §7](../architecture/adr/ADR-007-window-scoped-quality.md#7-accepted-policy-m05-v2-2026-12-11-normative));
+- `m05-v3`: output and serving contract.

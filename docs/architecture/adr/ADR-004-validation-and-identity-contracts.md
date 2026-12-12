@@ -2,6 +2,11 @@
 
 - Status: **Accepted (direction); implemented** in `9ae3ffe` (2026-12-09) and executed live
   in Stage B attempt 8 ([record](../../verification/stage_a_foundation.md#attempts-78-adr-004-implementation-and-b1b4--2026-12-09)).
+- Amended by [ADR-008](ADR-008-continuous-slot-incremental-spark.md) (2026-12-11).
+  - Source-row accounting and the GKG identity (`gkg-v2`: record ID, collection, document) are **unchanged**. B′
+    depends on them.
+  - The bounded B3 reference leaves the freshness path. It becomes a periodic, off-path reconciliation oracle
+    (ADR-008 A3/A18) with the same accounting checks.
 - Date: 2026-12-09.
 - Decision owner: project owner/user.
 - Approval evidence: owner message of 2026-12-09: "I approve the direction of all three

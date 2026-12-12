@@ -1,6 +1,20 @@
 # ADR-006: True incremental Gold computation (M05/M06)
 
-**Status:** Proposed, 2026-12-10. Not approved; nothing is implemented. Requires separate review.
+**Status (2026-12-11):** **Option A accepted for the legacy frozen-epoch path only.** It is implemented as
+"Gold once per epoch". **Options B, C and D are superseded** by
+[ADR-008](ADR-008-continuous-slot-incremental-spark.md) (A8–A13).
+
+B′ doesn't use option B's whole-generation copy-forward. Instead it uses:
+- per-quarter cells;
+- the exact gap algorithm for distinct counts;
+- sparse `m05-v3` outputs;
+- endpoint-level revisions.
+
+That is close to option C, which §4 below had not recommended "now", because the M07 contract changes with it. ADR-008
+accepts that change. The specification is in [window computation](../window_computation.md). The full single-pass oracle remains the acceptance gate. Its B′ equivalence tolerance is defined in window computation;
+the experiment-campaign tolerance stays `atol 1e-10` / `rtol 1e-9`. The quality-policy decision of §7 item 2 is resolved by ADR-007 (`m05-v2`).
+
+**Original status:** Proposed, 2026-12-10. Not approved; nothing is implemented. Requires separate review.
 **Related:** ADR-003 (frozen epochs), ADR-004, the C3 change (`84b04d3`), P11 measurements in the
 [hardening log](../../verification/stage_c_hardening_log.md#p11-bounded-multi-slot-two-epoch-verification-on-attempt-9-2026-12-10--stopped-at-the-epoch-2-serving-retry).
 
