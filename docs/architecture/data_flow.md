@@ -1,7 +1,7 @@
 # End-to-end data flow, consistency and recovery (B′)
 
 **Status:** target design, accepted under [ADR-008](adr/ADR-008-continuous-slot-incremental-spark.md) (2026-12-11).
-**Not deployed.** Local implementations (2026-12-12): the §6 historical bootstrap (`storage/bootstrap.py`, [M6 record](../verification/m6_bootstrap_qualification.md)), which writes the §3 slot-ledger rows below `W` (`storage/sql/bprime-ledger.sql`); and the §3 ledger plus the §4 incremental Silver slice (`storage/ledger.py`, `storage/silver_incremental.py`, `processing/streaming/incremental.py`), which is **not qualified**: the incremental-versus-full-rebuild comparison has not run ([interim M3/M4 record](../verification/m3_local_incremental_qualification.md)). The handoff is not implemented.
+**Not deployed.** Local implementations (2026-12-12): the §6 historical bootstrap (`storage/bootstrap.py`, [M6 record](../verification/m6_bootstrap_qualification.md)), which writes the §3 slot-ledger rows below `W` (`storage/sql/bprime-ledger.sql`); and the §3 ledger plus the §4 incremental Silver slice (`storage/ledger.py`, `storage/silver_incremental.py`, `processing/streaming/incremental.py`), which passes all local scenarios A–F on 2026-12-14, including incremental Silver equal to a full rebuild and identical reference `Gold.compute` output on both (run5c, 42/42; [M3/M4 record](../verification/m3_local_incremental_qualification.md)). The stream does not drive the Gold core yet, and the handoff is not implemented.
 - The running attempt-9 deployment uses the legacy frozen-epoch path described in §12.
 - This is the single end-to-end data-flow document. Gold algorithms are specified in
   [window computation](window_computation.md); the serving contract in the
