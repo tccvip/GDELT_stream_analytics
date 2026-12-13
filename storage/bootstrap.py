@@ -215,6 +215,8 @@ class Bootstrap:
         record = self.record()
         if record and record['state'] == 'COMPLETE':
             return record
+        if record and record.get('abandoned_operation'):
+            raise RuntimeError('Bootstrap was abandoned (its Silver operation is retired); use a new bootstrap id')
         record = record or {'id': self.key, 'kind': 'bprime-bootstrap', 'spec': json.loads(serialize(self.spec)),
                             'state': 'RUNNING', 'stage': 'NEW', 'created_at': now(), 'attempts': []}
         record['attempts'].append({'started_at': now(), 'pid': os.getpid(), 'from_stage': record['stage']})

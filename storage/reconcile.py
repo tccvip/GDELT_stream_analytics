@@ -227,3 +227,102 @@ def retire(spark, control, operation, *, reason, apply=False):
                 control.put('operations', operation, record)
                 applied = True
     return {'operation': operation, 'outcome': outcome, 'reasons': reasons, 'applied': applied}
+
+
+# -- Abandonment of a failed, partially committed operation of a fresh namespace ---------------------------------------
+# A FAILED operation is retryable, but its input may no longer be processable (e.g. a bootstrap batch frozen with code
+# that is no longer deployed: `Silver.ingest` refuses it), and FAILED is unfinished, so it blocks all canonical work.
+# `retire` cannot take it: it has receipts. It can be abandoned only if the partial commits are invisible and stay so:
+#   - state FAILED (UNRESOLVED must be reconciled first; a never-started PENDING operation is retired instead);
+#   - its namespace has no Silver head, so no reader or later operation was ever pointed at its tables;
+#   - every receipt is still the same table (UUID) with its snapshot on the current lineage (the evidence kept);
+#   - no bootstrap record bound to its batch is COMPLETE. Bound records still RUNNING are stale: applying holds the
+#     persistent `canonical` owner (acquirable only once every previous owner is STOPPED, i.e. the operator proved the
+#     old driver and tasks stopped), so no bootstrap of this batch can be alive.
+# Applying re-reads everything under the owner and, in one transaction, moves FAILED -> RETIRED with the evidence and
+# reason, and marks the bound bootstrap records FAILED with `abandoned_operation`, so neither resumes. Nothing is
+# deleted: the partial tables stay as evidence. `Silver.apply` refuses a RETIRED operation, `Bootstrap.run` an
+# abandoned record.
+
+def abandon_evidence(spark, record):
+    """Read-only Iceberg metadata for every receipt of the operation."""
+    from storage.spark import table_identity
+    namespace = record.get('namespace')
+    if not namespace:
+        return {'available': False, 'reason': 'record lacks namespace'}
+    receipts = {}
+    for name, receipt in sorted(record.get('receipts', {}).items()):
+        table = f'lake.{namespace}.{name}'
+        current = table_identity(spark, table)
+        ancestors = {r[0] for r in spark.sql(f'SELECT snapshot_id FROM {table}.history WHERE is_current_ancestor=true').collect()}
+        receipts[name] = {'table': table, 'snapshot_id': receipt.get('snapshot_id'), 'current': current['snapshot_id'],
+                          'uuid_equal': current['table_uuid'] == receipt.get('table_uuid'),
+                          'on_lineage': receipt.get('snapshot_id') is None or receipt.get('snapshot_id') in ancestors}
+    return {'available': True, 'receipts': receipts}
+
+
+def bound_bootstraps(control, record):
+    return sorted((r for r in control.rows('heads') if r.get('kind') == 'bprime-bootstrap'
+                   and (r.get('plan') or {}).get('batch_id') == record.get('batch_id')), key=lambda r: r['id'])
+
+
+def classify_abandon(record, ev, silver_head, bootstraps):
+    """Pure rules: ('ABANDONABLE' | 'NOT_ABANDONABLE', reasons)."""
+    reasons = []
+    if record.get('state') != 'FAILED':
+        reasons.append(f"state is {record.get('state')}, not FAILED"
+                       + (' (reconcile it first)' if record.get('state') == 'UNRESOLVED' else ''))
+    if silver_head:
+        reasons.append(f"namespace {record.get('namespace')} has a Silver head; its tables are visible")
+    complete = [b['id'] for b in bootstraps if b.get('state') == 'COMPLETE']
+    if complete:
+        reasons.append(f'bound bootstrap records are COMPLETE: {complete}')
+    if reasons:
+        return 'NOT_ABANDONABLE', reasons
+    if not ev.get('available'):
+        return 'NOT_ABANDONABLE', ['insufficient evidence: ' + ev.get('reason', 'unavailable')]
+    if set(ev['receipts']) != set(record.get('receipts', {})):
+        return 'NOT_ABANDONABLE', ['evidence does not cover every receipt']
+    bad = sorted(n for n, r in ev['receipts'].items() if not (r['uuid_equal'] and r['on_lineage']))
+    if bad:
+        return 'NOT_ABANDONABLE', [f'receipts no longer valid (table replaced or snapshot off the lineage): {bad}']
+    return 'ABANDONABLE', [f"FAILED with receipts {sorted(ev['receipts'])} on a namespace without a head; "
+                           f"bound bootstrap records {[b['id'] + ':' + str(b.get('state')) for b in bootstraps]}"]
+
+
+def abandon(spark, control, operation, *, reason, apply=False):
+    """Report (default) or apply FAILED -> RETIRED for a partially committed operation of a fresh namespace."""
+    if not reason or not reason.strip():
+        raise ValueError('An abandonment reason is required')
+
+    def assess():
+        record = control.get('operations', operation)
+        if record is None:
+            raise ValueError('Unknown operation')
+        ev = abandon_evidence(spark, record) if record.get('state') == 'FAILED' else {}
+        boots = bound_bootstraps(control, record)
+        return (record, ev, boots, *classify_abandon(record, ev, control.get('heads', record.get('namespace')), boots))
+    if not apply:
+        record, ev, boots, outcome, reasons = assess()
+        return {'operation': operation, 'outcome': outcome, 'reasons': reasons, 'applied': False,
+                'bootstraps': [{'id': b['id'], 'state': b.get('state'), 'stage': b.get('stage')} for b in boots]}
+    with control.owner('canonical'):
+        record, ev, boots, outcome, reasons = assess()
+        applied = False
+        if outcome == 'ABANDONABLE':
+            with control.transaction():
+                if control.get('operations', operation) != record or bound_bootstraps(control, record) != boots:
+                    raise RuntimeError('Operation or bootstrap records changed during abandonment; nothing applied')
+                at = now()
+                record.update(state='RETIRED', retired={'at': at, 'kind': 'ABANDONED', 'reason': reason.strip(),
+                                                        'reasons': reasons, 'previous_state': 'FAILED',
+                                                        'evidence': ev['receipts']})
+                control.put('operations', operation, record)
+                for boot in boots:
+                    boot.update(state='FAILED', abandoned_operation={'operation': operation, 'at': at,
+                                                                     'previous_state': boot.get('state')},
+                                updated_at=at)
+                    control.put('heads', boot['id'], boot)
+                applied = True
+    return {'operation': operation, 'outcome': outcome, 'reasons': reasons, 'applied': applied,
+            'bootstraps': [{'id': b['id'], 'state': b.get('state'), 'stage': b.get('stage')} for b in boots]}

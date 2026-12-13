@@ -308,6 +308,8 @@ class Silver:
                         r.get('requires_rebuild') for r in self.control.rows('dirty')):
                     raise RuntimeError('Source resolution requires an isolated rebuild before further canonical ingestion')
                 record = self.control.get('operations', operation)
+                if record and record['state'] == 'RETIRED':
+                    raise RuntimeError('Operation was retired or abandoned; freeze a new batch into a fresh namespace')
                 if record and record['input_digest'] != bound:
                     raise ValueError('Operation identity reused with different input')
                 if record and record['state'] == 'COMPLETE':

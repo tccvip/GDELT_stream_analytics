@@ -144,5 +144,35 @@ class ApplyLifecycleTests(unittest.TestCase):
         result = engine.apply('synthetic-batch', frame, {'kind': 'stream', 'case': 'blocked'}, 'op-new')
         self.assertEqual(result['state'], 'COMPLETE')
 
+    def test_abandon_partial_failed_operation_on_real_iceberg_tables(self):
+        from storage.reconcile import abandon, abandon_evidence, classify_abandon
+        from storage.silver import SCHEMA
+        a, b, _, _ = rows()
+        engine = self.engine()
+        frame = self.spark.createDataFrame([a, b], SCHEMA)
+
+        def fail_at_events(point):
+            if point == 'COMMITTED:events':
+                raise InterruptedError(point)
+        with self.assertRaises(InterruptedError):
+            engine.apply('synthetic-batch', frame, {'kind': 'stream', 'case': 'partial'}, 'op-partial', fault=fail_at_events)
+        old = self.control.get('operations', 'op-partial')
+        self.assertTrue(old['receipts'])
+        self.control.stopped()
+        old.update(state='FAILED')                   # as after a reconcile (UNRESOLVED -> FAILED) or a failed retry
+        self.control.put('operations', 'op-partial', old)
+        self.assertEqual(classify_abandon(old, abandon_evidence(self.spark, old), None, [])[0], 'ABANDONABLE')
+        with self.assertRaisesRegex(RuntimeError, 'Another canonical operation is unfinished'):
+            engine.apply('synthetic-batch', frame, {'kind': 'stream', 'case': 'next'}, 'op-next')
+        self.control.stopped()
+        result = abandon(self.spark, self.control, 'op-partial', reason='test', apply=True)
+        self.assertEqual((result['outcome'], result['applied']), ('ABANDONABLE', True))
+        with self.assertRaisesRegex(RuntimeError, 'retired or abandoned'):   # never resumed
+            engine.apply('synthetic-batch', frame, {'kind': 'stream', 'case': 'partial'}, 'op-partial')
+        self.control.stopped()
+        # The retired operation no longer blocks unrelated canonical work.
+        result = engine.apply('synthetic-batch', frame, {'kind': 'stream', 'case': 'next'}, 'op-next')
+        self.assertEqual(result['state'], 'COMPLETE')
+
 if __name__ == '__main__':
     unittest.main()

@@ -327,3 +327,35 @@ Other checks:
 
 **Not qualified by this run.** Cloud execution (GKE, GCS, the JDBC catalog on Cloud SQL), real-data scale (two-day
 or 28-day range), and the real-data `m05-v2` comparison R5.
+
+## 11. Update 2026-12-13: `abandon-operation` (owner approval, option 1)
+
+**Why.** Cloud attempt c left Silver operation `692ed782…` FAILED with 4 receipts (observations, quarantine,
+events, mentions) in namespace `m6s_2d_20261213b`. Its bootstrap record `m6_2d_20261213b` is FAILED at PREPARED.
+- FAILED is unfinished, so the global guard in `Silver.apply` blocks every new canonical operation.
+- `retire-operation` only takes never-started operations.
+- The batch was frozen with code that is no longer deployed, so the operation cannot be resumed on the new image.
+
+**Command.** `python -m storage abandon-operation OP --reason TEXT [--apply]` (`storage/reconcile.py` `abandon`). It
+reports by default and applies only when the rules hold:
+- state FAILED (an UNRESOLVED operation must be reconciled first; a never-started PENDING operation is retired);
+- the operation's namespace has no Silver head, so its partial tables were never visible;
+- every receipt is the same table (UUID) with its snapshot still on the current lineage;
+- no bootstrap record bound to its batch is COMPLETE.
+
+**Applying.**
+- Holds the persistent `canonical` owner. It can be acquired only after every previous owner was released, i.e.
+  after the operator proved the old driver and tasks stopped.
+- Re-reads the evidence, then in one transaction:
+  - moves the operation FAILED → RETIRED (`retired.kind = ABANDONED`, with evidence and reason);
+  - marks the bound bootstrap records FAILED with `abandoned_operation`, including a stale RUNNING one.
+- Deletes nothing: the partial tables stay as evidence. Other operations and records are untouched.
+
+**New guards.** `Silver.apply` refuses a RETIRED operation, and `Bootstrap.run` refuses an abandoned record.
+
+**Tests.**
+- `tests/test_abandon_operation.py`, 8 OK: rules, report-only, apply, unrelated record untouched, owner and reason
+  required, a second apply refused, abandoned bootstrap refuses to resume.
+- `RUN_SILVER_LIFECYCLE=1 tests.test_silver_input_lifecycle`, 6 OK, including a real-Iceberg case: a partial
+  operation blocks new work → abandoned → its resume is refused → unrelated work completes.
+- Default suite 701 OK, 138 skipped.
