@@ -165,16 +165,19 @@ def iceberg_store(spark, prefix):
     return store
 
 
+# Oracle window rows whose arrays carry information the m05-v3 layout does not persist in the row itself (A14):
+# anything other than A03 label / A04 event rows (served from evidence) with empty arrays, or A05 coordinate rows whose
+# one-element evidence equals the dimension. Must be empty for the dropped arrays to lose nothing.
+ARRAYS_NOT_REDUNDANT = ("NOT ((metric='A03' AND dimension_kind<>'total') OR (metric='A04' AND dimension_kind='event')) "
+                        "AND NOT (size(sources)=0 AND (size(evidence)=0 OR (metric='A05' AND dimension_kind='coordinate' "
+                        "AND evidence=array(dimension))))")
+
+
 def masked(frame, name):
-    """Comparison projection: generation dropped; A03 label / A04 event arrays emptied (served by reference, §6)."""
-    from pyspark.sql import functions as F
-    from storage.gold_assembly import BY_REFERENCE
-    frame = frame.drop('generation_id')
-    if name == 'windows':
-        empty = F.expr('cast(array() as array<string>)')
-        for column in ('sources', 'evidence'):
-            frame = frame.withColumn(column, F.when(F.expr(BY_REFERENCE), empty).otherwise(F.col(column)))
-    return frame
+    """Comparison projection: generation dropped; the oracle's sources/evidence arrays dropped (m05-v3, A14:
+    A03 label / A04 event drill-down is the evidence table, every other array is redundant, see
+    ARRAYS_NOT_REDUNDANT)."""
+    return frame.drop('generation_id', 'sources', 'evidence')
 
 
 class Bootstrap:
@@ -336,8 +339,9 @@ class Bootstrap:
         outputs = gold_assembly.compute(self.spark, frames, ends, rows, generation,
                                         quality_policy=self.spec['quality_policy'], store=store,
                                         cells_frames=(distinct, events))
+        quarters = [end - timedelta(minutes=15) for end in ends]
         produced = {'cells_distinct': distinct, 'cells_events': events,
-                    'evidence': gold_assembly.evidence_table(self.spark, frames), **outputs}
+                    'evidence': gold_assembly.evidence_table(self.spark, frames, store, quarters), **outputs}
         for name in GOLD_TABLES:
             if name in gold['receipts'] and self._in_lineage(f'{prefix}.{name}', gold['receipts'][name]):
                 continue
@@ -356,7 +360,7 @@ class Bootstrap:
         return receipt['snapshot_id'] in ancestors
 
     def _persist(self, prefix, name, frame, generation):
-        from storage.gold import HASH_V2, SCHEMAS, multiset_digest
+        from storage.gold import HASH_V2, SCHEMAS_V3, multiset_digest
         from storage.spark import committed_step, execute, table_identity
         table = f'{prefix}.{name}'
         frame = frame.persist()
@@ -365,8 +369,8 @@ class Bootstrap:
                 raise ValidationFailed(f'Duplicate Gold dimensional keys in {name}')
             count, digest = multiset_digest(frame)
             frame.createOrReplaceTempView('bp_gold_output')
-            if name in SCHEMAS:
-                self.spark.sql(f'CREATE TABLE IF NOT EXISTS {table} ({SCHEMAS[name]}) USING iceberg '
+            if name in SCHEMAS_V3:
+                self.spark.sql(f'CREATE TABLE IF NOT EXISTS {table} ({SCHEMAS_V3[name]}) USING iceberg '
                                'PARTITIONED BY (days(window_end))')
             else:
                 self.spark.sql(f"CREATE TABLE IF NOT EXISTS {table} USING iceberg PARTITIONED BY (days(q)) "
@@ -477,8 +481,11 @@ class Bootstrap:
             result['evidence'] = {'pass': diff == (0, 0), 'rows': rebuilt.count(), 'only_rebuilt': diff[0], 'only_oracle': diff[1]}
         else:
             result['evidence'] = {'pass': oracle['windows'].filter(BY_REFERENCE).limit(1).count() == 0, 'rows': 0}
+        unexplained = oracle['windows'].filter(ARRAYS_NOT_REDUNDANT).count()
+        result['dropped_arrays'] = {'pass': unexplained == 0, 'rows_not_redundant': unexplained}
         result['quality_complete'] = {str(r[0]): r[1] for r in oracle['windows'].groupBy('quality_complete').count().collect()}
-        result['pass'] = all(t['pass'] for t in result['tables'].values()) and result['evidence']['pass']
+        result['pass'] = (all(t['pass'] for t in result['tables'].values()) and result['evidence']['pass']
+                          and result['dropped_arrays']['pass'])
         return result
 
     # -- 5. completion ------------------------------------------------------------------------------------------------

@@ -3,11 +3,13 @@
 **Status:** target design, accepted under [ADR-008](adr/ADR-008-continuous-slot-incremental-spark.md) (A8–A14),
 with quality policy `m05-v2` ([ADR-007 §7](adr/ADR-007-window-scoped-quality.md#7-accepted-policy-m05-v2-2026-12-11-normative)).
 **Partly implemented, not deployed** (2026-12-12):
-`m05-v2` (`quality_policy`), the `m05-v3` sparse baselines and bursts with the densifier (`output_contract`; window
-rows keep their arrays until M5), the §4 occurrence, gap and cell functions (`storage/gold_cells.py`), and the §5
-endpoint assembler (`storage/gold_assembly.py`, promoted 2026-12-12). M1 is **PARTIALLY QUALIFIED**
+`m05-v2` (`quality_policy`), the `m05-v3` sparse baselines and bursts with the densifier (`output_contract`; the
+oracle `Gold.compute` and the legacy `dense-v1` path keep their arrays), the §4 occurrence, gap and cell functions (`storage/gold_cells.py`), and the §5
+endpoint assembler (`storage/gold_assembly.py`, promoted 2026-12-12), and (2026-12-13, local only) the §3 tables
+with `qrev`, `m05-v3` windows without arrays (A14) and the standalone Gold core for bulk and incremental
+publication (`storage/gold_core.py`; [verification](../verification/gold_core.md)). M1 is **PARTIALLY QUALIFIED**
 ([M1 qualification](../verification/m1_qualification.md)): R1 passed on real data; R5 is incomplete. Not yet built:
-Iceberg persistence of `occ` and cells, serving and streaming integration.
+serving and streaming integration, and the M6 bootstrap's switch to the Gold core.
 - Deployed code computes `m05-v1` by bounded full recomputation (`storage/gold.py`).
 - The metric definitions and formulas in the [analytics specification](../project/business_problem.md) and in
   `Gold.compute` are **unchanged**.
@@ -70,6 +72,20 @@ collection 1 for documents; mentions excluded when their event is canonical `DIS
 
 All per-quarter tables are partitioned by `days(q)` and rewritten **per quarter** with an atomic overwrite. They are
 recomputed, never incremented.
+
+**Implementation notes (2026-12-13, owner instruction; `storage/gold_core.py`, `storage/gold_cells.py`):**
+- `cells_events` is stored as two physical tables so each has one grain: `cells_event_counts` `(q, kind, dimension) → n`
+  and `cells_event_coords` `(q, dimension = event_id, action_latitude, action_longitude)`.
+- `qrev` is content-addressed: SHA-256 over `gold-evidence-qrev-v1`, the quarter (UTC microseconds) and the
+  `multiset-sha256-sum-v2` lanes of that quarter's evidence rows (`gold_cells.qrev_value`). An unchanged rebuild keeps
+  its `qrev`; an empty quarter has a defined one. Old revisions stay in `evidence` while a retained (pinned) release
+  references them.
+- Publication is manifest-based: per-table receipted Iceberg commits, verification of each committed snapshot
+  (scope rows equal the computed candidate by count and v2 lanes; no duplicate keys; full-table count), a
+  `gdelt-gold-core-v1` manifest with the exact snapshot id of every table, then one atomic head swap. Readers read
+  every table at the manifest's snapshot. Writes use an explicit layout (one task per day partition, and per width
+  for the outputs) with `write.distribution-mode=none`.
+- `occ` retention (48 h) and `cells` retention (29 days) are not implemented yet.
 
 ## 4. Exact distinct counting: the gap algorithm (A9)
 

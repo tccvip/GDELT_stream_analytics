@@ -37,6 +37,12 @@ dimension_kind STRING, dimension STRING, count BIGINT, denominator BIGINT, share
 support BIGINT, expected DOUBLE, excess DOUBLE, lift DOUBLE, score DOUBLE,
 eligibility STRING, rank INT'''
 SCHEMAS = dict(windows=WINDOW_SCHEMA, baselines=BASELINE_SCHEMA, bursts=BURST_SCHEMA)
+# m05-v3 persisted layout (ADR-008 A14; window computation §3/§6): window rows without the sources/evidence arrays.
+# A03 label and A04 event drill-down is served from the per-quarter evidence table; the A05 coordinate row's
+# one-element evidence array equals its dimension (the event id). Gold.compute (the oracle) and the legacy dense-v1
+# path keep SCHEMAS unchanged; so does the serving compatibility boundary.
+WINDOW_SCHEMA_V3 = WINDOW_SCHEMA.replace('\nsources ARRAY<STRING>, evidence ARRAY<STRING>, ', '\n')
+SCHEMAS_V3 = dict(windows=WINDOW_SCHEMA_V3, baselines=BASELINE_SCHEMA, bursts=BURST_SCHEMA)
 
 # Baseline/burst SQL shared by every output contract. The dense rendering is the exact m05-v1
 # text; m05-v3 (window computation §7) only parameterizes the label set and its join.
