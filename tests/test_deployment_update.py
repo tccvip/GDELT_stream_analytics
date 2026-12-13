@@ -86,6 +86,21 @@ class UpdateImageTests(unittest.TestCase):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 update_image(config, True, Cluster(self.live))
 
+    def test_scratch_size_may_change_with_the_image_and_stays_within_spark_resources(self):
+        n = new_image(self.live);n['scratch'] = {'spark-worker': '20Gi'}
+        cluster = Cluster(self.live)
+        plan = update_image(n, True, cluster, sleep=lambda s: None)
+        applied = next(body for call, _, body in cluster.calls if call == 'apply')
+        workers = next(i for i in applied['items'] if i['kind'] == 'StatefulSet' and i['metadata']['name'] == 'spark-workers')
+        self.assertIn({'name': 'scratch', 'emptyDir': {'sizeLimit': '20Gi'}}, workers['spec']['template']['spec']['volumes'])
+        self.assertTrue({f"{i['kind']}/{i['metadata']['name']}" for i in applied['items']} <=
+                        {'ConfigMap/gdelt-config', 'Deployment/spark-master', 'StatefulSet/spark-workers',
+                         'Namespace/' + self.live['namespace']})
+        self.assertEqual(plan['action'], 'UPDATED')
+        only_scratch = copy.deepcopy(self.live);only_scratch['scratch'] = {'spark-worker': '20Gi'}
+        with self.assertRaisesRegex(ValueError, 'Application image is unchanged'):
+            update_image(only_scratch, True, Cluster(self.live))
+
     def test_refuses_mismatched_record_foreign_namespace_and_unresolved_work(self):
         tampered = Cluster(self.live);tampered.annotation = '0' * 64
         with self.assertRaisesRegex(ValueError, 'differs from the namespace fingerprint'):
