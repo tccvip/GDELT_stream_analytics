@@ -10,7 +10,8 @@
         (range start, clock]
     →   endpoint assembly (storage.gold_assembly, m05-v3) for E from the stored cells
 
-Tables (namespace ``lake.<namespace>``; all Iceberg format 2, partitioned by day, explicit file layout):
+Tables (namespace ``lake.<namespace>``; Iceberg format 2, merge-on-read deletes, explicit file layout; the q tables are
+partitioned by day, the outputs by (day, width)):
 
 | table | grain | rewritten for |
 |---|---|---|
@@ -21,17 +22,26 @@ Tables (namespace ``lake.<namespace>``; all Iceberg format 2, partitioned by day
 | cells_event_coords | (q, dimension) → latitude, longitude | Q* |
 | windows, baselines, bursts | m05-v3 rows keyed by (window_end, width_minutes, …) | E |
 
-Every table holds the current state. A publication changes it per table with receipted Iceberg commits:
+Every table holds the current state. A publication changes it per table with receipted Iceberg commits (persistence
+mode ``full``, the default and the audit mode):
 1. the candidate rows are materialized once in ``<namespace>_work`` and their multiset-sha256-sum-v2 lanes taken;
-2. ``DELETE`` of the rewritten scope, then ``INSERT`` with an explicit layout (both tagged with the publication id
-   and step, so a retry never repeats a committed step);
-3. verification of the committed snapshot: the rows in scope equal the candidate (count and v2 lanes, so stored ==
+2. ``DELETE`` of the rewritten scope (merge-on-read: position delete files, untouched data files stay), then
+   ``INSERT`` with an explicit layout (both tagged with the publication id and step, so a retry never repeats a
+   committed step);
+3. compaction (tagged ``<table>:compact``) of every day whose partitions hold more than ``max_files_per_partition``
+   data plus delete files, verified by equal v2 lanes of those days before and after;
+4. verification of the committed snapshot: the rows in scope equal the candidate (count and v2 lanes, so stored ==
    computed), no duplicate keys in scope, and the full-table row count equals the receipted count; the full-table
    v2 lanes are carried forward additively (previous − removed + written).
+Persistence mode ``lean`` (ADR-009 O1, the first publication of a namespace only, e.g. the M6 bootstrap) skips step 1:
+the rows are counted while they are written (Spark ``Observation``); step 4 checks count == the INSERT commit's
+``added-records`` == the committed scope count, no duplicate keys, the full-table count, and takes the v2 lanes of
+the committed scope as the receipt. It does not prove that the stored values are the computed values; ``full`` does.
 Then a ``gdelt-gold-core-v1`` manifest with the exact snapshot id of every table is written and verified, and the
 Gold head is swapped in one control transaction, only if it still equals the head the publication started from.
 Readers resolve the head to the manifest and read every table at its pinned snapshot, so partially applied
-publications are never visible.
+publications are never visible. The ``<namespace>_work`` tables are dropped (purged) once a publication is terminal
+(accepted, rejected or abandoned); a crashed publication keeps them for its retry.
 
 Recovery: a failed run is retried with the same arguments (same publication id) and resumes. A different
 publication is refused while one is unfinished; ``abandon`` marks it failed, after which the next publication first
@@ -41,9 +51,10 @@ Scope: quality policy m05-v2 only (A11). Its quality attribution is per quarter,
 quality flags are not slot-incremental. No serving, streaming or Kafka here.
 """
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, datetime, timedelta, timezone
 import json
 import re
+import uuid
 
 from storage.control import now
 from storage.gold import (HASH_V2, MULTISET_LANES, SCHEMAS_V3, WIDTHS, aligned, multiset_lanes, multiset_value, utc)
@@ -57,6 +68,8 @@ QUALITY_POLICY = 'm05-v2'
 Q = timedelta(minutes=15)
 BASELINE_DAYS = 28
 DONE = ('COMPLETE', 'FAILED')
+MODES = ('full', 'lean')
+DAY_MICROS = 86_400_000_000
 
 # name -> (DDL, time column, unique key)
 INTERMEDIATE = {
@@ -80,7 +93,11 @@ ORDER = ('occ', 'cells_distinct', 'cells_event_counts', 'cells_event_coords', 'e
 TABLE_PROPERTIES = {'format-version': '2',
                     # The writer controls the layout (see _layout); Iceberg must not reshuffle it.
                     'write.distribution-mode': 'none',
-                    'write.delete.mode': 'copy-on-write',
+                    # Row-level deletes write position delete files instead of rewriting the touched data files;
+                    # _compact bounds the files per partition.
+                    'write.delete.mode': 'merge-on-read',
+                    'write.update.mode': 'merge-on-read',
+                    'write.merge.mode': 'merge-on-read',
                     'write.target-file-size-bytes': str(128 * 1024 * 1024)}
 
 
@@ -101,15 +118,21 @@ def _iso(value):
 
 
 class GoldCore:
-    def __init__(self, spark, control, objects, *, namespace, manifest_root, files_per_day=1, fault=lambda point: None):
+    def __init__(self, spark, control, objects, *, namespace, manifest_root, files_per_day=1, mode='full',
+                 max_files_per_partition=16, fault=lambda point: None):
         if not re.fullmatch(r'[a-z][a-z0-9_]{0,40}', namespace):
             raise ValueError('Gold core requires a valid namespace')
         if spark.conf.get('spark.sql.session.timeZone') != 'UTC':
             raise ValueError('Gold core requires a UTC Spark session')
         if files_per_day < 1:
             raise ValueError('files_per_day must be positive')
+        if mode not in MODES:
+            raise ValueError('Gold core persistence mode must be full or lean')
+        if max_files_per_partition <= files_per_day:
+            raise ValueError('max_files_per_partition must exceed files_per_day')
         self.spark, self.control, self.objects, self.fault = spark, control, objects, fault
-        self.namespace, self.files_per_day = namespace, files_per_day
+        self.namespace, self.files_per_day, self.mode = namespace, files_per_day, mode
+        self.max_files = max_files_per_partition
         self.prefix, self.work = 'lake.' + namespace, 'lake.' + namespace + '_work'
         self.head_key = 'gold-core:' + namespace
         self.manifest_root = manifest_root.rstrip('/')
@@ -176,16 +199,21 @@ class GoldCore:
                 'changed_quarters': [_iso(q) for q in quarters], 'silver': json.loads(serialize(silver.identity)),
                 'previous': head['manifest_ref'] if head else None, 'quality_policy': QUALITY_POLICY,
                 'output_contract': 'm05-v3', 'hash_policy_version': HASH_V2, 'retained_evidence_revisions': retained,
-                'artifact_digest': artifact()[1]}
+                'persistence_mode': self.mode, 'artifact_digest': artifact()[1]}
         # The request without the head it starts from: a retry after a crash that followed an accepted head swap
         # finds its own publication at the head instead of publishing the same request again on top of it.
         request = identity(PUBLICATION_POLICY + ':request', {k: v for k, v in plan.items() if k != 'previous'})
         if head and head.get('request') == request:
+            self._drop_work()
             return self.control.get('operations', head['publication_id'])
+        if previous is not None and self.mode == 'lean':
+            # ADR-009 O1 (2026-12-13) covers the bulk publication only; incremental publications stay audited.
+            raise ValueError('lean persistence is approved for the first (bulk) publication of a namespace only')
         plan['request'] = request
         publication = identity(PUBLICATION_POLICY, plan)
         record = self.control.get('operations', publication)
         if record and record['state'] in DONE:
+            self._drop_work()
             return record
         for other in self.control.rows('operations'):
             if (other.get('kind') == 'gold-core' and other.get('namespace') == self.namespace
@@ -202,7 +230,9 @@ class GoldCore:
         frames = silver.frames
         self._intermediates(record, previous, frames, quarters, retained)
         self._outputs(record, previous, frames, clock, start, coverage)
-        return self._publish(record, previous, silver)
+        record = self._publish(record, previous, silver)
+        self._drop_work()
+        return record
 
     def abandon(self, publication):
         record = self.control.get('operations', publication)
@@ -210,7 +240,16 @@ class GoldCore:
             raise ValueError('Only an unfinished Gold core publication can be abandoned')
         record.update(state='FAILED', generation_state='ABANDONED', completed_at=now())
         self.control.put('operations', publication, record)
+        self._drop_work()
         return record
+
+    def _drop_work(self):
+        """Purge the work namespace (candidates, assembly intermediates); only terminal publications call this."""
+        if not self.spark.sql(f"SHOW NAMESPACES IN lake LIKE '{self.namespace}_work'").collect():
+            return
+        for row in self.spark.sql(f'SHOW TABLES IN {self.work}').collect():
+            self.spark.sql(f'DROP TABLE IF EXISTS {self.work}.{row.tableName} PURGE')
+        self.spark.sql(f'DROP NAMESPACE IF EXISTS {self.work}')
 
     # -- tables -----------------------------------------------------------------------------------------------------
     def _create_tables(self):
@@ -219,8 +258,9 @@ class GoldCore:
         self.spark.sql(f'CREATE NAMESPACE IF NOT EXISTS {self.work}')
         for name in ORDER:
             ddl, time_column, _ = TABLES[name]
+            partitions = f'days({time_column})' + (', width_minutes' if name in OUTPUT_KEYS else '')
             self.spark.sql(f'CREATE TABLE IF NOT EXISTS {self.prefix}.{name} ({ddl}) USING iceberg '
-                           f'PARTITIONED BY (days({time_column})) TBLPROPERTIES ({props})')
+                           f'PARTITIONED BY ({partitions}) TBLPROPERTIES ({props})')
 
     def _align(self, previous):
         """Before a new publication: every table equals the head manifest (abandoned or rejected writes undone)."""
@@ -238,55 +278,117 @@ class GoldCore:
                 self.spark.sql(f'DELETE FROM {table}')
 
     def _layout(self, frame, name, scope_days):
-        """Explicit write layout: one task per (day[, width][, file slot]), rows sorted by key inside each task, so a
-        commit writes at most files_per_day files per day partition (x3 for the width-keyed outputs)."""
+        """Explicit write layout: tasks hashed by (day[, width][, file slot]), rows clustered by partition and sorted
+        by key inside each task, so a commit writes at most files_per_day files per partition (day for the q tables,
+        (day, width) for the outputs), whatever tasks the hash puts together."""
         from pyspark.sql import functions as F
         _, time_column, keys = TABLES[name]
-        parts = [F.to_date(F.col(time_column))]
-        if name in OUTPUT_KEYS:
-            parts.append(F.col('width_minutes'))
+        partition = [F.to_date(F.col(time_column))] + ([F.col('width_minutes')] if name in OUTPUT_KEYS else [])
+        parts = list(partition)
         if self.files_per_day > 1:
             parts.append(F.pmod(F.xxhash64(*[F.col(k) for k in keys]), F.lit(self.files_per_day)))
         n = max(1, scope_days * (len(WIDTHS) if name in OUTPUT_KEYS else 1) * self.files_per_day)
-        return frame.repartition(n, *parts).sortWithinPartitions(*keys)
+        return frame.repartition(n, *parts).sortWithinPartitions(*partition, *keys)
+
+    def _compact(self, record, name, step):
+        """Bound the files per partition: bin-pack every day holding a partition with more than max_files data plus
+        delete files (tagged, so a retry finds it), and prove it preserved those days' rows (v2 lanes)."""
+        from pyspark.sql import functions as F
+        from storage.spark import table_identity
+        table, time_column = f'{self.prefix}.{name}', TABLES[name][1]
+        found = step('compact')
+        plan = record.setdefault('compactions', {}).get(name)
+        if found is None:
+            rows = self.spark.sql(f'SELECT partition, file_count, position_delete_file_count FROM {table}.partitions').collect()
+            days = sorted({r.partition[0] for r in rows if r.file_count + r.position_delete_file_count > self.max_files})
+            if not days:
+                return None
+            plan = record['compactions'][name] = {'days': [d.isoformat() for d in days],
+                                                  'from_snapshot': table_identity(self.spark, table)['snapshot_id']}
+            self.control.put('operations', record['id'], record)
+            jvm = self.spark._jvm
+            E = jvm.org.apache.iceberg.expressions.Expressions
+            where = None
+            for day in days:
+                lo = int(datetime.combine(day, datetime.min.time(), timezone.utc).timestamp()) * 1_000_000
+                one = getattr(E, 'and')(E.greaterThanOrEqual(time_column, lo), E.lessThan(time_column, lo + DAY_MICROS))
+                where = one if where is None else getattr(E, 'or')(where, one)
+            iceberg = jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(self.spark._jsparkSession, table)
+            (jvm.org.apache.iceberg.spark.actions.SparkActions.get(self.spark._jsparkSession).rewriteDataFiles(iceberg)
+             .filter(where).binPack().option('rewrite-all', 'true').option('remove-dangling-deletes', 'true')
+             .snapshotProperty('m04.operation', record['id']).snapshotProperty('m04.step', name + ':compact')
+             .snapshotProperty('m04.input', record['id']).execute())
+            found = step('compact')
+            if found is None:
+                raise RuntimeError(f'Gold core compaction outcome unknown for {table}; inspect snapshot metadata')
+            self.fault(name + ':compact')
+        if not plan.get('verified'):
+            days = F.to_date(F.col(time_column)).isin([date.fromisoformat(d) for d in plan['days']])
+            if (multiset_lanes(self._at(name, plan['from_snapshot']).filter(days))
+                    != multiset_lanes(self._at(name, found['snapshot_id']).filter(days))):
+                raise RuntimeError(f'{table}: compaction changed the rows of the compacted days')
+            plan.update(verified=True, snapshot_id=found['snapshot_id'])
+            self.control.put('operations', record['id'], record)
+        return found
 
     def _replace(self, record, previous, name, build, delete_where, insert_where, scope_days):
-        """Receipted DELETE(scope) + INSERT(candidate) of one table, verified on the committed snapshot."""
-        from pyspark.sql import functions as F
+        """Receipted DELETE(scope) + INSERT(candidate) [+ compaction] of one table, verified on the committed snapshot."""
+        from pyspark.sql import Observation, functions as F
         from storage.spark import committed_step, execute, table_identity
         if record['receipts'].get(name, {}).get('verified'):
             return record['receipts'][name]
         publication, table = record['id'], f'{self.prefix}.{name}'
+        lean = record['plan']['persistence_mode'] == 'lean'
+        step = lambda s: committed_step(self.spark, table, publication, f'{name}:{s}', publication)
         schema = self.spark.table(table).schema
-        inserted = committed_step(self.spark, table, publication, name + ':insert', publication)
+        cast = lambda frame: frame.select(*[F.col(f.name).cast(f.dataType) for f in schema])
+        inserted = step('insert')
         candidate = record['candidates'].get(name)
         if not inserted:
-            frame = build()
-            frame = frame.select(*[F.col(f.name).cast(f.dataType) for f in schema])
-            frame.writeTo(f'{self.work}.{name}').using('iceberg').createOrReplace()
-            frame = self.spark.table(f'{self.work}.{name}')
-            count, sums = multiset_lanes(frame)
-            candidate = record['candidates'][name] = {'rows': count, 'sums': sums}
-            self.control.put('operations', publication, record)
-            if delete_where and not committed_step(self.spark, table, publication, name + ':delete', publication):
+            frame = cast(build())
+            if not lean:
+                frame.writeTo(f'{self.work}.{name}').using('iceberg').createOrReplace()
+                frame = self.spark.table(f'{self.work}.{name}')
+                count, sums = multiset_lanes(frame)
+                candidate = record['candidates'][name] = {'rows': count, 'sums': sums}
+                self.control.put('operations', publication, record)
+            if delete_where and not step('delete'):
                 execute(self.spark, f'DELETE FROM {table} WHERE {delete_where}', publication, name + ':delete', publication)
                 self.fault(name + ':delete')
-            if count:
+            if lean or candidate['rows']:
+                if lean:
+                    # Rows counted while the writer consumes them (no extra pass); independent of commit metadata.
+                    observation = Observation(f'gold_core_{name}_{uuid.uuid4().hex}')
+                    frame = frame.observe(observation, F.count(F.lit(1)).alias('rows'))
                 self._layout(frame, name, scope_days).createOrReplaceTempView('gold_core_candidate')
                 columns = ', '.join(f.name for f in schema)
                 execute(self.spark, f'INSERT INTO {table} ({columns}) SELECT {columns} FROM gold_core_candidate',
                         publication, name + ':insert', publication)
-                inserted = committed_step(self.spark, table, publication, name + ':insert', publication)
-                if not inserted:
+                inserted = step('insert')
+                if lean:
+                    candidate = record['candidates'][name] = {'rows': int(observation.get['rows'])}
+                    self.control.put('operations', publication, record)
+                if not inserted and candidate['rows']:
                     raise RuntimeError(f'Gold core commit outcome unknown for {table}; inspect snapshot metadata')
-                self.fault(name + ':insert')
+                if inserted:
+                    self.fault(name + ':insert')
         elif candidate is None:
-            raise RuntimeError(f'{table}: committed insert without a recorded candidate receipt')
-        snapshot = inserted['snapshot_id'] if inserted else table_identity(self.spark, table)['snapshot_id']
+            if not lean:
+                raise RuntimeError(f'{table}: committed insert without a recorded candidate receipt')
+            # Lean, crashed between the commit and its count receipt: count the same deterministic candidate again.
+            candidate = record['candidates'][name] = {'rows': cast(build()).count()}
+            self.control.put('operations', publication, record)
+        if inserted:
+            summary = self.spark.sql(f"SELECT summary FROM {table}.snapshots WHERE snapshot_id = {inserted['snapshot_id']}").first()['summary']
+            if int(summary.get('added-records', 0)) != candidate['rows']:
+                raise RuntimeError(f"{table}: the insert commit added {summary.get('added-records')} rows, "
+                                   f"{candidate['rows']} were computed")
+        compacted = self._compact(record, name, step)
+        snapshot = (compacted or inserted or table_identity(self.spark, table))['snapshot_id']
         committed = self._at(name, snapshot)
         scoped = committed.filter(insert_where) if insert_where else committed.limit(0)
         written = multiset_lanes(scoped)
-        if written != (candidate['rows'], candidate['sums']):
+        if (written[0] != candidate['rows']) if lean else (written != (candidate['rows'], candidate['sums'])):
             raise RuntimeError(f'{table}: committed rows differ from the computed candidate')
         keys = list(TABLES[name][2])
         if scoped.groupBy(*keys).count().filter('count > 1').limit(1).count():
@@ -300,7 +402,8 @@ class GoldCore:
             raise RuntimeError(f'{table}: committed row count differs from the receipt')
         receipt = {'table_identifier': table, 'table_uuid': table_identity(self.spark, table)['table_uuid'],
                    'snapshot_id': snapshot, 'row_count': rows, 'sums': sums, 'content_hash': multiset_value(rows, sums),
-                   'written_rows': written[0], 'removed_rows': removed[0], 'verified': True}
+                   'written_rows': written[0], 'removed_rows': removed[0], 'persistence_mode': record['plan']['persistence_mode'],
+                   'verified': True}
         record['receipts'][name] = receipt
         self.control.put('operations', publication, record)
         self.fault(name + ':verified')
@@ -420,6 +523,7 @@ class GoldCore:
                         'changed_quarters': record['plan']['changed_quarters'],
                         'recomputed_quarters': record['recomputed_quarters'], 'affected_ends': record['affected_ends'],
                         'quality_policy': QUALITY_POLICY, 'output_contract': 'm05-v3', 'hash_policy_version': HASH_V2,
+                        'persistence_mode': record['plan']['persistence_mode'], 'compactions': record.get('compactions', {}),
                         'previous': record['plan']['previous'], 'artifact_digest': record['plan']['artifact_digest'],
                         'tables': tables,
                         'outputs': {n: {k: tables[n][k] for k in ('table_identifier', 'table_uuid', 'snapshot_id',

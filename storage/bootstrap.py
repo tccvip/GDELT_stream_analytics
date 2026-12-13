@@ -12,11 +12,15 @@ Stages (durable record `heads['bootstrap:<id>']`, re-run with the same spec to r
 2. SILVER     `Silver.ingest` of that batch into a fresh Silver namespace: Bronze archives read directly (A4, never
               Kafka), `normalize`, full `canonical_sql`, receipted Iceberg commits. Tables are created first with the
               B′ (merge-on-read) properties so the namespace can later continue under the incremental writer.
-3. GOLD       `gold_assembly` (cells, endpoint assembly, `m05-v3`) for every quarter end in (start, W], persisted with
-              receipts: cells_distinct, cells_events, evidence, windows, baselines, bursts.
-4. VALIDATED  Silver accounting per source version, key uniqueness, receipt lineage, and reconciliation of the
-              persisted Gold against the independent oracle `Gold.compute` (same Silver snapshot, same coverage) at the
-              spec's oracle ends, plus evidence reconstruction (window computation G9).
+3. GOLD       the first (bulk) publication of the Gold core (`storage.gold_core.GoldCore`) into a fresh namespace:
+              Q* = every quarter of [start, W), clock W, every quarter end in (start, W]; 8 receipted tables (occ,
+              cells_distinct, cells_event_counts, cells_event_coords, evidence, windows, baselines, bursts), a
+              `gdelt-gold-core-v1` manifest and the namespace head. Persistence mode `gold_mode`: `lean` by default
+              (ADR-009 O1, 2026-12-13), `full` for an audit run.
+4. VALIDATED  Silver accounting per source version, key uniqueness, the Gold head = this publication and every table
+              unchanged since its manifest snapshot, and reconciliation of the published Gold against the
+              independent oracle `Gold.compute` (same Silver snapshot, same coverage) at the spec's oracle ends, plus
+              evidence reconstruction (window computation G9).
 5. COMPLETE   written in one PostgreSQL transaction, only after every check passed; optionally with the slot-ledger
               rows `HISTORICAL_COMMITTED` / `MISSING` for every source below W (data flow §6.1).
 
@@ -35,10 +39,9 @@ SCHEMA_VERSION = 'bprime-bootstrap-v1'
 BOUND = ('REGISTERED', 'EMPTY')
 UNBOUND_TERMINAL = ('MISSING', 'REJECTED')
 SPEC_KEYS = ('bootstrap_id', 'selection_id', 'start', 'watermark', 'silver_namespace', 'gold_namespace')
-GOLD_TABLES = ('cells_distinct', 'cells_events', 'evidence', 'windows', 'baselines', 'bursts')
-KEYS = {'windows': ['generation_id', 'window_end', 'width_minutes', 'metric', 'dimension_kind', 'dimension'],
-        'baselines': ['generation_id', 'window_end', 'width_minutes', 'dimension_kind', 'dimension'],
-        'bursts': ['generation_id', 'window_end', 'width_minutes', 'dimension_kind', 'dimension']}
+# storage.gold_core.ORDER (kept literal: this module is imported without Spark).
+GOLD_TABLES = ('occ', 'cells_distinct', 'cells_event_counts', 'cells_event_coords', 'evidence', 'windows', 'baselines', 'bursts')
+GOLD_MODES = ('lean', 'full')
 
 
 class NotReady(RuntimeError):
@@ -75,11 +78,16 @@ def validate_spec(spec):
     from storage.gold import output_contract_value, quality_policy_value
     quality_policy_value(spec.get('quality_policy', 'm05-v2'))
     output_contract_value(spec.get('output_contract', 'm05-v3'))
+    if spec.get('gold_mode', 'lean') not in GOLD_MODES:
+        raise ValueError('gold_mode: lean or full')
+    if not isinstance(spec.get('gold_files_per_day', 1), int) or spec.get('gold_files_per_day', 1) < 1:
+        raise ValueError('gold_files_per_day: a positive integer')
     oracle = spec.get('oracle_ends', 'watermark')
     if oracle not in ('all', 'watermark') and not isinstance(oracle, list):
         raise ValueError("oracle_ends: 'all', 'watermark' or a list of ISO ends")
     return {'schema': SCHEMA_VERSION, 'quality_policy': 'm05-v2', 'output_contract': 'm05-v3',
-            'oracle_ends': 'watermark', 'partitions': None, 'ledger_id': None, **spec}
+            'oracle_ends': 'watermark', 'partitions': None, 'ledger_id': None, 'gold_mode': 'lean',
+            'gold_files_per_day': 1, **spec}
 
 
 def require_complete(control, bootstrap_id):
@@ -125,14 +133,15 @@ def inventory(control, bronze, spec):
     return sorted(versions), slots, counts, snapshot['revision']
 
 
-def coverage(control, selection_slots, versions, ends, as_of, frames, policy):
-    """Gold coverage exactly as `Gold.run` derives it for a selection-pinned head, then the policy's reject rule."""
+def coverage(control, selection_slots, versions, ends, as_of, frames, policy, training=True):
+    """Gold coverage exactly as `Gold.run` derives it for a selection-pinned head, then the policy's reject rule.
+    training: add the 28 daily training ends of every end (False when `ends` already lists them, as GoldCore asks)."""
     from storage.gold import WIDTHS, attribute_slot_quality, rejected_slots
     from storage.coverage import Coverage
     slots = {(r['source']['dataset'], r['source']['feed'], r['source']['slot']): r for r in selection_slots}
     versions = set(versions)
     rows = []
-    for end in sorted({e - timedelta(days=k) for e in ends for k in range(29)}):
+    for end in sorted({e - timedelta(days=k) for e in ends for k in range(29 if training else 1)}):
         for width in WIDTHS:
             for dataset in ('events', 'mentions', 'gkg'):
                 missing, quality = 0, True
@@ -155,14 +164,6 @@ def coverage(control, selection_slots, versions, ends, as_of, frames, policy):
     rejected = {(r.file_version_id, r.dataset) for r in
                 frames['quarantine'].select('file_version_id', 'dataset').distinct().toLocalIterator()}
     return attribute_slot_quality(rows, rejected_slots(sources, rejected))
-
-
-def iceberg_store(spark, prefix):
-    """gold_assembly store: intermediates as Iceberg tables in a work namespace (shared storage, works on a cluster)."""
-    def store(name, frame):
-        frame.writeTo(f'{prefix}.{name}').using('iceberg').createOrReplace()
-        return spark.table(f'{prefix}.{name}')
-    return store
 
 
 # Oracle window rows whose arrays carry information the m05-v3 layout does not persist in the row itself (A14):
@@ -307,48 +308,70 @@ class Bootstrap:
             raise RuntimeError('Silver head changed since the Silver stage; the bootstrap input is no longer pinned')
         return frames
 
+    def generation(self, record):
+        spec = self.spec
+        return identity('bprime-bootstrap-gold-v1', spec['bootstrap_id'], record['plan']['batch_id'],
+                        record['silver']['operation'], spec['quality_policy'], spec['output_contract'])
+
     def gold_inputs(self, record, frames):
-        from storage.coverage import Coverage
+        """(ends, coverage rows of the ends and their training ends, generation) for the oracle reconciliation."""
         spec = self.spec
         ends = ends_for(spec['start'], spec['watermark'])
-        snapshot = Coverage(self.c).snapshot(spec['selection_id'])
-        if snapshot['revision'] != record['plan']['selection_revision']:
-            raise RuntimeError('Selection changed after the batch was frozen')
         batch = self.c.get('batches', record['plan']['batch_id'])
-        rows = coverage(self.c, snapshot['slots'], batch['bound']['versions'], ends, utc(record['plan']['as_of']),
+        rows = coverage(self.c, self._selection(record), batch['bound']['versions'], ends, utc(record['plan']['as_of']),
                         frames, spec['quality_policy'])
-        generation = identity('bprime-bootstrap-gold-v1', spec['bootstrap_id'], record['plan']['batch_id'],
-                              record['silver']['operation'], spec['quality_policy'], spec['output_contract'])
-        return ends, rows, generation
+        return ends, rows, self.generation(record)
 
     # -- 3. Gold -----------------------------------------------------------------------------------------------------
+    def core(self):
+        from storage.gold_core import GoldCore
+        return GoldCore(self.spark, self.c, self.bronze.objects, namespace=self.spec['gold_namespace'],
+                        manifest_root=self.settings.warehouse, files_per_day=self.spec['gold_files_per_day'],
+                        mode=self.spec['gold_mode'], fault=lambda point: self.fault('GOLD:' + point))
+
     def gold(self, record):
-        from storage import gold_assembly
+        from storage.gold_core import SilverSnapshot
+        spec = self.spec
         frames = self.frames(record)
-        ends, rows, generation = self.gold_inputs(record, frames)
-        gold = record.get('gold') or {'generation': generation, 'receipts': {}}
-        if gold['generation'] != generation:
+        ends, generation = ends_for(spec['start'], spec['watermark']), self.generation(record)
+        core = self.core()
+        gold = record.get('gold')
+        if gold is None:
+            # Isolation: the first attempt needs a fresh namespace (no head, no rows); later attempts resume the
+            # Gold core publication they started (same plan, same publication id).
+            if core.head():
+                raise RuntimeError(f"Gold namespace {spec['gold_namespace']} already has a published head")
+            self._require_fresh(spec['gold_namespace'])
+            gold = {'generation': generation, 'mode': spec['gold_mode'], 'started_at': now()}
+            record = self.save(record, gold=gold)
+        elif gold['generation'] != generation:
             raise RuntimeError('Gold generation identity changed between attempts')
-        prefix = 'lake.' + self.spec['gold_namespace']
-        work = prefix + '_work'
-        self.spark.sql(f'CREATE NAMESPACE IF NOT EXISTS {prefix}')
-        self.spark.sql(f'CREATE NAMESPACE IF NOT EXISTS {work}')
-        self._require_fresh(self.spec['gold_namespace'], generation)
-        store = iceberg_store(self.spark, work)
-        distinct, events = gold_assembly.build_cells(self.spark, frames, store)
-        outputs = gold_assembly.compute(self.spark, frames, ends, rows, generation,
-                                        quality_policy=self.spec['quality_policy'], store=store,
-                                        cells_frames=(distinct, events))
-        quarters = [end - timedelta(minutes=15) for end in ends]
-        produced = {'cells_distinct': distinct, 'cells_events': events,
-                    'evidence': gold_assembly.evidence_table(self.spark, frames, store, quarters), **outputs}
-        for name in GOLD_TABLES:
-            if name in gold['receipts'] and self._in_lineage(f'{prefix}.{name}', gold['receipts'][name]):
-                continue
-            gold['receipts'][name] = self._persist(prefix, name, produced[name], generation)
-            self.save(record, gold=gold)
-            self.fault('GOLD:' + name)
+        silver = SilverSnapshot({'namespace': spec['silver_namespace'], 'operation': record['silver']['operation'],
+                                 'snapshot_vector': record['silver']['snapshot_vector']}, frames)
+        batch = self.c.get('batches', record['plan']['batch_id'])
+        selection = self._selection(record)
+        as_of = utc(record['plan']['as_of'])
+        result = core.run(silver, [e - timedelta(minutes=15) for e in ends], clock=utc(spec['watermark']),
+                          start=utc(spec['start']),
+                          coverage=lambda all_ends: coverage(self.c, selection, batch['bound']['versions'], all_ends,
+                                                             as_of, frames, spec['quality_policy'], training=False))
+        if result.get('generation_state') != 'ACCEPTED':
+            raise RuntimeError(f"Gold core publication not accepted: {result.get('generation_state')} "
+                               f"{result.get('rejection_reason', '')}")
+        manifest = core.manifest(result['manifest_ref'])
+        gold.update(publication=result['id'], manifest_ref=result['manifest_ref'],
+                    hash_policy_version=manifest['hash_policy_version'], persistence_mode=manifest['persistence_mode'],
+                    receipts={n: {k: manifest['tables'][n][k] for k in ('table_identifier', 'table_uuid', 'snapshot_id',
+                                                                        'row_count', 'content_hash')}
+                              for n in GOLD_TABLES})
         return self.save(record, stage='GOLD', gold=gold)
+
+    def _selection(self, record):
+        from storage.coverage import Coverage
+        snapshot = Coverage(self.c).snapshot(self.spec['selection_id'])
+        if snapshot['revision'] != record['plan']['selection_revision']:
+            raise RuntimeError('Selection changed after the batch was frozen')
+        return snapshot['slots']
 
     def _in_lineage(self, table, receipt):
         from storage.spark import table_identity
@@ -358,42 +381,6 @@ class Bootstrap:
             return True
         ancestors = {r[0] for r in self.spark.sql(f'SELECT snapshot_id FROM {table}.history WHERE is_current_ancestor=true').collect()}
         return receipt['snapshot_id'] in ancestors
-
-    def _persist(self, prefix, name, frame, generation):
-        from storage.gold import HASH_V2, SCHEMAS_V3, multiset_digest
-        from storage.spark import committed_step, execute, table_identity
-        table = f'{prefix}.{name}'
-        frame = frame.persist()
-        try:
-            if name in KEYS and frame.groupBy(*KEYS[name]).count().filter('count>1').limit(1).count():
-                raise ValidationFailed(f'Duplicate Gold dimensional keys in {name}')
-            count, digest = multiset_digest(frame)
-            frame.createOrReplaceTempView('bp_gold_output')
-            if name in SCHEMAS_V3:
-                self.spark.sql(f'CREATE TABLE IF NOT EXISTS {table} ({SCHEMAS_V3[name]}) USING iceberg '
-                               'PARTITIONED BY (days(window_end))')
-            else:
-                self.spark.sql(f"CREATE TABLE IF NOT EXISTS {table} USING iceberg PARTITIONED BY (days(q)) "
-                               "TBLPROPERTIES ('format-version'='2') AS SELECT * FROM bp_gold_output WHERE false")
-            found = committed_step(self.spark, table, generation, name, generation)
-            if not found:
-                if self.spark.table(table).limit(1).count():
-                    raise RuntimeError(f'Unreceipted rows in {table}; reconcile commit history before retry')
-                if count:
-                    execute(self.spark, f'INSERT INTO {table} SELECT * FROM bp_gold_output', generation, name, generation)
-                    found = committed_step(self.spark, table, generation, name, generation)
-                    if not found:
-                        raise RuntimeError('Gold commit outcome unknown; inspect snapshot metadata')
-                else:
-                    found = table_identity(self.spark, table)
-            persisted = (self.spark.read.format('iceberg').option('versionAsOf', found['snapshot_id']).load(table)
-                         if found['snapshot_id'] is not None else self.spark.table(table).limit(0))
-            if multiset_digest(persisted) != (count, digest):
-                raise ValidationFailed(f'Gold receipt/content mismatch in {table}')
-            return {k: found[k] for k in ('table_uuid', 'snapshot_id', 'location')} | {
-                'table': table, 'row_count': count, 'content_hash': digest, 'hash_policy_version': HASH_V2}
-        finally:
-            frame.unpersist()
 
     # -- 4. validation --------------------------------------------------------------------------------------------------
     def validate(self, record):
@@ -425,7 +412,11 @@ class Bootstrap:
         prefix = 'lake.' + self.spec['gold_namespace']
         from storage.spark import table_identity
         lineage = {n: self._in_lineage(f'{prefix}.{n}', r) for n, r in record['gold']['receipts'].items()}
-        checks['gold_receipts'] = {'pass': all(lineage.values()) and set(lineage) == set(GOLD_TABLES), 'tables': lineage}
+        head = self.core().head() or {}
+        checks['gold_receipts'] = {'pass': all(lineage.values()) and set(lineage) == set(GOLD_TABLES)
+                                   and head.get('publication_id') == record['gold']['publication']
+                                   and head.get('manifest_ref') == record['gold']['manifest_ref'],
+                                   'tables': lineage, 'head_publication': head.get('publication_id')}
         # The handoff reads current tables: nothing may have been written after a receipt.
         later = {n: table_identity(self.spark, f'{prefix}.{n}')['snapshot_id'] for n, r in record['gold']['receipts'].items()
                  if r['snapshot_id'] is not None and table_identity(self.spark, f'{prefix}.{n}')['snapshot_id'] != r['snapshot_id']}
@@ -454,14 +445,13 @@ class Bootstrap:
         engine.spark = self.spark
         oracle = engine.compute(frames, sample, utc(record['plan']['as_of']), generation, rows,
                                 self.spec['quality_policy'], self.spec['output_contract'])
-        prefix = 'lake.' + self.spec['gold_namespace']
+        manifest, published = self.core().read()
+        if manifest['publication_id'] != record['gold']['publication']:
+            raise RuntimeError('The Gold head is not the bootstrap publication')
         result = {'ends': len(sample), 'tables': {}}
         for name in ('windows', 'baselines', 'bursts'):
             o = masked(oracle[name], name).localCheckpoint()
-            c = masked(self.spark.read.format('iceberg').option(
-                'versionAsOf', record['gold']['receipts'][name]['snapshot_id']).load(f'{prefix}.{name}')
-                if record['gold']['receipts'][name]['snapshot_id'] else self.spark.table(f'{prefix}.{name}').limit(0),
-                name).filter(F.col('window_end').isin(sample)).select(*o.columns)
+            c = masked(published[name], name).filter(F.col('window_end').isin(sample)).select(*o.columns)
             exact = (c.exceptAll(o).count(), o.exceptAll(c).count())
             item = {'rows': c.count(), 'oracle_rows': o.count(), 'only_bootstrap': exact[0], 'only_oracle': exact[1]}
             if exact != (0, 0):
@@ -469,10 +459,8 @@ class Bootstrap:
                 item['b_prime_tolerance'] = {k: tolerant[k] for k in ('result', 'mismatch_count')}
             item['pass'] = exact == (0, 0) or item['b_prime_tolerance']['result'] == 'PASS'
             result['tables'][name] = item
-        evidence = self.spark.read.format('iceberg').option(
-            'versionAsOf', record['gold']['receipts']['evidence']['snapshot_id']).load(f'{prefix}.evidence') \
-            if record['gold']['receipts']['evidence']['snapshot_id'] else None
-        if evidence is not None:
+        evidence = published['evidence']
+        if manifest['tables']['evidence']['snapshot_id'] is not None:
             rebuilt = cells.window_evidence(evidence, cells.requests(self.spark, sample)).select(
                 'window_end', 'width_minutes', F.when(F.col('family') == 'gkg_label', 'A03').otherwise('A04').alias('metric'),
                 F.col('kind').alias('dimension_kind'), F.col('label').alias('dimension'), 'sources', 'evidence')

@@ -1,7 +1,8 @@
 # ADR-009: Accuracy first; performance comes from removing redundant work
 
 - Status: **Accepted** for the principle (§Decision 1–3, 2026-12-12). O1 **Accepted for the experimental replay
-  Gold path only** (2026-12-12, see §O1 status). O2 **Accepted for new B′ namespaces** (2026-12-13, see §O2
+  Gold path** (2026-12-12, see §O1 status) **and extended to the Gold core's bulk publication and the M6 bootstrap**
+  (2026-12-13, see §O1 scope extension). O2 **Accepted for new B′ namespaces** (2026-12-13, see §O2
   status). O3 remains **Proposed**; O4 is resolved by ADR-010.
 - Date: 2026-12-12.
 - Decision owner: project owner/user.
@@ -143,3 +144,32 @@ migration: [ADR-010](ADR-010-thin-silver-observation-index.md). The O4 row above
   - Gold 168.8–171.6 s (r4 `full`) → 128.0–128.9 s (`lean`, two runs).
   - Receipts identical to `full` on every table.
   - 16 persistence and fault-injection tests pass.
+
+## O1 scope extension (2026-12-13): Gold core bulk publication and M6 bootstrap
+
+- **Approval evidence.** Owner, 2026-12-13, after the real-data Gold core smoke run (pre-write hash plus post-write
+  verification ≈ 41% of Gold core time): "Approve ADR-009 O1 `lean` mode for GoldCore bulk / M6 bootstrap: Keep
+  `full` as the audit mode, and add `lean` mode for bulk/M6 (write directly with Spark Observation count check, skip
+  work-table + pre-write hash, keep post-write v2 digest, duplicate-key check, `added-records` reconciliation, and
+  manifest atomic head swap). Record this O1 scope extension in ADR-009."
+- **Scope.** `storage/gold_core.py` `GoldCore(mode='lean')`, accepted only for the **first publication of a
+  namespace** (bulk); an incremental publication in `lean` is refused. `storage/bootstrap.py` uses it by default
+  (spec `gold_mode`, `lean` | `full`). `full` stays the default of `GoldCore` and the audit mode. `Gold.run`, the
+  live path and serving are unchanged. The receipt definition is the O2 v2 hash (`multiset-sha256-sum-v2`).
+- **Protocol per table (`lean`):**
+  1. **Expected count:** rows counted while the writer consumes them (Spark `Observation`, no extra pass).
+  2. **Receipted INSERT** (tagged `m04.operation` / `m04.step`); a retry finds the commit and never re-inserts.
+  3. **Count reconciliation:** expected = the INSERT snapshot's `added-records` = the committed scope count.
+  4. **Duplicate keys:** one scan of the committed scope.
+  5. **Content hash:** v2 lanes of the committed scope (the receipt); full-table count checked.
+  6. **Publication:** `gdelt-gold-core-v1` manifest, then the atomic head swap; nothing is visible before.
+
+  Crash between the commit and its count receipt: the retry recounts the same deterministic candidate.
+- **Moved to `full` (audit) mode:** materializing the candidate in the work namespace and its pre-write v2 lanes,
+  the only check proving that the stored values are exactly the computed values. **Residual risk:** a writer or
+  storage fault that changes values without changing the row count is not caught by a `lean` bulk publication.
+  It is caught by a `full` run of the same input (equal manifest hashes) and by the M6 oracle reconciliation at its
+  sample ends. Tests: `test_lean_does_not_detect_a_count_preserving_value_change_full_does`,
+  `test_lean_detects_rows_added_or_dropped_after_counting`.
+- **Evidence:** [Gold core verification](../../verification/gold_core.md) §5 (lean = full manifests on real data,
+  timings).

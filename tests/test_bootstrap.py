@@ -34,12 +34,14 @@ class RangeTests(unittest.TestCase):
 class SpecTests(unittest.TestCase):
     def test_defaults_are_the_accepted_contracts(self):
         spec = validate_spec(SPEC)
-        self.assertEqual((spec['quality_policy'], spec['output_contract'], spec['oracle_ends']),
-                         ('m05-v2', 'm05-v3', 'watermark'))
+        self.assertEqual((spec['quality_policy'], spec['output_contract'], spec['oracle_ends'], spec['gold_mode'],
+                          spec['gold_files_per_day']), ('m05-v2', 'm05-v3', 'watermark', 'lean', 1))
+        self.assertEqual(validate_spec({**SPEC, 'gold_mode': 'full'})['gold_mode'], 'full')
 
     def test_rejections(self):
         for bad in ({**SPEC, 'gold_namespace': 'ns_s'}, {k: v for k, v in SPEC.items() if k != 'selection_id'},
-                    {**SPEC, 'quality_policy': 'm05-v9'}, {**SPEC, 'oracle_ends': 'some'}, {**SPEC, 'schema': 'x'}):
+                    {**SPEC, 'quality_policy': 'm05-v9'}, {**SPEC, 'oracle_ends': 'some'}, {**SPEC, 'schema': 'x'},
+                    {**SPEC, 'gold_mode': 'fast'}, {**SPEC, 'gold_files_per_day': 0}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 validate_spec(bad)
 

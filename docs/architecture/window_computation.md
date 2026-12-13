@@ -9,7 +9,8 @@ endpoint assembler (`storage/gold_assembly.py`, promoted 2026-12-12), and (2026-
 with `qrev`, `m05-v3` windows without arrays (A14) and the standalone Gold core for bulk and incremental
 publication (`storage/gold_core.py`; [verification](../verification/gold_core.md)). M1 is **PARTIALLY QUALIFIED**
 ([M1 qualification](../verification/m1_qualification.md)): R1 passed on real data; R5 is incomplete. Not yet built:
-serving and streaming integration, and the M6 bootstrap's switch to the Gold core.
+serving and streaming integration. The M6 bootstrap publishes its Gold through the core (2026-12-13, `lean` by
+default; local tests and a real-data smoke only, not rerun with services).
 - Deployed code computes `m05-v1` by bounded full recomputation (`storage/gold.py`).
 - The metric definitions and formulas in the [analytics specification](../project/business_problem.md) and in
   `Gold.compute` are **unchanged**.
@@ -83,8 +84,15 @@ recomputed, never incremented.
 - Publication is manifest-based: per-table receipted Iceberg commits, verification of each committed snapshot
   (scope rows equal the computed candidate by count and v2 lanes; no duplicate keys; full-table count), a
   `gdelt-gold-core-v1` manifest with the exact snapshot id of every table, then one atomic head swap. Readers read
-  every table at the manifest's snapshot. Writes use an explicit layout (one task per day partition, and per width
-  for the outputs) with `write.distribution-mode=none`.
+  every table at the manifest's snapshot. Writes use an explicit layout with `write.distribution-mode=none`: the q
+  tables are partitioned by day, the outputs by (day, width); rows are clustered by partition inside each task, so
+  one commit writes at most `files_per_day` files per partition.
+- Row-level deletes are merge-on-read (position delete files; no data file is rewritten by a DELETE). A tagged,
+  content-verified bin-pack compaction rewrites a day once one of its partitions holds more than
+  `max_files_per_partition` (default 16, owner decision 2026-12-13) data plus delete files, so the files per partition stay bounded.
+- Work tables (`<namespace>_work`) are purged once a publication is accepted, rejected or abandoned.
+- Persistence modes: `full` (default; candidate materialized and hashed before the write) and `lean` (ADR-009 O1,
+  first publication of a namespace only, used by the M6 bootstrap).
 - `occ` retention (48 h) and `cells` retention (29 days) are not implemented yet.
 
 ## 4. Exact distinct counting: the gap algorithm (A9)

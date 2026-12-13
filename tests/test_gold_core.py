@@ -8,9 +8,18 @@ exact changed quarters Q* (late insertions, removals, dispute flips in both dire
   column; A03/A04 drill-down rebuilt from the pinned evidence equals the oracle's arrays.
 - Incremental: bulk(A) then incremental(B, Q*) equals a fresh bulk(B), all 8 tables.
 - Receipts: every manifest table hash equals a full multiset-sha256-sum-v2 pass over its pinned snapshot; serving's
-  verify_outputs accepts the manifest; explicit layout bounds the files per day partition.
-- Fault injection: a crash after every publication step, then resume; a writer that stores rows other than the
-  computed ones; a second publication while one is unfinished; abandon + rollback; stale head; evidence retention.
+  verify_outputs accepts the manifest; explicit layout: one file per partition (day; day and width for outputs).
+- Merge-on-read: incremental DELETEs add position delete files and never rewrite data files; compaction keeps every
+  partition within max_files_per_partition and preserves content; work tables are purged once a publication is
+  terminal (accepted, rejected, abandoned) and kept for the retry of a crashed one.
+- Fault injection: a crash after every publication step (compaction included), then resume; a writer that stores
+  rows other than the computed ones; a second publication while one is unfinished; abandon + rollback; stale head;
+  evidence retention.
+- Lean (ADR-009 O1, bulk only): equals full; refused for incremental; detects rows added or dropped after counting;
+  documents that a count-preserving value change is caught by full only; crash at every step, including between
+  the commit and its count receipt, then resume.
+- M6 wiring: Bootstrap.gold publishes through the core (lean), resumes after a crash, refuses a namespace with a
+  head, and its oracle reconciliation passes.
 """
 import os
 import tempfile
@@ -114,14 +123,14 @@ class GoldCoreTests(unittest.TestCase):
                     rows.append((end, width, dataset, missing, missing == 0, (k + len(dataset)) % 5 != 0))
         return rows
 
-    def core(self, namespace=None, objects=None, control=None, fault=lambda point: None, files_per_day=1):
+    def core(self, namespace=None, objects=None, control=None, fault=lambda point: None, files_per_day=1, **options):
         import sys
         from storage.gold_core import GoldCore
         sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_storage imports its sibling modules
         from test_storage import MemoryControl
         return GoldCore(self.spark, control or MemoryControl(), objects or MemoryObjects(),
                         namespace=namespace or 'gc_' + uuid.uuid4().hex[:8], manifest_root='mem://gold',
-                        files_per_day=files_per_day, fault=fault)
+                        files_per_day=files_per_day, fault=fault, **options)
 
     def silver(self, name, frames):
         from storage.gold_core import SilverSnapshot
@@ -130,6 +139,16 @@ class GoldCoreTests(unittest.TestCase):
     def bulk(self, core, frames, name, quarters=None, clock=None):
         return core.run(self.silver(name, frames), quarters or self.quarters, clock=clock or self.clock,
                         coverage=self.coverage, start=self.start)
+
+    def work_exists(self, core):
+        return bool(self.spark.sql(f"SHOW NAMESPACES IN lake LIKE '{core.namespace}_work'").collect())
+
+    def assertBounded(self, core):
+        from storage.gold_core import ORDER
+        for name in ORDER:
+            parts = self.spark.sql(f'SELECT partition, file_count, position_delete_file_count FROM {core.prefix}.{name}.partitions').collect()
+            self.assertTrue(all(r.file_count + r.position_delete_file_count <= core.max_files for r in parts),
+                            (name, [(r.file_count, r.position_delete_file_count) for r in parts]))
 
     def content(self, core, name, frame=None):
         """Multiset digest of a table at the head, generation_id excluded (publication ids differ by namespace)."""
@@ -183,10 +202,13 @@ class GoldCoreTests(unittest.TestCase):
         arrays = oracle['windows'].filter(BY_REFERENCE).select(*rebuilt.columns)
         self.assertGreater(arrays.count(), 0)
         self.assertEqual((rebuilt.exceptAll(arrays).count(), arrays.exceptAll(rebuilt).count()), (0, 0))
-        # Layout: at most 3 files (one per width) per day partition of each output commit, 1 per q table.
-        for name, bound in (('windows', 3), ('baselines', 3), ('bursts', 3), ('occ', 1), ('cells_distinct', 1)):
-            per_day = self.spark.sql(f"SELECT partition, count(*) n FROM {core.prefix}.{name}.files GROUP BY partition").collect()
-            self.assertTrue(per_day and max(r.n for r in per_day) <= bound, (name, [r.n for r in per_day]))
+        # Layout: exactly one data file per partition ((day, width) for outputs, day for q tables), no deletes.
+        for name in ORDER:
+            parts = self.spark.sql(f'SELECT partition, file_count, position_delete_file_count FROM {core.prefix}.{name}.partitions').collect()
+            self.assertTrue(parts and all((r.file_count, r.position_delete_file_count) == (1, 0) for r in parts), name)
+            if name in OUTPUTS:
+                self.assertEqual(len(parts[0].partition), 2)
+        self.assertFalse(self.work_exists(core))
 
     def test_incremental_equals_bulk(self):
         bulk_b = self.core()
@@ -226,14 +248,14 @@ class GoldCoreTests(unittest.TestCase):
         reference = self.core()
         self.bulk(reference, frames_a, 'A', quarters, clock)
         reference.run(self.silver('B', frames_b), changed, clock=clock, coverage=self.coverage)
-        points = [f'{n}:{s}' for n in ORDER for s in ('delete', 'insert', 'verified')] + ['assembled', 'manifest']
+        points = [f'{n}:{s}' for n in ORDER for s in ('delete', 'insert', 'compact', 'verified')] + ['assembled', 'manifest']
         seen, armed = [], {'point': None}
 
         def fault(point):
             seen.append(point)
             if point == armed['point']:
                 raise Crash(point)
-        core = self.core(fault=fault)
+        core = self.core(fault=fault, max_files_per_partition=2)   # every rewritten partition is compacted
         self.bulk(core, frames_a, 'A', quarters, clock)
         crashed = []
         for point in points:
@@ -245,8 +267,12 @@ class GoldCoreTests(unittest.TestCase):
         armed['point'] = None
         record = core.run(self.silver('B', frames_b), changed, clock=clock, coverage=self.coverage)
         self.assertEqual(record['generation_state'], 'ACCEPTED')
-        self.assertGreaterEqual(len(crashed), 20, crashed)  # every reachable step crashed once and resumed
+        self.assertGreaterEqual(len(crashed), 25, crashed)  # every reachable step crashed once and resumed
+        self.assertTrue(any(p.endswith(':compact') for p in crashed), crashed)
+        self.assertTrue(record['compactions'] and all(c['verified'] for c in record['compactions'].values()))
         self.assertSameState(core, reference)
+        self.assertBounded(core)
+        self.assertFalse(self.work_exists(core))
         # Resume never repeats a committed step: one insert snapshot per table and publication.
         for name in ('occ', 'windows'):
             steps = [r.summary.get('m04.step') for r in self.spark.sql(
@@ -278,7 +304,8 @@ class GoldCoreTests(unittest.TestCase):
             return frame.unionByName(frame.limit(1)) if name == 'windows' else frame
         GoldCore._layout = corrupt
         try:
-            with self.assertRaisesRegex(RuntimeError, 'differ from the computed candidate'):
+            # The extra row is refused by the INSERT's added-records check (or, if counts agree, the lanes check).
+            with self.assertRaisesRegex(RuntimeError, 'the insert commit added|differ from the computed candidate'):
                 self.bulk(core, frames_a, 'A', quarters, clock)
         finally:
             GoldCore._layout = original
@@ -305,7 +332,9 @@ class GoldCoreTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'Unfinished Gold core publication'):
             core.run(self.silver('B', frames_b), changed, clock=clock, coverage=self.coverage)
         self.assertEqual(core.head(), head)
+        self.assertTrue(self.work_exists(core))      # kept for the retry of the crashed publication
         core.abandon(pending[0]['id'])
+        self.assertFalse(self.work_exists(core))
         record = core.run(self.silver('B', frames_b), changed, clock=clock, coverage=self.coverage)
         self.assertEqual(record['generation_state'], 'ACCEPTED')
         self.assertSameState(core, reference)
@@ -325,6 +354,7 @@ class GoldCoreTests(unittest.TestCase):
         core.fault = fault
         record = core.run(self.silver('B', frames_b), changed, clock=clock, coverage=self.coverage)
         self.assertEqual(record['generation_state'], 'REJECTED')
+        self.assertFalse(self.work_exists(core))
         self.assertEqual(core.head()['publication_id'], 'other')
         core.control.put('heads', core.head_key, head)  # restore the true head; tables hold the rejected writes
         core.fault = lambda point: None
@@ -352,6 +382,174 @@ class GoldCoreTests(unittest.TestCase):
         present = {r.qrev for r in core.read(include_evidence=False)[1]['evidence'].select('qrev').distinct().collect()}
         self.assertFalse(set(replaced.values()) & present)
         self.assertEqual(self.content(core, 'evidence'), self.content(core, 'evidence', core.read()[1]['evidence']))
+
+    # -- merge-on-read and bounded layout ------------------------------------------------------------------------------
+    def test_incremental_deletes_are_merge_on_read_and_layout_stays_bounded(self):
+        frames_a, frames_b, clock, changed, quarters = self.small()
+        fresh = self.core()
+        self.bulk(fresh, frames_b, 'B', quarters, clock)
+        core = self.core(max_files_per_partition=3)
+        self.bulk(core, frames_a, 'A', quarters, clock)
+        compacted = []
+        for k, (name, frames) in enumerate((('B', frames_b), ('A', frames_a), ('B', frames_b))):
+            record = core.run(self.silver(f'{name}{k}', frames), changed, clock=clock, coverage=self.coverage)
+            self.assertEqual(record['generation_state'], 'ACCEPTED')
+            compacted += list(record.get('compactions', {}))
+            self.assertBounded(core)
+            self.assertFalse(self.work_exists(core))
+            for table in ('occ', 'windows', 'bursts'):
+                deletes = [r.summary for r in self.spark.sql(f'SELECT summary FROM {core.prefix}.{table}.snapshots').collect()
+                           if r.summary.get('m04.operation') == record['id'] and r.summary.get('m04.step') == table + ':delete']
+                self.assertEqual(len(deletes), 1, table)
+                self.assertNotIn('added-data-files', deletes[0])       # no data file rewritten by the DELETE
+                self.assertIn('added-position-delete-files', deletes[0])
+        self.assertTrue(compacted)
+        for name in ('occ', 'windows', 'baselines', 'bursts', 'cells_distinct', 'cells_event_counts'):
+            self.assertEqual(self.content(core, name), self.content(fresh, name))   # final state B == fresh bulk(B)
+
+    # -- lean (ADR-009 O1, bulk only) -----------------------------------------------------------------------------------
+    def test_lean_bulk_equals_full_and_is_refused_for_incremental(self):
+        from storage.gold_core import ORDER
+        frames_a, frames_b, clock, changed, quarters = self.small()
+        full, lean = self.core(), self.core(mode='lean')
+        self.bulk(full, frames_a, 'A', quarters, clock)
+        record = self.bulk(lean, frames_a, 'A', quarters, clock)
+        self.assertEqual(record['generation_state'], 'ACCEPTED')
+        a, b = full.read(include_evidence=False)[0], lean.read(include_evidence=False)[0]
+        self.assertEqual((a['persistence_mode'], b['persistence_mode']), ('full', 'lean'))
+        for name in ORDER:   # outputs carry generation_id = publication id: compared without it below
+            if name not in OUTPUTS:
+                self.assertEqual((a['tables'][name]['row_count'], a['tables'][name]['content_hash']),
+                                 (b['tables'][name]['row_count'], b['tables'][name]['content_hash']), name)
+        self.assertSameState(full, lean)
+        self.assertFalse(self.work_exists(lean))
+        with self.assertRaisesRegex(ValueError, 'first \\(bulk\\) publication'):
+            lean.run(self.silver('B', frames_b), changed, clock=clock, coverage=self.coverage)
+
+    def corrupted(self, table, change, mode, expect=None):
+        from storage.gold_core import GoldCore
+        frames_a, _, clock, _, quarters = self.small()
+        core = self.core(mode=mode)
+        original = GoldCore._layout
+
+        def layout(self_, frame, name, days):
+            frame = original(self_, frame, name, days)
+            return change(frame) if name == table else frame
+        GoldCore._layout = layout
+        try:
+            if expect:
+                with self.assertRaisesRegex(RuntimeError, expect):
+                    self.bulk(core, frames_a, 'A', quarters, clock)
+                self.assertIsNone(core.head())
+                return None
+            return self.bulk(core, frames_a, 'A', quarters, clock)
+        finally:
+            GoldCore._layout = original
+
+    def test_lean_detects_rows_added_or_dropped_after_counting(self):
+        self.corrupted('windows', lambda f: f.unionByName(f.limit(1)), 'lean', 'the insert commit added')
+        self.corrupted('bursts', lambda f: f.filter('pmod(xxhash64(dimension), 5) <> 0'), 'lean', 'the insert commit added')
+
+    def test_lean_does_not_detect_a_count_preserving_value_change_full_does(self):
+        from pyspark.sql import functions as F
+        change = lambda f: f.withColumn('n', F.col('n') + 1)
+        record = self.corrupted('cells_event_counts', change, 'lean')
+        self.assertEqual(record['generation_state'], 'ACCEPTED')     # residual risk accepted in ADR-009 O1
+        self.corrupted('cells_event_counts', change, 'full', 'differ from the computed candidate')
+
+    def test_lean_crash_after_every_step_then_resume(self):
+        from storage.gold_core import ORDER
+        frames_a, _, clock, _, quarters = self.small()
+        seen = []
+        reference = self.core(fault=seen.append, mode='lean')         # dry run: the points a lean bulk passes
+        self.bulk(reference, frames_a, 'A', quarters, clock)
+        armed = {'point': None}
+
+        def fault(point):
+            if point == armed['point']:
+                raise Crash(point)
+        core = self.core(fault=fault, mode='lean')
+        crashed = []
+        # 'assembled' fires only in the run that verifies the last output (a resume after bursts:verified skips it).
+        points = [p for p in seen if p not in ('accepted', 'assembled')]
+        self.assertIn('windows:insert', points)
+        for point in points:
+            armed['point'] = point
+            try:
+                self.bulk(core, frames_a, 'A', quarters, clock)
+            except Crash:
+                crashed.append(point)
+                if point == 'windows:insert':
+                    # The commit happened but its observed count was never receipted: the retry recounts.
+                    pending = [r for r in core.control.rows('operations') if r['state'] == 'PENDING'][0]
+                    del pending['candidates']['windows']
+                    core.control.put('operations', pending['id'], pending)
+        armed['point'] = None
+        record = self.bulk(core, frames_a, 'A', quarters, clock)
+        self.assertEqual(record['generation_state'], 'ACCEPTED')
+        self.assertEqual(crashed, points)
+        self.assertGreaterEqual(len(points), 2 * len(ORDER), points)
+        self.assertSameState(core, reference)
+        for name in ('occ', 'windows'):
+            steps = [r.summary.get('m04.step') for r in self.spark.sql(
+                f'SELECT summary FROM {core.prefix}.{name}.snapshots').collect() if r.summary.get('m04.operation') == record['id']]
+            self.assertEqual(steps, [name + ':insert'])
+
+    # -- M6 wiring ------------------------------------------------------------------------------------------------------
+    def test_m6_bootstrap_gold_stage_publishes_through_the_core(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest import mock
+        from storage import bootstrap as m6
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_storage import MemoryControl
+        frames_a, _, clock, _, _ = self.small()
+        control = MemoryControl()
+        tag = uuid.uuid4().hex[:8]
+        spec = m6.validate_spec({'bootstrap_id': 'b' + tag, 'selection_id': 's', 'start': self.B.isoformat(),
+                                 'watermark': clock.isoformat(), 'silver_namespace': 'ms_' + tag,
+                                 'gold_namespace': 'mg_' + tag, 'oracle_ends': [(self.B + k * self.Q).isoformat() for k in (1, 7, 16)]})
+        self.assertEqual(spec['gold_mode'], 'lean')
+        armed = {'point': 'GOLD:windows:verified'}
+
+        def fault(point):
+            if point == armed['point']:
+                raise Crash(point)
+        boot = object.__new__(m6.Bootstrap)
+        boot.spec, boot.spark, boot.c, boot.fault, boot.timings = spec, self.spark, control, fault, {}
+        boot.settings = SimpleNamespace(warehouse='mem://warehouse')
+        boot.bronze = SimpleNamespace(objects=MemoryObjects(), control=control)
+        boot.frames = lambda record: frames_a
+        boot._selection = lambda record: []
+        boot.save = lambda record, **updates: record.update(updates) or record
+        control.put('batches', 'batch', {'bound': {'versions': []}})
+        record = {'plan': {'batch_id': 'batch', 'as_of': clock.isoformat(), 'selection_revision': 1},
+                  'silver': {'operation': 'silver-op', 'snapshot_vector': {'events': 1}}, 'stage': 'SILVER'}
+        fake = lambda c, sel, versions, ends, as_of, frames, policy, training=True: self.coverage(
+            sorted({e - timedelta(days=d) for e in ends for d in range(29 if training else 1)}))
+        with mock.patch.object(m6, 'coverage', fake):
+            with self.assertRaises(Crash):
+                boot.gold(record)
+            self.assertNotIn('publication', record['gold'])
+            armed['point'] = None
+            record = boot.gold(record)                                   # resumes the same publication
+            self.assertEqual(record['stage'], 'GOLD')
+            self.assertEqual((record['gold']['persistence_mode'], record['gold']['hash_policy_version']),
+                             ('lean', 'multiset-sha256-sum-v2'))
+            self.assertEqual(set(record['gold']['receipts']), set(m6.GOLD_TABLES))
+            self.assertTrue(all(boot._in_lineage(r['table_identifier'], r) for r in record['gold']['receipts'].values()))
+            result = boot.reconcile(record, frames_a)
+            self.assertTrue(result['pass'], result)
+            self.assertEqual(result['ends'], 3)
+            core = boot.core()
+            self.assertFalse(self.work_exists(core))
+            reference = self.core()
+            self.bulk(reference, frames_a, 'A', [self.B + k * self.Q for k in range(16)], clock)
+            self.assertSameState(core, reference)
+            again = object.__new__(m6.Bootstrap)
+            again.__dict__.update(boot.__dict__)
+            with self.assertRaisesRegex(RuntimeError, 'already has a published head'):
+                again.gold({**record, 'gold': None})
 
 
 if __name__ == '__main__':
