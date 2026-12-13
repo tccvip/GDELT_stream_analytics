@@ -6,7 +6,7 @@ For the original local prototype, [ADR-002](docs/architecture/adr/ADR-002-protot
 
 M04 has [application workflows and manual setup](storage/docs/operations.md) for Bronze and canonical Silver. Practical Bronze handoff and native Silver ingest/retry/rebuild tests have [passed on existing services](storage/docs/validation.md); full recovery/restore acceptance remains incomplete. The [final Phase 2 verification and 2026-11-22 addendum](storage/docs/phase2-final-verification.md) record tested coverage/correction contracts and the remaining historical-baseline, restore, maintenance and broader fault-qualification gaps. Bounded [Gold/M05](storage/docs/m05-operations.md) is implemented. [Phase 3/M06](docs/modules/phase3.md) adds Structured Streaming in `processing/`, shared normalization/Silver application, consumer completion, bounded analytics, timer/repair and checkpoint recovery. Its [verification report](docs/modules/phase3-verification.md) distinguishes passed local gates from remaining checks; this is not a distributed-readiness claim.
 
-[Phase 4/M07–M08](docs/modules/phase4.md) adds accepted-Gold ClickHouse publication and a provisioned Grafana dashboard under `serving/`. Its [runbook](docs/operations/phase4.md) and [verification record](docs/modules/phase4-verification.md) distinguish implementation from actual local acceptance; M09/M10 remain later work.
+[Phase 4/M07–M08](docs/modules/phase4.md) adds accepted-Gold ClickHouse publication and a provisioned Grafana dashboard under `serving/`. Its [runbook](docs/operations/phase4.md) and [verification record](docs/modules/phase4-verification.md) distinguish implementation from actual local acceptance.
 
 The deployed pipeline runs on GKE with the legacy frozen-epoch model and M09 operational telemetry.
 
@@ -14,7 +14,7 @@ The deployed pipeline runs on GKE with the legacy frozen-epoch model and M09 ope
 - GDELT → Bronze (GCS) → Kafka → one long-running Spark Structured Streaming application → Iceberg Silver/Gold (GCS) → ClickHouse → Grafana;
 - historical backfill runs as Spark batch from Bronze.
 
-It is partially implemented, locally only: the M1 analytical core (partially qualified) and the M6 historical bootstrap (qualified on synthetic data and one real 8-slot sample) run on a laptop ([status](docs/README.md#current-status)). No B′ component is deployed, and the 120 s p95 latency objective is not yet demonstrated. The B′ design documents are listed in the [documentation index](docs/README.md).
+It is partially implemented, locally only: the M1 analytical core (partially qualified) and the M6 historical bootstrap (qualified on synthetic data and one real 8-slot sample) run on a laptop ([status](docs/README.md#current-status)). No B′ component is deployed, and the 120 s p95 latency objective is not yet demonstrated. For running, troubleshooting, performance work and the dated current status, start at the [documentation index](docs/README.md).
 
 ## Phase 1 ingestion
 

@@ -243,6 +243,41 @@ Procedure for `livea` epoch 2 (prepared, not executed):
 4. Run verify.
 5. Purge the staged rows of `b31ace3c` later, under review.
 
+**Reader result limit (documented; fix not implemented).** `m08_reader` has
+`limit = 1000000`, which silently truncates any result to 1M rows. The verifier reads
+each `active_<table>` whole through that identity. Once one relation exceeds 1M rows,
+the streamed digest will differ from the plan and verification fails closed, never
+passing falsely. Dashboard panels select small filtered subsets and are unaffected.
+
+The minimum safe fix keeps the reader's limit and permissions unchanged. The verifier
+reads each active relation in key order, in pages of at most 500,000 rows
+(`WHERE row_key > last ORDER BY row_key LIMIT 500000`), and hashes the rows as they
+stream. Before any relation over 1M rows is qualified, this needs a test that
+deliberately crosses the 1M-row limit.
+
+**Serving container memory (revised acceptance; 2026-12-11).** The serving Job runs
+with the driver resources: memory limit 6 GiB (6,442,450,944 bytes), request 4 GiB. Its
+Spark driver JVM shares the container, with `spark.driver.memory=3g`.
+
+Local measurements of the real reader path (`toLocalIterator` without prefetch) on one
+relation of 1.21M rows:
+
+| Read partitions | JVM peak | Python peak |
+|---|---|---|
+| 8 (about 152k rows each) | 2,523 MiB | 254 MiB |
+| 24 (about 50k rows each) | 1,801 MiB | 252 MiB |
+
+The JVM is bounded by its heap setting, but it fills toward that bound as partitions
+grow. Python grows only through the index, about 74 B per row.
+
+Acceptance therefore needs a live measurement at 1.21M rows:
+- the container working-set peak, from Cloud Monitoring;
+- with JVM and Python RSS sampled separately in the pod;
+- peak at most 4 GiB, at least 1.5 GiB below the limit, with no OOM.
+
+Python RSS alone is not acceptance. If the JVM drives the peak over 4 GiB, the smallest
+remedy is to bound the serving read's split size. Raising the limit is not a remedy.
+
 The ordered publisher uses an existing PostgreSQL session advisory lock per target.
 It never takes over the canonical commit-owner role or changes canonical ownership.
 No new SQL migration is needed: existing JSON heads permissions suffice. Local M07

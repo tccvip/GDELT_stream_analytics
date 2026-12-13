@@ -1,5 +1,7 @@
 # Attempt 9 deployment plan (C1 + C3) — prepared for review, NOT executed
 
+> **Status note (2026-12-11):** this plan has since been executed. Attempt 9 (`gdelt-a9`) is the live deployment. The text below is kept as the historical proposal. Current procedures are in the [cluster operations guide](cluster_operations.md); current status is in the [docs index](../README.md#current-status).
+
 Status: **proposal**; readiness review 2026-12-10 (§3.2–§6). Every cloud step below needs explicit owner approval. Nothing here has
 been run against GCP or the cluster except the read-only inspections cited.
 Depends on: [ADR-005](../architecture/adr/ADR-005-bronze-on-gcs.md) (Proposed),
