@@ -70,6 +70,12 @@ Two kinds of cost were found:
 - **Merging the Silver and Gold layers:** saves about 10 s per 32 slots at most (estimate) and breaks canonical
   pinning, late-data correction and the required layer contract. Not adopted.
 
+## O4 status (2026-12-13): resolved by ADR-010
+
+Owner instruction of 2026-12-13 ("Silver: Thin Observation Index"): `observations` becomes a thin identity/provenance
+index and Bronze the payload evidence; canonical GKG keeps its canonical payload. Decision, guarantee mapping and
+migration: [ADR-010](ADR-010-thin-silver-observation-index.md). The O4 row above is the original open question.
+
 ## O1 status (2026-12-12): accepted for the experimental replay Gold path only
 
 - **Approval evidence.** Owner instruction of 2026-12-12: "Proceed with ADR-009 O1 for the experimental gap-cell

@@ -1,8 +1,8 @@
 """Regression tests for the cached-input lifecycle of `Silver.apply` (M6 scratch optimization, 2026-12-13) and for
 retiring a never-started operation (real Iceberg evidence; RETIRED no longer blocks canonical work).
 
-The change releases the deduplicated input (cache and temp view) after the observations/quarantine steps, its last
-use, instead of at the end of the operation. These tests run `Silver.apply` end to end (opt-in RUN_SILVER_LIFECYCLE=1;
+C3 released the deduplicated input after the observations/quarantine steps; under ADR-010 (thin observation index)
+the input feeds the canonical steps and is released when the operation ends. These tests run `Silver.apply` end to end (opt-in RUN_SILVER_LIFECYCLE=1;
 pinned Iceberg runtime and M04_COMMIT_JAR, local Hadoop catalog, in-memory control) and check that duplicate
 handling and conflict detection are unchanged and that nothing is cached when the canonical relations are built.
 """
@@ -63,29 +63,29 @@ class ApplyLifecycleTests(unittest.TestCase):
         bronze = SimpleNamespace(control=self.control, load_batch=lambda batch: manifest)
         return Silver(replace(Settings(), namespace='lifecycle_' + uuid.uuid4().hex[:8]), bronze, self.spark)
 
-    def test_duplicates_collapse_and_cached_input_is_released_before_canonical_merges(self):
-        import storage.silver as silver
-        from storage.silver import SCHEMA
+    def test_duplicates_collapse_and_cached_input_is_released_after_canonical_merges(self):
+        """ADR-010 changed the lifecycle: the thin index holds no payload, so the deduplicated input is the source of
+        new canonical rows and stays cached through the canonical steps (C3's early release no longer applies). It
+        must still be the only wide cached frame there, and be released when the operation ends."""
+        from storage.silver import SCHEMA, Silver
         a, b, c, _ = rows()
         engine = self.engine()
         persisted_at_canonical = []
-        original = silver.canonical_sql
+        original = Silver.canonical_step
 
-        def spy(observations, dataset):
+        def spy(self_, operation, name, incoming, *args, **kwargs):
             persisted_at_canonical.append(self.spark.sparkContext._jsc.getPersistentRDDs().size())
-            return original(observations, dataset)
-        silver.canonical_sql = spy
+            return original(self_, operation, name, incoming, *args, **kwargs)
+        Silver.canonical_step = spy
         try:
             frame = self.spark.createDataFrame([a, a, b, c, c], SCHEMA)
             result = engine.apply('synthetic-batch', frame, {'kind': 'stream', 'case': 'dup'}, 'op-dup')
         finally:
-            silver.canonical_sql = original
+            Silver.canonical_step = original
         self.assertEqual(result['state'], 'COMPLETE')
         self.assertEqual(result['counts'], {'ACCEPTED': 3})
         self.assertEqual(self.spark.table(engine.prefix + '.observations').count(), 3)
-        # Released after the observations/quarantine steps: nothing cached when the canonical relation is built
-        # (the per-dataset desired frame is persisted after canonical_sql returns).
-        self.assertEqual(persisted_at_canonical, [0, 0, 0])
+        self.assertEqual(persisted_at_canonical, [1, 1, 1])      # only the deduplicated input
         self.assertEqual(self.spark.sparkContext._jsc.getPersistentRDDs().size(), 0)
         head = self.control.get('heads', engine.settings.namespace)
         self.assertEqual(head['source_versions'], ['version'])   # stream input versions collected before release
@@ -114,7 +114,7 @@ class ApplyLifecycleTests(unittest.TestCase):
     def test_retire_evidence_on_real_iceberg_tables(self):
         from storage.control import now
         from storage.reconcile import classify_retire, retire_evidence
-        from storage.silver import SCHEMA
+        from storage.silver import OBSERVATION_COLUMNS, SCHEMA
         from storage.spark import table_identity
         engine = self.engine()
         engine.initialize()
@@ -125,7 +125,7 @@ class ApplyLifecycleTests(unittest.TestCase):
         self.assertEqual(classify_retire(old, retire_evidence(self.spark, old))[0], 'RETIREABLE')
         a, _, _, _ = rows()
         self.spark.createDataFrame([a], SCHEMA).createOrReplaceTempView('retire_probe')
-        self.spark.sql(f'INSERT INTO {engine.prefix}.observations SELECT * FROM retire_probe')
+        self.spark.sql(f"INSERT INTO {engine.prefix}.observations SELECT {', '.join(OBSERVATION_COLUMNS)} FROM retire_probe")
         outcome, reasons = classify_retire(old, retire_evidence(self.spark, old))
         self.assertEqual(outcome, 'NOT_RETIREABLE')
         self.assertTrue(any(r.startswith('observations:') for r in reasons))

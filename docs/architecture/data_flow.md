@@ -73,6 +73,11 @@ The PostgreSQL slot ledger is the durable source state. One row per source versi
   `file_version_id`;
 - the stream's committed offsets are at or above `last_offset` on **every** partition in the marker.
 
+Implementation note ([ADR-010](adr/ADR-010-thin-silver-observation-index.md)): beyond the count rule, the consumer
+also proves content. Once a version's landed count equals the marker's accepted count, its Bronze archive is read
+once; the publisher digest is recomputed over the landed row numbers and each landed row's `payload_hash`
+(quarantine: source fields) must equal the Bronze re-derivation.
+
 **Cross-topic and cross-partition ordering is not relied on [P].**
 - A marker seen before its data leaves `v` `PUBLISHED` until later batches land the rows.
 - A marker's arrival alone never finalizes an endpoint.
@@ -105,6 +110,15 @@ K_Δ = keys(Δ) ∪ { k : rec(k) ∈ records(Δ) }        (the second part is GK
   `K_Δ`. That makes the GKG reuse closure one hop.
 
 The full `canonical_sql` over all observations remains the independent oracle.
+
+**Thin observation index ([ADR-010](adr/ADR-010-thin-silver-observation-index.md), 2026-12-13).** Observations hold no
+payload: key, `payload_hash`, choice-order columns, `gkg_record_id` and the Bronze locator (`file_version_id`,
+`row_number`). Per key of `K_Δ`, occurrences, distinct hashes and the first occurrence come from the index. The
+chosen row's payload comes from Δ or the key's existing canonical row: the previous canonical row is the first of
+the prior occurrences, so the new first is one of the two [P]. Bronze is read only to verify a key becoming
+DISPUTED, to compare a repeated hash with a prior non-canonical representative (hashes never prove equality), or for
+a chosen row held by neither. The same key-scoped step serves the historical/rebuild writer. The oracle
+`canonical_sql` runs over Bronze-derived full rows (ADR-004 D3 V2 as amended).
 
 ### 4.2 Physical design: locator partitioning
 

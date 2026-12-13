@@ -104,6 +104,26 @@ Silver uses explicit schemas and Parquet-backed Iceberg. Refine field positions/
 
 Equal keys and equal typed values collapse with provenance. Equal event/GKG keys with unequal typed content remain disputed and excluded from strict analytics until explicit resolution. Late discovery of a conflict retracts earlier eligible contributions. Do not choose the last arrival, normalize URLs aggressively or deduplicate real-world incidents implicitly. Hashes index typed equality; collisions require comparing complete typed values.
 
+### Silver tables ([ADR-010](../../docs/architecture/adr/ADR-010-thin-silver-observation-index.md), 2026-12-13)
+
+| Table | Schema | Role |
+| --- | --- | --- |
+| `observations` | `row_id, dataset, feed, file_version_id, row_number, observed_at, business_key, payload_hash, gkg_record_id, ingested_at` (`storage.silver.OBSERVATION_SCHEMA`) | Thin identity/provenance index: one row per accepted source occurrence; no payload. The original evidence is the Bronze row at (`file_version_id`, `row_number`) |
+| `quarantine` | Complete normalized row (`storage.silver.SCHEMA`), raw bytes where the archive path has them | Rejected rows and their reasons |
+| `events`, `mentions`, `gkg` | Normalized row without `raw_b64`, plus `status`, `source_occurrences` (`CANONICAL_SCHEMA`) | Canonical facts; the chosen occurrence's payload |
+
+- `payload_hash` = `identity('payload-v1', serialized typed vector)` is the normal-path payload fingerprint. It indexes
+  typed equality and never proves it: a key becoming DISPUTED is verified against Bronze, and a new occurrence sharing
+  a hash with its key's occurrences is compared on complete typed values; a contradiction fails closed.
+- `source_occurrences` counts distinct occurrences (`row_id`) of the key in the index; a replayed source row adds none.
+- Full payload retrieval is a targeted exception: verifying a new DISPUTED key, a prior representative of a repeated
+  hash, a canonical row held by neither the batch nor the canonical table, the stream completion proof of a completed
+  source version, and the periodic reference oracle.
+- Canonicalization is key-scoped on every write path: keys of the batch's new occurrences, and for GKG every key
+  sharing a record ID with them (the `RECORD_ID_REUSED` closure, which also updates earlier canonical rows).
+- Compatibility: namespaces written before ADR-010 (wide `observations`, `equality_payload` columns) are refused by the
+  writers, never migrated in place; new data goes to new namespaces. The previous artifact still reads old namespaces.
+
 Global deduplication covers all canonical partitions, including records whose corrected timestamps move dates. The incoming date is not the deduplication boundary. Deduplicate MERGE source actions per target key and test canonical key uniqueness; Iceberg is not a primary-key constraint service. Every actual change produces old/new contribution evidence and coverage/quality revisions for invalidation. A transport duplicate with no canonical change produces no new analytical contribution.
 
 ## Gold generation manifest

@@ -184,7 +184,7 @@ These contracts are accepted under [ADR-008](../architecture/adr/ADR-008-continu
 | --- | --- | --- | --- | --- |
 | Bronze | Source objects + manifests | Original ZIP per source version (`file_version_id`) | GCS create-only objects | [ADR-005](../architecture/adr/ADR-005-bronze-on-gcs.md); immutable |
 | Control | Slot ledger | Source version `v = (dataset, feed, slot, file_version_id)` | PostgreSQL | State, `expected_records`, per-topic/partition offset ranges, consumed counts ([data flow §3](../architecture/data_flow.md#3-slot-ledger-and-kafka-completion-markers)) |
-| Silver | `observations` | `row_id` (deterministic occurrence) | Key-derived locator | Insert-only; deduplicated on `row_id` |
+| Silver | `observations` | `row_id` (deterministic occurrence) | Key-derived locator | Insert-only; deduplicated on `row_id`. Thin identity/provenance index, no payload; Bronze row (`file_version_id`, `row_number`) is the evidence ([ADR-010](../architecture/adr/ADR-010-thin-silver-observation-index.md)) |
 | Silver | `quarantine` | `row_id` + reason | Ingestion day | Feeds reject accounting and `m05-v2` rule (a) |
 | Silver | Canonical `events` / `mentions` / `gkg` | `business_key` (events `str(event_id)`; mentions `identity('mention-v1', equality)`; GKG `identity('gkg-v2', record_id, collection_id, document_identifier)`) | Locator: `truncate(event_id, 1e6)` / `days(observed_at)` / GKG record-ID date prefix | Key-scoped canonical with merge-on-read ([data flow §4](../architecture/data_flow.md#4-incremental-silver)) |
 | Gold | `occ` | `(q, family, kind, label, item)`; `doc = struct(collection_id, document_identifier)` | `days(q)` | Counting identity only; 48 h retention |

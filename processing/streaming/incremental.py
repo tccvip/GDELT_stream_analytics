@@ -52,7 +52,7 @@ def consumable(rows, marker, end_offsets):
     """CONSUMED rule (data flow §3) for one version: offsets cover the marker and Silver reproduces the publisher.
 
     `rows` is the version's (count, output digest, bound violations) reconstructed from committed Silver
-    observations + quarantine (`control.source_digests`). Returns 'CONSUMED', 'PENDING' or raises on a contradiction."""
+    observations + quarantine and immutable Bronze (`Stream.digests`, `control.bronze_digests`). Returns 'CONSUMED', 'PENDING' or raises on a contradiction."""
     for key, (_, end) in marker['ranges'].items():
         topic, partition = key.rsplit(':', 1)
         if int(end_offsets.get(topic, {}).get(partition, -1)) < end:
@@ -90,25 +90,38 @@ class Stream:
             (self.config['stream_id'],)).fetchone()
 
     def digests(self, versions):
-        """Per version (count, digest, bound violations) from committed Silver; only the named versions are read."""
-        from .control import source_digests
+        """Per version (count, digest, violations) from committed Silver; only the named versions are read.
+
+        Counts come from the landed row numbers alone. The content proof (`control.bronze_digests`: publisher digest
+        and per-row payload re-derived from immutable Bronze, ADR-010) runs only for versions whose landed count
+        equals the marker's accepted count, the only case in which `consumable` compares digests; a smaller count is
+        PENDING and a larger one a contradiction without it."""
+        from dataclasses import replace
+        from .control import archive_lines, bronze_digests, landed_rows
+        import hashlib
         if not versions:
             return {}
         manifests = {v: self.manifest(v) for v in versions}
-        bounds = {}
+        bounds, accepted = {}, {}
         for v in versions:
             m = self.ledger.version_row(v)['marker']
             bounds[v] = (m['counts']['total'], frozenset(n for n, _ in m['rejected']))
+            accepted[v] = m['counts']['accepted']
         p = self.silver.prefix
         scope = ','.join("'" + v + "'" for v in versions)
-        frame = self.spark.sql(f'''SELECT file_version_id, row_number, source_fields FROM {p}.observations
-                                   WHERE file_version_id IN ({scope}) UNION ALL
-                                   SELECT file_version_id, row_number, source_fields FROM {p}.quarantine
-                                   WHERE file_version_id IN ({scope})''')
-        found = {v: (n, h, b) for v, n, h, b in frame.repartition('file_version_id').sortWithinPartitions(
-            'file_version_id', 'row_number').rdd.mapPartitions(lambda part: source_digests(part, manifests, bounds)).collect()}
-        import hashlib
-        return {v: found.get(v, (0, hashlib.sha256().hexdigest(), 0)) for v in versions}
+        frame = landed_rows(self.spark.sql(f'SELECT * FROM {p}.observations WHERE file_version_id IN ({scope})'),
+                            self.spark.sql(f'SELECT * FROM {p}.quarantine WHERE file_version_id IN ({scope})'))
+        counts = {r[0]: r[1] for r in frame.groupBy('file_version_id').count().collect()}
+        full = [v for v in versions if counts.get(v, 0) == accepted[v] and accepted[v]]
+        found = {v: (counts.get(v, 0), None, 0) for v in versions if v not in full}
+        if full:
+            read = archive_lines(replace(self.settings, control_dsn='', catalog_password=''))
+            subset = frame.filter(frame.file_version_id.isin(full))
+            found.update({v: (n, h, b) for v, n, h, b in subset.repartition('file_version_id').sortWithinPartitions(
+                'file_version_id', 'row_number').rdd.mapPartitions(
+                    lambda part: bronze_digests(part, manifests, bounds, read)).collect()})
+        return {v: found.get(v, (0, hashlib.sha256().hexdigest(), 0)) if counts.get(v, 0) == 0 else found[v]
+                for v in versions}
 
     def ready(self, end_offsets):
         """PUBLISHED versions that are now consumable, with their evidence."""
