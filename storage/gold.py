@@ -5,7 +5,7 @@ import json
 import math
 import re
 
-from storage.control import now, canonical
+from storage.control import FINISHED, now, canonical
 from storage.manifests import artifact, identity, serialize, sha256, verify_manifest
 from storage.objects import Objects
 from storage.silver import Silver
@@ -37,6 +37,12 @@ dimension_kind STRING, dimension STRING, count BIGINT, denominator BIGINT, share
 support BIGINT, expected DOUBLE, excess DOUBLE, lift DOUBLE, score DOUBLE,
 eligibility STRING, rank INT'''
 SCHEMAS = dict(windows=WINDOW_SCHEMA, baselines=BASELINE_SCHEMA, bursts=BURST_SCHEMA)
+# m05-v3 persisted layout (ADR-008 A14; window computation §3/§6): window rows without the sources/evidence arrays.
+# A03 label and A04 event drill-down is served from the per-quarter evidence table; the A05 coordinate row's
+# one-element evidence array equals its dimension (the event id). Gold.compute (the oracle) and the legacy dense-v1
+# path keep SCHEMAS unchanged; so does the serving compatibility boundary.
+WINDOW_SCHEMA_V3 = WINDOW_SCHEMA.replace('\nsources ARRAY<STRING>, evidence ARRAY<STRING>, ', '\n')
+SCHEMAS_V3 = dict(windows=WINDOW_SCHEMA_V3, baselines=BASELINE_SCHEMA, bursts=BURST_SCHEMA)
 
 # Baseline/burst SQL shared by every output contract. The dense rendering is the exact m05-v1
 # text; m05-v3 (window computation §7) only parameterizes the label set and its join.
@@ -231,14 +237,23 @@ def _row_hashes(frame):
     return frame.select(row_hash(frame.columns).alias('row'))
 
 
+def _row_hash_bytes(frame):
+    """The same per-row SHA-256 as _row_hashes, as 32-byte BINARY: half the bytes to persist and shuffle."""
+    from pyspark.sql import functions as F
+    return frame.select(F.unhex(row_hash(frame.columns)).alias('row'))
+
+
 def logical_digest(frame, partition_rows=DIGEST_PARTITION_ROWS, block_rows=DIGEST_BLOCK_ROWS):
     """(row count, SHA-256 over the sorted per-row hex hashes, each followed by a newline).
 
     Hash sorted SHA-256 logical-row digests; never return large JSON payloads to Python. The value is
     identical to logical_digest_reference: order- and partitioning-independent, duplicates counted with
     multiplicity. Row hashes are computed once (the reference's global sort evaluated the wide projection
-    twice, once for range sampling) and spilled to disk at 64 bytes per row. They are then range-partitioned into
-    ceil(count / partition_rows) sorted partitions. Executors join each partition's hashes, in order, into blocks of
+    twice, once for range sampling) and spilled to disk as 32-byte BINARY values. They are then range-partitioned
+    into ceil(count / partition_rows) sorted partitions. Spark orders BINARY by unsigned bytes, lexicographically;
+    for equal-length values that is the order of their lowercase hex strings, so the sort equals the reference's.
+    Each sorted partition is turned back into lowercase hex in the JVM (a per-row projection, which keeps partition
+    and within-partition order). Executors join each partition's hashes, in order, into blocks of
     at most block_rows lines ("<hex>\\n" each); the driver feeds the blocks to SHA-256 in partition order, one
     partition at a time. SHA-256 is a streaming hash, so update(b1); update(b2) equals update(b1 + b2): the input
     bytes are exactly the reference's, block boundaries do not matter. Partition k holds only hashes below those of
@@ -246,12 +261,14 @@ def logical_digest(frame, partition_rows=DIGEST_PARTITION_ROWS, block_rows=DIGES
     the global sort. The driver holds one partition's blocks (about partition_rows x 65 bytes) at a time.
     """
     from pyspark import StorageLevel
-    hashes = _row_hashes(frame).persist(StorageLevel.DISK_ONLY)
+    from pyspark.sql import functions as F
+    hashes = _row_hash_bytes(frame).persist(StorageLevel.DISK_ONLY)
     try:
         count = hashes.count()
         digest, seen = hashlib.sha256(), 0
         if count:
-            seen = _digest_blocks(_sorted_partitions(hashes, count, partition_rows), digest, block_rows)
+            ordered = _sorted_partitions(hashes, count, partition_rows).select(F.lower(F.hex('row')).alias('row'))
+            seen = _digest_blocks(ordered, digest, block_rows)
         if seen != count:
             raise RuntimeError(f'Digest stream returned {seen} of {count} row hashes')
         return count, digest.hexdigest()
@@ -294,6 +311,82 @@ def logical_digest_reference(frame):
         digest.update(row.row.encode() + b'\n')
         count += 1
     return count, digest.hexdigest()
+
+
+# ---------------------------------------------------------------- content hash policies (ADR-009 O2)
+HASH_V1 = 'sorted-row-sha256-v1'
+HASH_V2 = 'multiset-sha256-sum-v2'
+MULTISET_LANES = 8
+MULTISET_MAX_ROWS = 2 ** 31 - 1  # exact BIGINT lane sums: 8 x 32-bit lanes x fewer than 2**31 rows < 2**63
+
+
+def multiset_lane_columns(columns):
+    """The 8 unsigned 32-bit lanes of the v1 row hash (same canonical JSON and SHA-256 as row_hash)."""
+    from pyspark.sql import functions as F
+    h = row_hash(columns)
+    return [F.conv(F.substring(h, 1 + 8 * j, 8), 16, 10).cast('bigint') for j in range(MULTISET_LANES)]
+
+
+def multiset_value(count, sums):
+    """Final v2 value from the row count and the exact lane sums."""
+    if count < 0 or len(sums) != MULTISET_LANES:
+        raise ValueError('Invalid multiset lanes')
+    text = HASH_V2 + '\n' + str(int(count)) + '\n' + ''.join(f'{int(s)}\n' for s in sums)
+    return hashlib.sha256(text.encode('ascii')).hexdigest()
+
+
+def _require_utc(spark):
+    if spark.conf.get('spark.sql.session.timeZone') != 'UTC':
+        raise ValueError(f'{HASH_V2} requires a UTC Spark session (to_json formats timestamps in the session zone)')
+
+
+def multiset_lanes(frame):
+    """(row count, [8 exact lane sums]) of ``frame``: one aggregation pass, no sort, no shuffle of rows."""
+    from pyspark.sql import functions as F
+    _require_utc(frame.sparkSession)
+    lanes = multiset_lane_columns(frame.columns)
+    row = frame.select(*[lane.alias(f'l{j}') for j, lane in enumerate(lanes)]).agg(
+        F.count(F.lit(1)).alias('n'), *[F.coalesce(F.sum(f'l{j}'), F.lit(0)).alias(f's{j}') for j in range(MULTISET_LANES)]).first()
+    if row['n'] > MULTISET_MAX_ROWS:
+        raise ValueError(f'{HASH_V2} is defined for fewer than 2**31 rows')
+    return int(row['n']), [int(row[f's{j}']) for j in range(MULTISET_LANES)]
+
+
+def multiset_digest(frame):
+    """(row count, multiset-sha256-sum-v2) of ``frame``.
+
+    Row hash: exactly v1's per-row SHA-256 of the canonical JSON (row_hash). The 256-bit hash is split into 8
+    unsigned 32-bit lanes and each lane is summed exactly over all rows. Integer addition is commutative and
+    associative, so the value does not depend on partitioning, task order, retries or AQE, and duplicate rows add
+    again (multiplicity kept; never XOR). Final value: SHA-256 of '<version>\\n<count>\\n<s0>\\n...<s7>\\n'.
+    Threat model (accepted, ADR-009 O2): integrity against accidental faults only. Additive multiset hashes admit
+    crafted collisions (generalized birthday / k-sum), so v2 is not a defence against adversarially chosen rows.
+    Shared with v1: to_json writes timestamps to milliseconds and INT/BIGINT identically.
+    """
+    count, sums = multiset_lanes(frame)
+    return count, multiset_value(count, sums)
+
+
+def multiset_reference(hex_hashes):
+    """Independent pure-Python v2 aggregation from per-row hex hashes (tests only)."""
+    hex_hashes = list(hex_hashes)
+    sums = [sum(int(h[8 * j:8 * j + 8], 16) for h in hex_hashes) for j in range(MULTISET_LANES)]
+    return len(hex_hashes), multiset_value(len(hex_hashes), sums)
+
+
+DIGESTS = {HASH_V1: logical_digest, HASH_V2: multiset_digest}
+
+
+def content_digest(frame, version):
+    """(row count, value) under the named hash policy; unknown or missing versions are refused."""
+    if version not in DIGESTS:
+        raise ValueError(f'Unknown hash policy version: {version!r}')
+    return DIGESTS[version](frame)
+
+
+def verify_content(frame, version, rows, value):
+    """True when ``frame`` has exactly the receipted content under ``version`` (refuses unknown versions)."""
+    return content_digest(frame, version) == (rows, value)
 
 
 class Gold:
@@ -468,7 +561,7 @@ class Gold:
             if work.get('completed_revision')==repair['revision']:
                 return self.control.get('operations',work['generation_id'])
         with canonical(self.control, owner):
-            if any(r['state']!='COMPLETE' and r.get('kind')!='gold-generation' for r in self.control.rows('operations')):
+            if any(r['state'] not in FINISHED and r.get('kind')!='gold-generation' for r in self.control.rows('operations')):
                 raise RuntimeError('Reconcile unfinished Silver operations before Gold')
             head,frames = Silver(self.settings,self.bronze,self.spark).read_head(silver_head)
             batch = self.control.get('operations',head['operation_id'])['batch_id']
@@ -534,7 +627,7 @@ class Gold:
                 # representation on first execution and receipt recovery.
                 plan['claim']=json.loads(serialize(claim))
             generation = identity('gold-generation-v1',plan)
-            if any(r['state']!='COMPLETE' and r['id']!=generation for r in self.control.rows('operations')):
+            if any(r['state'] not in FINISHED and r['id']!=generation for r in self.control.rows('operations')):
                 raise RuntimeError('Reconcile unfinished canonical generation before starting another')
             record = self.control.get('operations',generation)
             if record and record['state']=='COMPLETE':

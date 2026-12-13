@@ -3,7 +3,7 @@ import copy
 import json
 from pathlib import Path
 
-from .settings import ROOT, fingerprint, validate
+from .settings import ROOT, SCRATCH_DEFAULT, fingerprint, validate
 
 
 SPARK_DRIVER='gdelt.io/spark-driver'
@@ -104,7 +104,7 @@ def render(c):
         mount_config(template['spec'],cont,'gdelt-config','/run/config')
         mount_secret(template['spec'],cont,'gdelt-trust','/run/trust')
         template['spec']['volumes'] += [{'name':'private','emptyDir':{'medium':'Memory','sizeLimit':'32Mi'}},
-                                      {'name':'scratch','emptyDir':{'sizeLimit':'8Gi'}}]
+                                      {'name':'scratch','emptyDir':{'sizeLimit':c.get('scratch',{}).get(name,SCRATCH_DEFAULT)}}]
         cont['volumeMounts'] += [{'name':'private','mountPath':'/run/gdelt'},{'name':'scratch','mountPath':'/work'}]
         for secret_name,path in role_secrets(role).items():mount_secret(template['spec'],cont,secret_name,path)
         return template,cont

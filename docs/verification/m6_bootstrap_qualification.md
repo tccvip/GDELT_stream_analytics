@@ -6,6 +6,14 @@ written to GCS, run on GKE or published.
 **Status:** M6 bootstrap is **implemented and locally qualified on synthetic data, with a real-data run on the 8-slot
 P11 sample**. It is **not cloud-qualified and not deployed**. Handoff to live streaming is not implemented (out of scope).
 
+**Update 2026-12-13 (§10):** the Gold stage now publishes through the Gold core (`storage/gold_core.py`, `lean` by
+default, ADR-009 O1 scope extension); the local service harness passes **16/16** on that code (commit `688e329`).
+§2–§4 describe the 2026-12-12 Gold stage (6 tables, per-table persist), kept as history.
+
+**Update 2026-12-13 (§14):** **cloud-qualified on the two-day dataset** on GKE (attempt f, image
+`bprime-m6-20261213d`): bootstrap COMPLETE, oracle at the watermark 0 differences; R5 stopped after 1 of 32 ends by
+owner decision.
+
 Evidence: `.local-data/m6-local-20261212/`:
 - `run5/result.json`: the synthetic qualification, 16/16 checks;
 - `real3/result-recovered.json`: the real-data run;
@@ -157,7 +165,7 @@ Shuffle written was about 52× the compressed Bronze input on real data: Iceberg
    - The test ran the resolution as the schema owner. A grant change needs approval.
 4. **Iceberg catalog cache staleness** in a long-running session (found on the incremental path). The bootstrap session also sets `spark.sql.catalog.lake.cache-enabled=false`.
 5. **`snapshot-id` reads** are no longer accepted by Iceberg 1.12 (`versionAsOf` is). Fixed in the new code.
-6. **`<gold>_work` intermediates** are left after COMPLETE. They should be purged after completion: a follow-up, a storage cost only.
+6. **`<gold>_work` intermediates** are left after COMPLETE. They should be purged after completion: a follow-up, a storage cost only. **Resolved 2026-12-13:** the Gold core purges its work namespace when a publication is terminal (§10).
 7. **Local JDK drift:** 17.0.21.1 on the laptop against the pinned 17.0.21.0.3. The runtime check fails closed, as designed.
 
 ## 6. Cloud capacity (read-only, 2026-12-12)
@@ -270,3 +278,275 @@ Other checks:
 - Snapshot expiry must not run on a namespace with an UNRESOLVED operation (runbook rule).
 - Reconciling a bootstrap Silver operation leaves the bootstrap record FAILED. Rerunning the bootstrap spec resumes it;
   this follows from the C1 path but wasn't run as a separate bootstrap test.
+
+## 10. Update 2026-12-13: Gold stage on the Gold core, local service harness 16/16
+
+**Change (commit `688e329`, owner instructions of 2026-12-13).** Stage GOLD is the first (bulk) publication of
+`GoldCore` into a fresh namespace: Q* = every quarter of `[start, W)`, clock `W`, every end in `(start, W]`.
+- **Tables:** 8 (`occ`, `cells_distinct`, `cells_event_counts`, `cells_event_coords`, `evidence`, `windows`,
+  `baselines`, `bursts`), a `gdelt-gold-core-v1` manifest and the namespace head.
+- **Persistence:** spec `gold_mode`: `lean` (default; ADR-009 O1 scope extension) or `full`. Receipts are
+  `multiset-sha256-sum-v2`.
+- **Layout:** merge-on-read tables; outputs partitioned by (day, width); work namespace purged after publication.
+- **Validation** adds: the Gold head is this publication. The oracle reconciliation reads `GoldCore.read()`.
+- **Compatibility:** bootstrap records created before this change are refused (spec gains `gold_mode`); a fresh
+  bootstrap is required (owner decision 2026-12-13).
+- **Harness:** the Gold crash point is now `GOLD:windows:verified`; tamper stops at `GOLD:accepted`;
+  reproducibility compares the 8 core tables.
+
+**Run.**
+- **Command:** `python -m processing.bootstrap_local RUN IVY`, run from the `silver-thin-index` worktree on commit
+  `688e329`. Environment wrapper: `.local-data/m6-harness-20261213/env.sh` (local env file, pinned JDK 17.0.21.0.3,
+  `local[2]` master).
+- **Services and isolation:** local PostgreSQL 16.10 and SeaweedFS 4.53, started for the run and stopped
+  afterwards; isolated control database `m6_fb22b360d7`, left in place.
+- **Duration:** 421 s.
+- **Evidence:** `.local-data/m6-harness-20261213/run1/result.json`, `run1.log`.
+
+| Case | Result |
+|---|---|
+| Inventory: invalid archive; duplicate versions; non-terminal inventory refused before writing; terminal after resolution (105 REGISTERED, 1 EMPTY, 517 MISSING, 1 REJECTED) | PASS (4 checks) |
+| External SIGKILL while Silver reads Bronze | PASS: no commit, never COMPLETE |
+| Kill between the observations commit and its receipt | PASS: found again on resume, not duplicated |
+| **Kill after Gold `windows` is verified** | PASS: Gold core publication PENDING with occ, cells_distinct, cells_event_counts, cells_event_coords, evidence, windows verified (not baselines/bursts); bootstrap stage SILVER; resumed |
+| Kill after validation, before completion | PASS: stage VALIDATED, `require_complete` refuses |
+| Final resume | PASS: COMPLETE; attempts NotReady, 4 crashes, COMPLETE |
+| Oracle at **all 104 ends** (`m05-v2`, `m05-v3`) | PASS: windows 26,901, baselines 1,430, bursts 1,430 rows, 0/0 each; evidence drill-down 13,899 rows 0/0 |
+| Ledger | PASS: 106 HISTORICAL_COMMITTED + 518 MISSING |
+| `require_complete`; rerun of a COMPLETE bootstrap | PASS: accepted; no-op |
+| Independent second bootstrap | PASS: COMPLETE; identical Silver (5 tables) and Gold (8 tables, generation id excluded) |
+| **Row written after the Gold head was accepted** | PASS: validation fails `gold_unchanged_since_receipt`, state FAILED, handoff refused |
+
+**Resources (clean bootstrap B, synthetic data, not a cloud measurement).**
+- **Wall time:** startup 4.9 s, Silver 35.8 s, Gold 29.7 s, validation 20.6 s.
+- **Peak RSS:** 3.4 GB.
+- **CPU:** 314 s.
+- **Scratch peak:** 188 MB.
+
+**Other checks on the same code.**
+- **Tests:** `RUN_GOLD_CORE=1 tests.test_gold_core` 14 OK; `tests.test_bootstrap` 10 OK; default suite 693 OK,
+  137 skipped.
+- **Real-data smoke** (8 real slots, Gold core lean via `Bootstrap.gold`, oracle 0/0 at 2 ends):
+  [Gold core verification §6](gold_core.md#6-real-data-smoke-local-2026-12-13).
+
+**Not qualified by this run.** Cloud execution (GKE, GCS, the JDBC catalog on Cloud SQL), real-data scale (two-day
+or 28-day range), and the real-data `m05-v2` comparison R5.
+
+## 11. Update 2026-12-13: `abandon-operation` (owner approval, option 1)
+
+**Why.** Cloud attempt c left Silver operation `692ed782…` FAILED with 4 receipts (observations, quarantine,
+events, mentions) in namespace `m6s_2d_20261213b`. Its bootstrap record `m6_2d_20261213b` is FAILED at PREPARED.
+- FAILED is unfinished, so the global guard in `Silver.apply` blocks every new canonical operation.
+- `retire-operation` only takes never-started operations.
+- The batch was frozen with code that is no longer deployed, so the operation cannot be resumed on the new image.
+
+**Command.** `python -m storage abandon-operation OP --reason TEXT [--apply]` (`storage/reconcile.py` `abandon`). It
+reports by default and applies only when the rules hold:
+- state FAILED (an UNRESOLVED operation must be reconciled first; a never-started PENDING operation is retired);
+- the operation's namespace has no Silver head, so its partial tables were never visible;
+- every receipt is the same table (UUID) with its snapshot still on the current lineage;
+- no bootstrap record bound to its batch is COMPLETE.
+
+**Applying.**
+- Holds the persistent `canonical` owner. It can be acquired only after every previous owner was released, i.e.
+  after the operator proved the old driver and tasks stopped.
+- Re-reads the evidence, then in one transaction:
+  - moves the operation FAILED → RETIRED (`retired.kind = ABANDONED`, with evidence and reason);
+  - marks the bound bootstrap records FAILED with `abandoned_operation`, including a stale RUNNING one.
+- Deletes nothing: the partial tables stay as evidence. Other operations and records are untouched.
+
+**New guards.** `Silver.apply` refuses a RETIRED operation, and `Bootstrap.run` refuses an abandoned record.
+
+**Tests.**
+- `tests/test_abandon_operation.py`, 8 OK: rules, report-only, apply, unrelated record untouched, owner and reason
+  required, a second apply refused, abandoned bootstrap refuses to resume.
+- `RUN_SILVER_LIFECYCLE=1 tests.test_silver_input_lifecycle`, 6 OK, including a real-Iceberg case: a partial
+  operation blocks new work → abandoned → its resume is refused → unrelated work completes.
+- Default suite 701 OK, 138 skipped.
+
+## 12. Update 2026-12-13: cloud attempt d Silver OOM, local reproduction and fix
+
+**Cloud failure (attempt d, image `bprime-m6-20261213b`).**
+- Executor `OutOfMemoryError: Java heap space` in `Silver._verify_repeats` (silver.py:651), in the canonical step after
+  `events` (observations, quarantine and events had committed).
+- The deduplicated input cached with `persist()` (MEMORY_AND_DISK, deserialized) had been evicted to disk. Reading it
+  back unrolled each partition onto the 3 GiB heap ("Not enough space to cache rdd_21_11 … computed 419.3 MiB so
+  far"). Not scratch: peak 2.9 of 20 GiB.
+- **Root cause:** `Silver.ingest(partitions=16)` read 1,152 archives (2.73 GB compressed) in 16 tasks. With no
+  duplicates `deduplicate` returns the input unshuffled, so the cached partitions were the reader partitions:
+  about 170 MB compressed, 0.4–1.7 GB on the heap. `spark.sql.shuffle.partitions` = 64 cannot change that. Attempt b
+  failed the same way.
+
+**Fix (`storage/silver.py`).**
+- `reader_groups`: archive-reader tasks are bin-packed by compressed size, at most `READ_TASK_BYTES` = 16 MiB each
+  (an archive above it is one task). `partitions` can only raise parallelism. The operation identity and input digest
+  are unchanged.
+- The cached input, the step's observation scope and the existing canonical rows of the touched keys are persisted
+  `DISK_ONLY`, so a cached block is streamed back from disk and never unrolled onto the heap.
+- `_verify_repeats` already works on `(business_key, payload_hash)`. Its stage only read the wide cached input
+  underneath, which the fix addresses.
+
+**Local reproduction** (`.local-data/silver-oom-20261213/`: `repro.py`, `guard.py`, `heap.py`, `runs/*`).
+- **Input:** real 2026-12-10 Bronze (sha256-verified copies), read by the production `Silver.ingest` through the
+  local gs:// reader.
+- **Memory:** one JVM with a 3 GiB heap and `local[2]` (2 task slots per 3 GiB, as a cloud executor); 64 shuffle
+  partitions, zstd.
+- **Metrics:** heap figures are peak executor metrics from the event log. "Unrolls" counts the "Not enough space to
+  cache" events.
+
+| Run | Code | Input | Reader tasks | State | Heap peak (MiB of 3,072) | Storage peak (MiB) | Unrolls (max MiB) | Seconds |
+|---|---|---|---|---|---:|---:|---|---:|
+| baseline-p2 | 95185e0 | 190 archives, 340 MB | 2 (cloud size, cache fits) | COMPLETE | 2,706 | 1,612 | 0 | 121 |
+| baseline-p4-all | 95185e0 | 318 archives, 697 MB | 4 (cloud size) | COMPLETE | 2,870 | 1,640 | 55 (476) | 225 |
+| baseline-p3-all | 95185e0 | same | 3 (1.4× cloud) | COMPLETE | 2,914 | 1,607 | 60 (769) | 256 |
+| baseline-p2-all | 95185e0 | same | 2 (2× cloud) | COMPLETE | 2,943 | 1,658 | 29 (658) | 238 |
+| fixed-p4-all | fix | same | size-bounded (`partitions=4`) | COMPLETE | 2,275 | 929 | 0 | 243 |
+| fixed-p2-all | fix | same | size-bounded (`partitions=2`) | COMPLETE | 2,369 | 889 | 0 | 244 |
+
+- The cloud mechanism reproduces at cloud partition size and above: storage memory fills, blocks are evicted, and
+  partitions of 476–769 MiB are unrolled on the heap at 93–96% of the maximum. The single local JVM did not throw
+  `OutOfMemoryError` (unlike the cloud executor).
+- With the fix there is no unroll at either size, and the heap peak falls by 570–600 MiB.
+- All six runs produce identical Silver: v2 digests of all 5 tables equal, 461,220 accepted, 78 quarantined.
+
+**Tests** (logs in `.local-data/silver-oom-20261213/tests/`):
+- `tests.test_silver_reader_groups`: 4 OK (new).
+- Opt-in Silver suites:
+  - `RUN_SILVER_LIFECYCLE=1 tests.test_silver_input_lifecycle`: 6 OK;
+  - `RUN_SILVER_THIN=1 tests.test_silver_thin_index`: 16 OK;
+  - `RUN_SILVER_BULK_LOCAL=1 tests.test_silver_bulk_local`: 3 OK, real Bronze; its reader-task assertion was
+    updated from one task per archive to the size-bounded groups;
+  - `RUN_LOCAL_BRONZE=1 tests.test_storage_local_bronze`: 7 OK.
+- `RUN_GOLD_CORE=1 tests.test_gold_core`: 14 OK, including the M6 wiring test.
+- Default suite: 705 OK, 138 skipped. `compileall` OK.
+
+## 13. Update 2026-12-13: attempt e results, natural cadence, oracle memory safeguards, `reconcile_oracle`
+
+**Attempt e on GKE** (image `bprime-m6-20261213c`; `.local-data/m6-cloud-e/run/RUN.md`).
+- **Silver:** COMPLETE in 1,172 s, 1,855,263 accepted.
+- **Gold core:** ACCEPTED in 4,600 s (lean; windows 123.8 M, baselines and bursts 65.7 M each, evidence 19.1 M).
+- **Validation:** failed twice with an executor heap OOM in the oracle reconciliation at the watermark end.
+  - The first time in the array drill-down, while reading an evidence Parquet row group.
+  - The second time, with one task per executor, in the oracle's own memory-first `localCheckpoint` inside
+    `Gold.compute`.
+- **Resources:** no eviction, no worker restart; scratch peak 8.5 of 20 GiB.
+
+**Changes.**
+- **Natural output cadence** for the bootstrap ([ADR-012](../architecture/adr/ADR-012-natural-cadence-bootstrap-outputs.md)).
+  Spec `gold_cadence` defaults to `natural`. `gold_assembly.on_cadence` restricts the request grid. The quarter tables
+  are stored for every quarter, and each manifest records `output_cadence`.
+- **Oracle memory safeguards** (`storage/bootstrap.py`; `Gold.compute` unchanged):
+  - `disk_checkpoints()` makes the oracle's `localCheckpoint` store DISK_ONLY while it runs;
+  - the oracle outputs are cached DISK_ONLY;
+  - coverage is computed for the sample ends only;
+  - the drill-down is compared as exploded rows (`evidence_drilldown`: key set, distinct (key, source_name) and
+    (key, document_identifier) pairs, both ways), not as arrays;
+  - the comparison is restricted to the produced cadence.
+- **Evidence Parquet row groups:** 16 MiB (`write.parquet.row-group-size-bytes`).
+- **Spec `reconcile_oracle`** (default `true`, recorded in the record's spec and `validation.oracle_reconciled`).
+  The integrity checks always run. `false` skips only the `Gold.compute` comparison and records it as skipped.
+- **R5** (`.local-data/m6-cloud-e/jobs/r5.py`, used for attempt f): `verify_outputs` on the manifest, then the
+  committed `Bootstrap.reconcile` per end at 32 ends, one end per call, logged per end.
+
+**Tests** (local, synthetic; the heavy local OOM reproduction and the service harness were skipped on owner
+instruction):
+- `test_natural_cadence_equals_full_restricted_to_on_cadence_windows`;
+- `test_evidence_drilldown_rows_match_and_detect_a_missing_row`;
+- `test_disk_checkpoints_and_evidence_row_groups`;
+- the M6 wiring test, now natural, with the oracle passing at 3 ends;
+- `tests/test_gold_cadence.py`;
+- the spec tests.
+- Results: `RUN_GOLD_CORE=1 tests.test_gold_core` 17 OK; `RUN_REPLAY_SPARK=1` assembly/replay/cells 14 OK (5 skipped);
+  `tests.test_bootstrap`, `tests.test_gold_cadence` OK; default suite 711 OK, 141 skipped.
+
+## 14. Update 2026-12-13: attempt f on GKE, cloud-qualified on the two-day dataset
+
+**Run.**
+- **Image:** `bprime-m6-20261213d` (`application@sha256:b2730b4e48f14184e2b4ef21a4d4a5c2500e184b37384b6dcbfa941fbf7c8965`),
+  commit `da5315e`, code fingerprint `78643188…`.
+- **Cluster:** GKE `gdelt-a9`, 2 Spark workers (2 cores, 3 GiB executor, 8 GiB container, 20 GiB scratch).
+  Kafka, ClickHouse and Grafana were at 0 replicas.
+- **Spec:** `m6_2d_20261213f`, 2026-12-10 00:00 → 2026-12-12 00:00 UTC, `gold_mode=lean`, `gold_cadence=natural`,
+  `reconcile_oracle=true`, `oracle_ends=watermark`, 16 partitions, 64 shuffle partitions.
+- **Batch:** `bpb_fd3cf08b0596dddbefa250d7`, freshly frozen; 1,152 versions, unchanged before and after the run.
+- **Evidence:** `.local-data/m6-cloud-f/run/`, including `RUN.md`, Job JSON and logs, and the observer samples.
+
+**Bootstrap result:** COMPLETE in one attempt. The Job exited with code 0 after 6,305 s of wall time.
+
+| Stage | Seconds | Attempt e |
+|---|---:|---:|
+| prepare | 104 | — |
+| Bronze → Silver | 1,206 | 1,172 |
+| Silver → Gold core (lean) | 1,351 | 4,600 |
+| validation (oracle at the watermark) | 3,615 | OOM twice |
+
+**Silver.**
+- **Rows:** 1,855,263 accepted. Rejected: INVALID_COLUMN_COUNT 64, INVALID_UTF8 225, INVALID_EVENT_CODE 1.
+- **Canonical tables:** events 365,074, mentions 823,611 and gkg 666,551 VALID rows.
+- **Checks:** accounting passes for all 1,152 versions, and there are no duplicate canonical keys.
+
+**Gold rows:**
+
+| Table | Rows |
+|---|---:|
+| windows | 7,231,021 |
+| baselines | 4,510,413 |
+| bursts | 4,510,413 |
+| occ | 20,743,496 |
+| evidence | 19,075,267 |
+| cells_distinct | 2,835,464 |
+| cells_event_counts | 60,137 |
+| cells_event_coords | 352,744 |
+
+The five quarter tables are identical in row count to attempt e, which used full cadence: every quarter is still
+persisted. Windows fall from 123.8 M to 7.2 M rows under natural cadence.
+
+**Validation (all checks pass):**
+- Gold receipts and head publication pass, and no table changed since its receipt.
+- **Oracle at the watermark 2026-12-12 00:00, widths 15, 60 and 1440**, the only end with a 24 h window:
+
+  | Table | Rows on each side | Only in bootstrap | Only in oracle |
+  |---|---:|---:|---:|
+  | windows | 779,541 | 0 | 0 |
+  | baselines | 408,259 | 0 | 0 |
+  | bursts | 408,259 | 0 | 0 |
+
+  - The evidence drill-down has 599,458 keys, 3,739,489 (key, source) pairs and 9,576,083 (key, document) pairs,
+    with 0 rows in either direction.
+  - No dropped arrays are left unexplained (0 rows not redundant).
+
+**R5 (stopped by owner decision).**
+- `verify_outputs` passes. It independently re-computes the v2 multiset hashes of windows, baselines and bursts at the
+  pinned snapshots, and they equal the lean receipts.
+- **Per-end oracle:** 1 of 32 planned ends ran. At 2026-12-10 01:30, the 15 m width only, there are 0 differences:
+  - windows 14,872 rows;
+  - baselines and bursts 9,915 rows each;
+  - the evidence drill-down.
+
+  It took 1,983 s. Each end recomputes the full two-day `Gold.compute`, so 32 ends would need about 17.6 h, longer than
+  the Job's 8 h deadline.
+- The owner stopped R5 after that end. The owner judged the watermark oracle (all 3 widths, cross-day baselines) plus
+  this end to be sufficient cloud correctness evidence.
+- The first R5 submission failed before computing: a `KeyError: 'gold_files_per_day'` in the verifier script, which
+  replaced the bootstrap's normalized spec with the raw ConfigMap file. The script was fixed; the pipeline code was not
+  changed.
+- **Not covered:** the other 31 sampled ends.
+
+**Resources** (observer, peak per phase; worker container limit 8 GiB, scratch limit 20 GiB):
+
+| Phase | Worker anon memory | Worker cgroup memory incl. page cache | Worker scratch | Driver anon |
+|---|---|---|---|---|
+| Silver | 3.3 / 3.5 GiB | 5.2 / 5.7 GiB | 2.1 / 2.9 GiB | 2.5 GiB |
+| Gold | 3.9 / 4.0 GiB | 6.2 / 7.8 GiB | 2.8 / 4.9 GiB | 2.5 GiB |
+| validation | 4.1 / 4.3 GiB | 7.3 / 7.2 GiB | 3.9 / 5.5 GiB | 2.5 GiB |
+| R5 (1 end) | 3.2 / 3.0 GiB | 4.2 / 3.9 GiB | 0.9 / 0.9 GiB | 1.2 GiB |
+
+There was no OOM, no eviction and no worker restart. Peak scratch was 5.5 of 20 GiB, against 8.5 GiB in attempt e.
+
+**Status:** M6 is **cloud-qualified on the two-day dataset** (natural cadence, lean). Not covered:
+- larger ranges;
+- the oracle at other ends;
+- live handoff.
+
+**Next:** a 9-day run (2026-12-03 → 2026-12-12) with `reconcile_oracle=false`, run by the owner; kit in
+`.local-data/m6-cloud-g/`.

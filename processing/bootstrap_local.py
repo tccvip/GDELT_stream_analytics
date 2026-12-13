@@ -10,11 +10,12 @@ Scenario:
              (bootstrap refused until an explicit resolution), every other expected source MISSING with evidence.
   A          bootstrap with crashes at each boundary, then completion: external SIGKILL while Silver reads Bronze;
              kill after the observations commit; kill after Gold `windows`; kill after validation (before completion);
-             final run → COMPLETE. Every restart uses the same spec and durable state.
+             final run → COMPLETE. Every restart uses the same spec and durable state. Gold is the Gold core's
+             first publication (`lean` by default); the Gold crash is after the `windows` table is verified.
   B          an independent clean bootstrap of the same selection into fresh namespaces: identical Silver and Gold
              content (generation and ingestion clock excluded).
-  tamper     bootstrap C stopped after Gold, a foreign row appended to its `windows`, rerun → validation fails,
-             never COMPLETE.
+  tamper     bootstrap C stopped right after its Gold head was accepted, a foreign row appended to its `windows`,
+             rerun → validation fails, never COMPLETE.
 Usage: python -m processing.bootstrap_local RESULT_DIR IVY
 """
 from datetime import datetime, timedelta, timezone
@@ -256,7 +257,7 @@ def scenario(h, checks):
     checks.add('A', 'external SIGKILL while Silver reads Bronze: no commit, record not COMPLETE',
                bool(killed and code == -9 and op and not op['receipts'] and h.record(a).get('state') != 'COMPLETE'),
                exit_code=code, op_state=op and op['state'], stage=h.record(a).get('stage'))
-    for fault, expect in (('SILVER:COMMITTED:observations:kill', 'PREPARED'), ('GOLD:windows:kill', 'SILVER'),
+    for fault, expect in (('SILVER:COMMITTED:observations:kill', 'PREPARED'), ('GOLD:windows:verified:kill', 'SILVER'),
                           ('BEFORE_COMPLETE:kill', 'VALIDATED')):
         released = h.release_if_crashed()
         h.start_run(a, fault)
@@ -269,8 +270,10 @@ def scenario(h, checks):
             # Killed between the Iceberg commit and its receipt: the commit exists only as snapshot evidence.
             ok = code == 137 and rec.get('stage') == expect and op['receipts'] == {}
         elif fault.startswith('GOLD'):
-            detail['gold_receipts'] = sorted(rec.get('gold', {}).get('receipts', {}))
-            ok = code == 137 and rec.get('stage') == expect and 'windows' in detail['gold_receipts'] and 'bursts' not in detail['gold_receipts']
+            gold_op = [o for o in h.cc.rows('operations') if o.get('kind') == 'gold-core' and o.get('namespace') == a['gold_namespace']]
+            detail['gold_receipts'] = sorted(gold_op[0]['receipts']) if len(gold_op) == 1 else None
+            ok = (code == 137 and rec.get('stage') == expect and len(gold_op) == 1 and gold_op[0]['state'] == 'PENDING'
+                  and 'windows' in detail['gold_receipts'] and 'bursts' not in detail['gold_receipts'])
         else:
             try:
                 require_complete(h.cc, a['bootstrap_id'])
@@ -324,7 +327,7 @@ def scenario(h, checks):
 
     # Tamper: a write after the Gold receipts must fail validation and keep the bootstrap non-COMPLETE.
     c = h.spec('c', oracle_ends='watermark')
-    h.start_run(c, 'GOLD:bursts:kill')
+    h.start_run(c, 'GOLD:accepted:kill')
     h.finish()
     h.release_if_crashed()
     tamper(h, c)
@@ -358,9 +361,10 @@ def compare_bootstraps(h, a, b, checks):
             x, y = (s.table(f"lake.{a['silver_namespace']}.{n}").drop('ingested_at'),
                     s.table(f"lake.{b['silver_namespace']}.{n}").drop('ingested_at'))
             out[n] = {'a': logical_digest(x), 'b': logical_digest(y)}
-        for n in ('cells_distinct', 'cells_events', 'evidence', 'windows', 'baselines', 'bursts'):
+        from storage.bootstrap import GOLD_TABLES
+        for n in GOLD_TABLES:
             x, y = s.table(f"lake.{a['gold_namespace']}.{n}"), s.table(f"lake.{b['gold_namespace']}.{n}")
-            if 'generation_id' in x.columns:
+            if 'generation_id' in x.columns:   # the publication id differs by namespace
                 x, y = x.drop('generation_id'), y.drop('generation_id')
             out[n] = {'a': logical_digest(x), 'b': logical_digest(y)}
     finally:

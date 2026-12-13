@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from datetime import datetime
 
-from storage.gold import _row_hashes, _sorted_partitions, logical_digest, logical_digest_reference
+from storage.gold import _row_hash_bytes, _row_hashes, _sorted_partitions, logical_digest, logical_digest_reference
 
 
 class DigestTests(unittest.TestCase):
@@ -103,6 +103,19 @@ class DigestTests(unittest.TestCase):
         flat = [h for p in parts for h in p]
         self.assertEqual(flat, sorted(flat))
         self.assertEqual(logical_digest(frame, partition_rows=1000), logical_digest_reference(frame))
+
+    def test_binary_intermediates_sort_like_hex(self):
+        """32-byte BINARY hashes range-sort in the order of their hex strings (unsigned bytes, both sides of 0x80)."""
+        from pyspark.sql import functions as F
+        frame = self.spark.range(0, 4000).selectExpr('id')
+        binary = _row_hash_bytes(frame)
+        parts = (_sorted_partitions(binary, 4000, 100).select(F.lower(F.hex('row')).alias('row'))
+                 .rdd.glom().map(lambda p: [r.row for r in p]).collect())
+        flat = [h for p in parts for h in p]
+        self.assertGreater(len(parts), 30)
+        self.assertEqual(flat, sorted(r.row for r in _row_hashes(frame).collect()))
+        self.assertTrue(any(h < '80' for h in flat) and any(h >= '80' for h in flat))
+        self.assertEqual(logical_digest(frame, partition_rows=100), logical_digest_reference(frame))
 
 
 @unittest.skipUnless(os.environ.get('RUN_DIGEST_MEMORY'), 'set RUN_DIGEST_MEMORY=1 (≈2 min, 512 MB driver)')

@@ -57,9 +57,11 @@ def evidence(spark, frames, work):
 
 
 def _masked(frame, name):
+    """Comparison projection. m05-v3 windows persist no arrays (A14): a frame without them is compared on its own
+    columns (the oracle side is narrowed by ``diff``); frames with arrays keep the by-reference masking."""
     from pyspark.sql import functions as F
     frame = frame.drop('generation_id')
-    if name == 'windows':
+    if name == 'windows' and 'sources' in frame.columns:
         frame = (frame.withColumn('sources', F.when(F.expr(BY_REFERENCE), F.lit(None)).otherwise(F.col('sources')))
                  .withColumn('evidence', F.when(F.expr(BY_REFERENCE), F.lit(None)).otherwise(F.col('evidence'))))
     return frame

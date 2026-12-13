@@ -3,8 +3,9 @@
 Default suite: interface checks that need no Spark.
 Opt-in (RUN_REPLAY_SPARK=1, Java 17): the module itself, not the replay adapter, equals Gold.compute
 (quality policies m05-v1 and m05-v2, contract m05-v3) on the synthetic Silver of tests/test_replay_cells_gold.py:
-every column of windows, baselines and bursts as multisets in both directions, with the A03/A04 arrays served by
-reference masked. Those arrays are then rebuilt from evidence_table and must equal the oracle's arrays.
+every shared column of windows, baselines and bursts as multisets in both directions. The m05-v3 windows layout
+persists no sources/evidence arrays (A14): the oracle's dropped arrays must be redundant (ARRAYS_NOT_REDUNDANT), and
+the A03/A04 arrays rebuilt from evidence_table (with its content-addressed qrev) must equal the oracle's arrays.
 """
 import os
 import tempfile
@@ -55,8 +56,8 @@ class AssemblyEqualsOracleTests(unittest.TestCase):
     def run_policy(self, policy):
         from pyspark.sql import functions as F
         from storage import gold_assembly, gold_cells
-        from storage.gold import Gold
-        from prototypes.replay.qualify import diff
+        from storage.bootstrap import ARRAYS_NOT_REDUNDANT
+        from storage.gold import Gold, SCHEMAS_V3
         B, Q, N = self.B, self.Q, self.QUARTERS
         ends = [B + k * Q for k in (1, 4, 37, 95, 96, 97, 101, 112, N)]
         coverage = self.fixture.coverage(self, ends)
@@ -69,13 +70,24 @@ class AssemblyEqualsOracleTests(unittest.TestCase):
             result = gold_assembly.compute(self.spark, self.frames, ends, coverage, 'g', quality_policy=policy, store=store)
             for name in ('windows', 'baselines', 'bursts'):
                 with self.subTest(policy=policy, table=name):
-                    report = diff(result[name], oracle[name], name)
-                    self.assertGreater(report['oracle_rows'], 0)
-                    self.assertEqual((report['only_candidate'], report['only_oracle']), (0, 0), report)
-            masked = result['windows'].filter(gold_assembly.BY_REFERENCE)
-            self.assertEqual(masked.filter('size(sources) > 0 OR size(evidence) > 0').count(), 0)
+                    columns = [f.name for f in self.spark.createDataFrame([], SCHEMAS_V3[name]).schema]
+                    self.assertEqual(result[name].columns, columns)
+                    candidate, expected = result[name], oracle[name].select(*columns)
+                    self.assertGreater(expected.count(), 0)
+                    self.assertEqual((candidate.exceptAll(expected).count(), expected.exceptAll(candidate).count()), (0, 0))
+            self.assertNotIn('sources', result['windows'].columns)
+            self.assertNotIn('evidence', result['windows'].columns)
+            self.assertEqual(oracle['windows'].filter(ARRAYS_NOT_REDUNDANT).count(), 0)
             # Drill-down: arrays rebuilt from the evidence table equal the oracle's arrays, row for row.
-            evidence = store('evidence', gold_assembly.evidence_table(self.spark, self.frames))
+            quarters = [B + k * Q for k in range(N + 2)]  # includes quarters without evidence rows
+            evidence = gold_assembly.evidence_table(self.spark, self.frames, store, quarters)
+            evidence = store('evidence', evidence)
+            per_quarter = evidence.groupBy('q').agg(F.countDistinct('qrev').alias('n'))
+            self.assertEqual(per_quarter.filter('n <> 1').count(), 0)
+            revisions = gold_cells.quarter_revisions(evidence.drop('qrev'), quarters)
+            self.assertEqual(len(revisions), N + 2)
+            self.assertEqual({gold_cells._utc(r.q): r.qrev for r in evidence.select('q', 'qrev').distinct().collect()},
+                             {q: v for q, v in revisions.items() if q in {gold_cells._utc(r.q) for r in evidence.select('q').distinct().collect()}})
             rebuilt = gold_cells.window_evidence(evidence, gold_cells.requests(self.spark, ends)).select(
                 'window_end', 'width_minutes', F.when(F.col('family') == 'gkg_label', 'A03').otherwise('A04').alias('metric'),
                 F.col('kind').alias('dimension_kind'), F.col('label').alias('dimension'), 'sources', 'evidence')

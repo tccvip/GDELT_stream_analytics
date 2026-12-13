@@ -1,6 +1,6 @@
 """Guarded in-place application-image update for a live deployment (ADR-003 amendment, 2026-12-09).
 
-Only `images.application` may change. The processing artifact must stay equal, so every
+Only `images.application` (and the rendered `scratch` sizes) may change. The processing artifact must stay equal, so every
 frozen epoch's contract remains valid under the new image. The live configuration record
 (ConfigMap `gdelt-config`) must match the namespace fingerprint, the rendered change must
 touch only the namespace annotation, `gdelt-config`, `spark-master` and `spark-workers`,
@@ -52,6 +52,8 @@ def check_scope(live, new, *, artifact_transition=False):
             if other:
                 raise ValueError('Only the application image may change: ' + ','.join(other))
         elif live.get(key) != new.get(key):
+            if key == 'scratch':
+                continue  # /work emptyDir sizes; the rendered change is still limited to ALLOWED_KINDS
             if key == 'application_artifact':
                 if not artifact_transition:
                     raise ValueError('Processing artifact change requires a new frozen deployment')

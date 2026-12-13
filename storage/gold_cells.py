@@ -71,6 +71,57 @@ def evidence(spark, frames, prefix='cells'):
     return spark.sql(' UNION ALL '.join(parts)).distinct()
 
 
+EVIDENCE_COLUMNS = ('q', 'family', 'kind', 'label', 'collection_id', 'document_identifier', 'source_name')
+QREV_POLICY = 'gold-evidence-qrev-v1'
+
+
+def qrev_value(q, count, sums):
+    """Content-addressed quarter revision of one quarter's evidence rows (window computation §3 ``qrev``).
+
+    SHA-256 over the policy, the quarter (UTC microseconds) and the multiset-sha256-sum-v2 lanes of the quarter's
+    evidence rows. Deterministic and retry-safe: a rebuild with identical evidence keeps its qrev; any change of
+    the quarter's rows gives a new one. An empty quarter has a defined qrev (count 0)."""
+    import hashlib
+    from datetime import timezone
+    q = q if q.tzinfo else q.replace(tzinfo=timezone.utc)
+    micros = round(q.timestamp() * 1_000_000)
+    text = f'{QREV_POLICY}\n{micros}\n{int(count)}\n' + ''.join(f'{int(s)}\n' for s in sums)
+    return hashlib.sha256(text.encode('ascii')).hexdigest()
+
+
+def quarter_revisions(rows, quarters=()):
+    """{q: qrev} for the evidence ``rows`` (columns EVIDENCE_COLUMNS), plus empty quarters listed in ``quarters``."""
+    from pyspark.sql import functions as F
+    from storage.gold import MULTISET_LANES, _require_utc, multiset_lane_columns
+    _require_utc(rows.sparkSession)
+    lanes = multiset_lane_columns(list(EVIDENCE_COLUMNS))
+    per = (rows.select('q', *[lane.alias(f'l{j}') for j, lane in enumerate(lanes)])
+           .groupBy('q').agg(F.count(F.lit(1)).alias('n'), *[F.sum(f'l{j}').alias(f's{j}') for j in range(MULTISET_LANES)]))
+    result = {_utc(r['q']): qrev_value(_utc(r['q']), r['n'], [r[f's{j}'] for j in range(MULTISET_LANES)]) for r in per.collect()}
+    for q in quarters:
+        result.setdefault(_utc(q), qrev_value(_utc(q), 0, [0] * MULTISET_LANES))
+    return result
+
+
+def with_qrev(spark, rows, revisions):
+    """Attach ``qrev`` to evidence rows from a {q: qrev} map (broadcast join on q)."""
+    from pyspark.sql import functions as F
+    table = spark.createDataFrame(sorted(revisions.items()), 'q TIMESTAMP, qrev STRING')
+    return rows.join(F.broadcast(table), 'q').select('q', 'qrev', *EVIDENCE_COLUMNS[1:])
+
+
+def coordinates(spark, frames, prefix='cells'):
+    """Per-quarter A05 coordinate cells (q, dimension = event id, latitude, longitude) of counted events.
+
+    Exactly the rows the endpoint assembler previously read from canonical events (one canonical row per event_id,
+    so one row per event); stored as its own grain, separate from the additive event count cells."""
+    from storage.gold import COUNTED_EVENT
+    _register(spark, frames, prefix)
+    return spark.sql(f'''SELECT {quarter('e')} q, cast(e.event_id as string) dimension, e.action_latitude, e.action_longitude
+          FROM {prefix}_events e WHERE {COUNTED_EVENT} AND e.observed_at IS NOT NULL
+          AND e.action_latitude IS NOT NULL AND e.action_longitude IS NOT NULL''')
+
+
 def cells_events(spark, frames, prefix='cells'):
     """Additive event cells (q, kind, dimension, n): one canonical row per event_id (business key)."""
     _register(spark, frames, prefix)

@@ -7,6 +7,10 @@
     depends on them.
   - The bounded B3 reference leaves the freshness path. It becomes a periodic, off-path reconciliation oracle
     (ADR-008 A3/A18) with the same accounting checks.
+- Amended by [ADR-010](ADR-010-thin-silver-observation-index.md) (2026-12-13), D3 **V2** only. `observations` no longer
+  stores `source_fields`/`equality_payload`, so V2 (a) compares every index row with the Bronze re-normalization of its
+  source row (quarantine rows still re-normalize from their own stored source) and V2 (b) recomputes canonical
+  relations over Bronze-derived full rows. The V2 text in D3 below is the original decision, kept unchanged.
 - Date: 2026-12-09.
 - Decision owner: project owner/user.
 - Approval evidence: owner message of 2026-12-09: "I approve the direction of all three

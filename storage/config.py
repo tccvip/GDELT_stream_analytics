@@ -90,6 +90,8 @@ class Settings:
     # C1 hybrid: Bronze archives/manifests may live in GCS (gs://) while Iceberg stays on S3/SeaweedFS.
     bronze_scheme: str = 's3'
     gcs_project: str = ''
+    # Local read-only GCS Bronze: a directory mirroring gs://<bucket>/<key> as <root>/<bucket>/<key> (storage.objects).
+    local_bronze_root: str = ''
 
     @classmethod
     def environment(cls, control_role=None):
@@ -99,7 +101,7 @@ class Settings:
                    'namespace': 'M04_NAMESPACE', 'control_dsn': 'M04_CONTROL_DSN',
                    'catalog_uri': 'M04_CATALOG_URI', 'catalog_user': 'M04_CATALOG_USER',
                    'catalog_password': 'M04_CATALOG_PASSWORD', 'bronze_scheme': 'M04_BRONZE_SCHEME',
-                   'gcs_project': 'M04_GCS_PROJECT'}
+                   'gcs_project': 'M04_GCS_PROJECT', 'local_bronze_root': 'M04_LOCAL_BRONZE_ROOT'}
         values = {k: os.environ[v] for k, v in mapping.items() if v in os.environ}
         if control_role is not None:
             if control_role not in ('INGESTION', 'CANONICAL'):

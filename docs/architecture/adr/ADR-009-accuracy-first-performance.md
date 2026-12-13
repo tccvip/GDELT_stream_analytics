@@ -1,7 +1,9 @@
 # ADR-009: Accuracy first; performance comes from removing redundant work
 
 - Status: **Accepted** for the principle (§Decision 1–3, 2026-12-12). O1 **Accepted for the experimental replay
-  Gold path only** (2026-12-12, see §O1 status). O2–O4 remain **Proposed**.
+  Gold path** (2026-12-12, see §O1 status) **and extended to the Gold core's bulk publication and the M6 bootstrap**
+  (2026-12-13, see §O1 scope extension). O2 **Accepted for new B′ namespaces** (2026-12-13, see §O2
+  status). O3 remains **Proposed**; O4 is resolved by ADR-010.
 - Date: 2026-12-12.
 - Decision owner: project owner/user.
 - Approval evidence: owner, 2026-12-12: "yes i want to keep accuracy guarantees and continue removing redundant
@@ -70,6 +72,50 @@ Two kinds of cost were found:
 - **Merging the Silver and Gold layers:** saves about 10 s per 32 slots at most (estimate) and breaks canonical
   pinning, late-data correction and the required layer contract. Not adopted.
 
+## O2 status (2026-12-13): accepted for new B′ namespaces
+
+- **Approval evidence.** Owner, 2026-12-13: "Adopt B as hash_policy_version v2 for new pipeline namespaces
+  (B'/M6). We accept the integrity-only threat model and will record it in ADR-009 O2." The decision followed the
+  measured comparison below and the owner's stated threshold ("we will only consider B if it saves >= 15s across
+  32 endpoints").
+- **Definition: `multiset-sha256-sum-v2`** (`storage.gold.multiset_digest`).
+  - Row hash: exactly v1's per-row SHA-256 of the canonical JSON (`row_hash`).
+  - The 256-bit hash is split into 8 unsigned 32-bit lanes; each lane is summed exactly (BIGINT, fewer than 2³¹
+    rows; refused beyond).
+  - Value: SHA-256 of `multiset-sha256-sum-v2\n<count>\n<s0>\n…<s7>\n`.
+  - Order-, partitioning- and AQE-independent; duplicates add again (multiplicity kept; never XOR). The session must
+    be UTC.
+- **Threat model (accepted).** Integrity against accidental faults: writer bugs, storage corruption,
+  non-deterministic computation. Additive multiset hashes admit **crafted** collisions (generalized birthday /
+  k-sum), so v2 is not a defence against adversarially chosen rows; v1 is. The Gold writer is trusted and the
+  receipt is an integrity check, not a security boundary.
+- **Shared limits of v1 and v2** (the same row serialization): `to_json` writes timestamps to milliseconds, so a
+  sub-millisecond change is invisible; INT and BIGINT serialize identically. Gold timestamps are quarter-aligned.
+- **Scope and compatibility.**
+  - New B′ namespaces (M6 bootstrap receipts, the Gold core manifest) record `hash_policy_version` and use v2.
+  - The legacy `Gold.run` manifests keep `sorted-row-sha256-v1`. v1 stays implemented unchanged.
+  - Readers dispatch on the recorded version (`storage.gold.content_digest`, `serving.source.verify_outputs`).
+    A missing or unknown version is refused. M6 receipts written before this change carry no version field and
+    were computed under v1.
+- **Evidence** (`.local-data/gold-digest-20261213/`; measured locally, `local[4]`, 3 GB, saved r6b/r7a/r7b replay
+  tables, 9 runs per table and variant, alternating order, one warm JVM):
+
+  | Table | v1 (binary intermediates) median | v2 median | v1 shuffle / peak scratch | v2 shuffle / peak scratch |
+  |---|---:|---:|---:|---:|
+  | windows (3,961,957 rows) | 20.00 s | 12.64 s | 138.5 / 273.1 MB | 0 / ≈0 MB |
+  | baselines (2,419,404) | 9.75 s | 5.20 s | 84.6 / 166.9 MB | 0 / ≈0 MB |
+  | bursts (2,419,404) | 9.87 s | 5.35 s | 84.6 / 166.9 MB | 0 / ≈0 MB |
+
+  Per 32-endpoint replay: 39.62 s → 23.19 s (−16.43 s). Executor CPU falls only 6–10%; the gain is the removed
+  sort, persisted hashes and driver stream. Cluster behaviour is not measured. Correctness: 21 prototype checks
+  and `tests/test_gold_digest_v2.py`.
+
+## O4 status (2026-12-13): resolved by ADR-010
+
+Owner instruction of 2026-12-13 ("Silver: Thin Observation Index"): `observations` becomes a thin identity/provenance
+index and Bronze the payload evidence; canonical GKG keeps its canonical payload. Decision, guarantee mapping and
+migration: [ADR-010](ADR-010-thin-silver-observation-index.md). The O4 row above is the original open question.
+
 ## O1 status (2026-12-12): accepted for the experimental replay Gold path only
 
 - **Approval evidence.** Owner instruction of 2026-12-12: "Proceed with ADR-009 O1 for the experimental gap-cell
@@ -98,3 +144,32 @@ Two kinds of cost were found:
   - Gold 168.8–171.6 s (r4 `full`) → 128.0–128.9 s (`lean`, two runs).
   - Receipts identical to `full` on every table.
   - 16 persistence and fault-injection tests pass.
+
+## O1 scope extension (2026-12-13): Gold core bulk publication and M6 bootstrap
+
+- **Approval evidence.** Owner, 2026-12-13, after the real-data Gold core smoke run (pre-write hash plus post-write
+  verification ≈ 41% of Gold core time): "Approve ADR-009 O1 `lean` mode for GoldCore bulk / M6 bootstrap: Keep
+  `full` as the audit mode, and add `lean` mode for bulk/M6 (write directly with Spark Observation count check, skip
+  work-table + pre-write hash, keep post-write v2 digest, duplicate-key check, `added-records` reconciliation, and
+  manifest atomic head swap). Record this O1 scope extension in ADR-009."
+- **Scope.** `storage/gold_core.py` `GoldCore(mode='lean')`, accepted only for the **first publication of a
+  namespace** (bulk); an incremental publication in `lean` is refused. `storage/bootstrap.py` uses it by default
+  (spec `gold_mode`, `lean` | `full`). `full` stays the default of `GoldCore` and the audit mode. `Gold.run`, the
+  live path and serving are unchanged. The receipt definition is the O2 v2 hash (`multiset-sha256-sum-v2`).
+- **Protocol per table (`lean`):**
+  1. **Expected count:** rows counted while the writer consumes them (Spark `Observation`, no extra pass).
+  2. **Receipted INSERT** (tagged `m04.operation` / `m04.step`); a retry finds the commit and never re-inserts.
+  3. **Count reconciliation:** expected = the INSERT snapshot's `added-records` = the committed scope count.
+  4. **Duplicate keys:** one scan of the committed scope.
+  5. **Content hash:** v2 lanes of the committed scope (the receipt); full-table count checked.
+  6. **Publication:** `gdelt-gold-core-v1` manifest, then the atomic head swap; nothing is visible before.
+
+  Crash between the commit and its count receipt: the retry recounts the same deterministic candidate.
+- **Moved to `full` (audit) mode:** materializing the candidate in the work namespace and its pre-write v2 lanes,
+  the only check proving that the stored values are exactly the computed values. **Residual risk:** a writer or
+  storage fault that changes values without changing the row count is not caught by a `lean` bulk publication.
+  It is caught by a `full` run of the same input (equal manifest hashes) and by the M6 oracle reconciliation at its
+  sample ends. Tests: `test_lean_does_not_detect_a_count_preserving_value_change_full_does`,
+  `test_lean_detects_rows_added_or_dropped_after_counting`.
+- **Evidence:** [Gold core verification](../../verification/gold_core.md) §5 (lean = full manifests on real data,
+  timings).

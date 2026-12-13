@@ -38,9 +38,10 @@ def validate(c):
     required={'deployment_id','namespace','context','kubernetes_version','cluster_dns','storage_class',
               'images','image_pull_secrets','node_selectors','storage','resources','kafka_cluster_id',
               'topic_prefix','topic_partitions','retention_hours','application_artifact','region'}
-    optional={'bronze_store'}
+    optional={'bronze_store','scratch'}
     if set(c)-optional!=required:raise ValueError('Configuration keys differ: '+','.join(sorted((set(c)-optional)^required)))
     if 'bronze_store' in c:bronze_store(c['bronze_store'])
+    if 'scratch' in c:scratch(c['scratch'])
     for field in ('deployment_id','namespace'):
         if not re.fullmatch('[a-z][a-z0-9-]{0,39}',c[field]):raise ValueError('Invalid '+field)
     if not c['context'] or c['context']=='REQUIRED':raise ValueError('Explicit kube context required')
@@ -84,6 +85,19 @@ def validate(c):
         raise ValueError('Initial worker envelope requires >=2 cores and 6Gi requested memory')
     if memory(c['resources']['driver']['requests']['memory'])<4*1024**3:
         raise ValueError('Initial driver envelope requires >=4Gi requested memory')
+
+
+SCRATCH_DEFAULT='8Gi'
+
+
+def scratch(s):
+    """Optional /work emptyDir sizeLimit per application component (default 8Gi). Rendered into the manifests, so an
+    image update keeps it (an out-of-band patch is reverted by the next apply)."""
+    if not isinstance(s,dict) or not s or set(s)-{'spark-master','spark-worker','driver'}:
+        raise ValueError('scratch maps spark-master, spark-worker or driver to a size')
+    for value in s.values():
+        if not isinstance(value,str) or not re.fullmatch('[1-9][0-9]*Gi',value) or int(value[:-2])>64:
+            raise ValueError('scratch sizes are whole Gi quantities from 1Gi to 64Gi')
 
 
 # ADR-005 (proposed): Bronze on GCS for a new deployment only. Absent means SeaweedFS Bronze (ADR-002).

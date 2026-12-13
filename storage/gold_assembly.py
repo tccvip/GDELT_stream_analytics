@@ -13,13 +13,15 @@ Input:
 - ``store(name, frame) -> frame``: materializes an intermediate and returns a re-readable frame (see
   ``parquet_store``).
 
-Output: ``{'windows', 'baselines', 'bursts'}`` DataFrames in the ``storage.gold.SCHEMAS`` layout and ``m05-v3``
-semantics. They equal ``Gold.compute(..., quality_policy, 'm05-v3')`` row for row, except that A03 label rows and A04
-event rows carry empty ``sources``/``evidence`` arrays: their drill-down is ``evidence_table`` (§6).
+Output: ``{'windows', 'baselines', 'bursts'}`` DataFrames in the ``storage.gold.SCHEMAS_V3`` layout and ``m05-v3``
+semantics (ADR-008 A14). They equal ``Gold.compute(..., quality_policy, 'm05-v3')`` row for row on every column the
+oracle shares; the oracle's ``sources``/``evidence`` arrays are not persisted. A03 label and A04 event drill-down is
+``evidence_table`` (§6, with ``qrev``); every other oracle array is empty, except A05 coordinate evidence, which
+equals the row's dimension (the event id).
 
 Shared with the reference oracle (``storage.gold``), imported read-only: the counted-row predicates (through
 ``storage.gold_cells``), coverage/quality attachment (``Gold._qualify``), ``BURST_SQL``, ``SPARSE_LABELS``,
-``SCHEMAS`` and ``WIDTHS``. These implement ADR-007's "identical rule in every Gold path". They are verified
+``SCHEMAS_V3`` and ``WIDTHS``. These implement ADR-007's "identical rule in every Gold path". They are verified
 independently of this module: the oracle's own tests, R1 (the oracle's ``m05-v2`` against the served-row
 prediction) and R3.
 Independent of the oracle: counting (cells plus gap filter), window assembly, raw window rows and the
@@ -31,7 +33,7 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
-from storage.gold import BURST_SQL, COUNTED_EVENT, SCHEMAS, WIDTHS, Gold, quality_policy_value
+from storage.gold import BURST_SQL, SCHEMAS_V3, WIDTHS, Gold, quality_policy_value
 from storage import gold_cells as cells
 
 EMPTY = 'cast(array() as array<string>)'
@@ -53,15 +55,38 @@ def _no_stage(name, action):
     return action()
 
 
-def register_inputs(spark, frames, ends, coverage):
+CADENCES = ('full', 'natural')
+
+
+def on_cadence(end, width, cadence='full'):
+    """Whether window (end, width) is produced: `full` every quarter end for every width; `natural` (ADR-012) a width's
+    windows only at multiples of the width (15m every quarter, 1h at :00, 24h at 00:00 UTC)."""
+    if cadence not in CADENCES:
+        raise ValueError('cadence must be full or natural')
+    return cadence == 'full' or int(end.timestamp()) % (width * 60) == 0
+
+
+def cadence_filter(frame, cadence='full'):
+    """Rows of a (window_end, width_minutes) frame that are on the cadence (the same rule as `on_cadence`)."""
+    from pyspark.sql import functions as F
+    if cadence == 'full':
+        return frame
+    if cadence != 'natural':
+        raise ValueError('cadence must be full or natural')
+    return frame.filter(F.pmod(F.unix_seconds('window_end'), F.col('width_minutes') * 60) == 0)
+
+
+def register_inputs(spark, frames, ends, coverage, cadence='full'):
     """Views shared with the oracle's SQL: m05_requests (current + 28 training days), m05_coverage, m05_<dataset>.
 
     Requests and coverage come from Python lists and carry no size statistics, so they are broadcast (a plan
-    hint: same rows and joins).
+    hint: same rows and joins). `natural` cadence keeps only on-cadence (end, width) requests; a training end is
+    the current end minus whole days, so it is on the cadence of its current end and every natural window and
+    baseline equals its full-cadence value.
     """
     from pyspark.sql import functions as F
     all_ends = sorted({end - timedelta(days=k) for end in ends for k in range(29)})
-    requests = [(end, width, end in ends) for end in all_ends for width in WIDTHS]
+    requests = [(end, width, end in ends) for end in all_ends for width in WIDTHS if on_cadence(end, width, cadence)]
     F.broadcast(spark.createDataFrame(requests, 'window_end TIMESTAMP, width_minutes INT, current BOOLEAN')).createOrReplaceTempView('m05_requests')
     F.broadcast(spark.createDataFrame(coverage, 'window_end TIMESTAMP, width_minutes INT, dataset STRING, missing_sources LONG, '
                                       'source_complete BOOLEAN, quality_complete BOOLEAN')).createOrReplaceTempView('m05_coverage')
@@ -97,8 +122,11 @@ def assemble_counts(spark, distinct, events):
      .createOrReplaceTempView('rc_events'))
 
 
-def raw_windows(spark, frames):
-    """The oracle's unqualified window rows (m05_raw layout), from assembled counts."""
+def raw_windows(spark, frames, coords=None):
+    """The oracle's unqualified window rows (m05_raw layout), from assembled counts.
+
+    ``coords``: stored per-quarter coordinate cells (``gold_cells.coordinates``); built from canonical events when
+    omitted (same rows)."""
     spark.sql('''SELECT r.window_end, r.width_minutes,
           coalesce(e.n,0) E, coalesce(g.count,0) N, coalesce(m.count,0) M, coalesce(a.count,0) A
           FROM m05_requests r
@@ -113,10 +141,8 @@ def raw_windows(spark, frames):
           FROM m05_totals t LEFT JOIN m05_countries c USING(window_end,width_minutes)
           GROUP BY t.window_end,t.width_minutes,t.E''').createOrReplaceTempView('m05_geo')
     # Counted events with coordinates, by quarter: one A05 coordinate row per event per window.
-    frames['events'].createOrReplaceTempView('ga_events_rows')
-    spark.sql(f'''SELECT {cells.quarter('e')} q, cast(e.event_id as string) dimension, e.action_latitude, e.action_longitude
-          FROM ga_events_rows e WHERE {COUNTED_EVENT} AND e.observed_at IS NOT NULL
-          AND e.action_latitude IS NOT NULL AND e.action_longitude IS NOT NULL''').createOrReplaceTempView('ga_coordinates')
+    (coords if coords is not None else cells.coordinates(spark, {k: frames[k] for k in ('events', 'mentions', 'gkg')}, 'gc')
+     ).createOrReplaceTempView('ga_coordinates')
     request_quarters(spark).createOrReplaceTempView('ga_rq')
     queries = [
         "SELECT window_end,width_minutes,'A01' metric,'total' dimension_kind,'ALL' dimension,E count,E denominator,cast(null as double) share,cast(null as double) hhi,cast(null as double) coverage,cast(null as double) latitude,cast(null as double) longitude,cast(array() as array<string>) sources,cast(array() as array<string>) evidence,cast(0 as bigint) missing_sources,true source_complete,true quality_complete,'events_feed_union_v1' population FROM m05_totals",
@@ -170,18 +196,21 @@ def qualify(spark, raw, frames, quality_policy):
     return Gold._qualify(SimpleNamespace(spark=spark), raw, frames, quality_policy_value(quality_policy))
 
 
-def compute(spark, frames, ends, coverage, generation, *, quality_policy, store, stage=_no_stage, cells_frames=None):
+def compute(spark, frames, ends, coverage, generation, *, quality_policy, store, stage=_no_stage, cells_frames=None,
+            coords=None, cadence='full'):
     """Gold outputs for ``ends`` (m05-v3); see the module docstring for inputs and guarantees.
 
     ``cells_frames``: optional (distinct, events) cells already built from the same Silver.
+    ``coords``: optional stored coordinate cells (``gold_cells.coordinates``) from the same Silver.
     ``stage(name, action)``: optional timing hook around materialization steps.
+    ``cadence``: `full` (every width at every end) or `natural` (ADR-012; see `on_cadence`).
     """
     from pyspark.sql import functions as F
     quality_policy = quality_policy_value(quality_policy)
-    register_inputs(spark, frames, ends, coverage)
+    register_inputs(spark, frames, ends, coverage, cadence)
     distinct, events = cells_frames or build_cells(spark, frames, store, stage)
     assemble_counts(spark, distinct, events)
-    raw = raw_windows(spark, frames)
+    raw = raw_windows(spark, frames, coords)
     all_windows = stage('windows_assemble_qualify', lambda: store('all_windows', qualify(spark, raw, frames, quality_policy)))
     all_windows.createOrReplaceTempView('m05_all_windows')
     spark.sql("SELECT * FROM m05_all_windows WHERE metric='A03' AND dimension_kind='total'").createOrReplaceTempView('m05_document_totals')
@@ -195,9 +224,16 @@ def compute(spark, frames, ends, coverage, generation, *, quality_policy, store,
     current.filter("metric='A03' AND dimension_kind='total'").createOrReplaceTempView('m05_document_totals')
     result = dict(windows=current, baselines=baselines, bursts=spark.sql(BURST_SQL))
     return {name: frame.withColumn('generation_id', F.lit(generation)).select(
-        *[f.name for f in spark.createDataFrame([], SCHEMAS[name]).schema]) for name, frame in result.items()}
+        *[f.name for f in spark.createDataFrame([], SCHEMAS_V3[name]).schema]) for name, frame in result.items()}
 
 
-def evidence_table(spark, frames):
-    """Per-quarter drill-down provenance (§3 ``evidence``) replacing the A03/A04 arrays of window rows."""
-    return cells.evidence(spark, {k: frames[k] for k in ('events', 'mentions', 'gkg')}, 'ge')
+def evidence_table(spark, frames, store=None, quarters=()):
+    """Per-quarter drill-down provenance (§3 ``evidence``: q, qrev, family, kind, label, collection_id,
+    document_identifier, source_name) replacing the A03/A04 arrays of window rows.
+
+    ``qrev`` is the content-addressed quarter revision (``gold_cells.qrev_value``). ``store`` materializes the rows
+    once before their per-quarter lanes are taken; without it the rows are evaluated twice."""
+    rows = cells.evidence(spark, {k: frames[k] for k in ('events', 'mentions', 'gkg')}, 'ge').select(*cells.EVIDENCE_COLUMNS)
+    if store is not None:
+        rows = store('evidence_rows', rows)
+    return cells.with_qrev(spark, rows, cells.quarter_revisions(rows, quarters))

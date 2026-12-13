@@ -4,11 +4,16 @@ One `Objects` instance serves both schemes with identical contracts: create-only
 reuse of matching bytes, SHA-256/size verification, bounded disk-spooled download.
 GCS uses Application Default Credentials only (Workload Identity in GKE, or the
 emulator via STORAGE_EMULATOR_HOST); no key file or embedded credential is read.
+
+Local Bronze (`Settings.local_bronze_root`, `M04_LOCAL_BRONZE_ROOT`): a read-only directory mirroring GCS Bronze as
+<root>/<bucket>/<key> for gs:// URIs only, for local Silver processing and verification on real registered Bronze. The same URIs,
+SHA-256/size verification and size limit apply; nothing is written and no client or credential is created.
 """
 from contextlib import contextmanager
 import hashlib
 import os
 import tempfile
+from pathlib import Path
 from urllib.parse import urlsplit
 
 
@@ -94,6 +99,12 @@ class GcsStore:
 class Objects:
     def __init__(self, settings, client=None, *, role=None):
         self.settings = settings
+        self.local = Path(settings.local_bronze_root).resolve() if getattr(settings, 'local_bronze_root', '') else None
+        if self.local is not None:
+            if not self.local.is_dir():
+                raise ValueError('Local Bronze root is not a directory')
+            self.client = None
+            return
         if client is None:
             import boto3
             from botocore.config import Config
@@ -120,13 +131,42 @@ class Objects:
             self._gcs = GcsStore(self.settings)
         return self._gcs
 
+    def _local_path(self, uri):
+        """<root>/<bucket>/<key> for a gs:// object URI only (GCS is the Bronze target, ADR-005); never outside the
+        root. Any other scheme is refused, not mapped."""
+        if not is_gcs(uri):
+            raise ValueError('Local Bronze maps gs:// URIs only')
+        bucket, key = location(uri, 'gs')
+        path = (self.local / bucket / key).resolve()
+        if self.local not in path.parents:
+            raise ValueError('Object key escapes the local Bronze root')
+        return path
+
+    def _local_verify(self, path, checksum, size):
+        if not path.is_file():
+            raise ValueError('Local Bronze object is missing')
+        actual, length = hashlib.sha256(), 0
+        with open(path, 'rb') as f:
+            for chunk in iter(lambda: f.read(1048576), b''):
+                length += len(chunk)
+                if length > size:
+                    raise ValueError('Local archive longer than manifest')
+                actual.update(chunk)
+        if length != size or actual.hexdigest() != checksum:
+            raise ValueError('Local Bronze does not match manifest')
+
     def head(self, uri):
+        if self.local is not None:
+            path = self._local_path(uri)
+            return {'ContentLength': path.stat().st_size, 'Metadata': {}}
         if is_gcs(uri):
             return self.gcs.head(uri)
         bucket, key = location(uri)
         return self.client.head_object(Bucket=bucket, Key=key)
 
     def read(self, uri):
+        if self.local is not None:
+            return self._local_path(uri).read_bytes()
         if is_gcs(uri):
             return self.gcs.read(uri)
         bucket, key = location(uri)
@@ -137,6 +177,8 @@ class Objects:
             response['Body'].close()
 
     def verify(self, uri, expected_sha, expected_size):
+        if self.local is not None:
+            return self._local_verify(self._local_path(uri), expected_sha, expected_size)
         if is_gcs(uri):
             return self.gcs.verify(uri, expected_sha, expected_size)
         bucket, key = location(uri)
@@ -158,6 +200,8 @@ class Objects:
         GET-before-PUT is not a storage security boundary or a concurrency guarantee.
         Retain the supported conditional request as an additional accidental-write guard.
         """
+        if self.local is not None:
+            raise ValueError('Local Bronze is read-only')
         if is_gcs(uri):
             return self.gcs.create(uri, body, expected_sha, size)
         try:
@@ -184,6 +228,11 @@ class Objects:
         """Bounded disk spool, not an in-memory ZIP or a /tmp assumption."""
         if size > self.settings.max_archive_bytes:
             raise ValueError('Archive exceeds configured compressed-byte limit')
+        if self.local is not None:
+            path = self._local_path(uri)
+            self._local_verify(path, checksum, size)
+            yield str(path)
+            return
         if is_gcs(uri):
             with tempfile.NamedTemporaryFile(dir=self.settings.scratch_path(), suffix='.zip') as f:
                 actual = hashlib.sha256()
