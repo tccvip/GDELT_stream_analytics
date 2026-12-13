@@ -356,14 +356,14 @@ class Bootstrap:
         return receipt['snapshot_id'] in ancestors
 
     def _persist(self, prefix, name, frame, generation):
-        from storage.gold import SCHEMAS, logical_digest
+        from storage.gold import HASH_V2, SCHEMAS, multiset_digest
         from storage.spark import committed_step, execute, table_identity
         table = f'{prefix}.{name}'
         frame = frame.persist()
         try:
             if name in KEYS and frame.groupBy(*KEYS[name]).count().filter('count>1').limit(1).count():
                 raise ValidationFailed(f'Duplicate Gold dimensional keys in {name}')
-            count, digest = logical_digest(frame)
+            count, digest = multiset_digest(frame)
             frame.createOrReplaceTempView('bp_gold_output')
             if name in SCHEMAS:
                 self.spark.sql(f'CREATE TABLE IF NOT EXISTS {table} ({SCHEMAS[name]}) USING iceberg '
@@ -384,10 +384,10 @@ class Bootstrap:
                     found = table_identity(self.spark, table)
             persisted = (self.spark.read.format('iceberg').option('versionAsOf', found['snapshot_id']).load(table)
                          if found['snapshot_id'] is not None else self.spark.table(table).limit(0))
-            if logical_digest(persisted) != (count, digest):
+            if multiset_digest(persisted) != (count, digest):
                 raise ValidationFailed(f'Gold receipt/content mismatch in {table}')
             return {k: found[k] for k in ('table_uuid', 'snapshot_id', 'location')} | {
-                'table': table, 'row_count': count, 'content_hash': digest}
+                'table': table, 'row_count': count, 'content_hash': digest, 'hash_policy_version': HASH_V2}
         finally:
             frame.unpersist()
 

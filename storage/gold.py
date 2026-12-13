@@ -307,6 +307,82 @@ def logical_digest_reference(frame):
     return count, digest.hexdigest()
 
 
+# ---------------------------------------------------------------- content hash policies (ADR-009 O2)
+HASH_V1 = 'sorted-row-sha256-v1'
+HASH_V2 = 'multiset-sha256-sum-v2'
+MULTISET_LANES = 8
+MULTISET_MAX_ROWS = 2 ** 31 - 1  # exact BIGINT lane sums: 8 x 32-bit lanes x fewer than 2**31 rows < 2**63
+
+
+def multiset_lane_columns(columns):
+    """The 8 unsigned 32-bit lanes of the v1 row hash (same canonical JSON and SHA-256 as row_hash)."""
+    from pyspark.sql import functions as F
+    h = row_hash(columns)
+    return [F.conv(F.substring(h, 1 + 8 * j, 8), 16, 10).cast('bigint') for j in range(MULTISET_LANES)]
+
+
+def multiset_value(count, sums):
+    """Final v2 value from the row count and the exact lane sums."""
+    if count < 0 or len(sums) != MULTISET_LANES:
+        raise ValueError('Invalid multiset lanes')
+    text = HASH_V2 + '\n' + str(int(count)) + '\n' + ''.join(f'{int(s)}\n' for s in sums)
+    return hashlib.sha256(text.encode('ascii')).hexdigest()
+
+
+def _require_utc(spark):
+    if spark.conf.get('spark.sql.session.timeZone') != 'UTC':
+        raise ValueError(f'{HASH_V2} requires a UTC Spark session (to_json formats timestamps in the session zone)')
+
+
+def multiset_lanes(frame):
+    """(row count, [8 exact lane sums]) of ``frame``: one aggregation pass, no sort, no shuffle of rows."""
+    from pyspark.sql import functions as F
+    _require_utc(frame.sparkSession)
+    lanes = multiset_lane_columns(frame.columns)
+    row = frame.select(*[lane.alias(f'l{j}') for j, lane in enumerate(lanes)]).agg(
+        F.count(F.lit(1)).alias('n'), *[F.coalesce(F.sum(f'l{j}'), F.lit(0)).alias(f's{j}') for j in range(MULTISET_LANES)]).first()
+    if row['n'] > MULTISET_MAX_ROWS:
+        raise ValueError(f'{HASH_V2} is defined for fewer than 2**31 rows')
+    return int(row['n']), [int(row[f's{j}']) for j in range(MULTISET_LANES)]
+
+
+def multiset_digest(frame):
+    """(row count, multiset-sha256-sum-v2) of ``frame``.
+
+    Row hash: exactly v1's per-row SHA-256 of the canonical JSON (row_hash). The 256-bit hash is split into 8
+    unsigned 32-bit lanes and each lane is summed exactly over all rows. Integer addition is commutative and
+    associative, so the value does not depend on partitioning, task order, retries or AQE, and duplicate rows add
+    again (multiplicity kept; never XOR). Final value: SHA-256 of '<version>\\n<count>\\n<s0>\\n...<s7>\\n'.
+    Threat model (accepted, ADR-009 O2): integrity against accidental faults only. Additive multiset hashes admit
+    crafted collisions (generalized birthday / k-sum), so v2 is not a defence against adversarially chosen rows.
+    Shared with v1: to_json writes timestamps to milliseconds and INT/BIGINT identically.
+    """
+    count, sums = multiset_lanes(frame)
+    return count, multiset_value(count, sums)
+
+
+def multiset_reference(hex_hashes):
+    """Independent pure-Python v2 aggregation from per-row hex hashes (tests only)."""
+    hex_hashes = list(hex_hashes)
+    sums = [sum(int(h[8 * j:8 * j + 8], 16) for h in hex_hashes) for j in range(MULTISET_LANES)]
+    return len(hex_hashes), multiset_value(len(hex_hashes), sums)
+
+
+DIGESTS = {HASH_V1: logical_digest, HASH_V2: multiset_digest}
+
+
+def content_digest(frame, version):
+    """(row count, value) under the named hash policy; unknown or missing versions are refused."""
+    if version not in DIGESTS:
+        raise ValueError(f'Unknown hash policy version: {version!r}')
+    return DIGESTS[version](frame)
+
+
+def verify_content(frame, version, rows, value):
+    """True when ``frame`` has exactly the receipted content under ``version`` (refuses unknown versions)."""
+    return content_digest(frame, version) == (rows, value)
+
+
 class Gold:
     def __init__(self, settings, bronze, spark, namespace='gold'):
         if not re.fullmatch(r'[a-z][a-z0-9_]{0,47}', namespace) or namespace == settings.namespace:

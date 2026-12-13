@@ -142,7 +142,7 @@ A generation is a complete result for an explicit publication scope: one metric/
 | `reference_versions`, `evaluation_clock_utc` | Required | Mapping policies and fixed analytical/replay clock |
 | `required_outputs[]` | Required | Complete table inventory; omission is an error, not an empty table |
 | Output `table_uuid`, `table_identifier`, `snapshot_id`, `generation_filter` | Required | Exact physical read reference and row selection, including scope where needed |
-| Output `row_count`, `content_hash`, `hash_policy_version`, `empty_result` | Required | Validated logical payload count/hash; explicit zero result and empty marker |
+| Output `row_count`, `content_hash`, `hash_policy_version`, `empty_result` | Required | Validated logical payload count/hash; explicit zero result and empty marker. `hash_policy_version` is `sorted-row-sha256-v1` (legacy `Gold.run`) or `multiset-sha256-sum-v2` (B′ namespaces, ADR-009 O2); readers verify with the recorded version and refuse a missing or unknown one |
 | `source_complete`, `quality_complete`, `coverage`, `exclusion_counts` | Required | Expected/observed source slots and quality accounting per required population |
 | `expected_previous_head`, `authority_epoch` | Required | Expected acceptance state; not evidence that acceptance occurred |
 
