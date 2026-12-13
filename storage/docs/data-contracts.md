@@ -111,6 +111,7 @@ Equal keys and equal typed values collapse with provenance. Equal event/GKG keys
 | `observations` | `row_id, dataset, feed, file_version_id, row_number, observed_at, business_key, payload_hash, gkg_record_id, ingested_at` (`storage.silver.OBSERVATION_SCHEMA`) | Thin identity/provenance index: one row per accepted source occurrence; no payload. The original evidence is the Bronze row at (`file_version_id`, `row_number`) |
 | `quarantine` | Complete normalized row (`storage.silver.SCHEMA`), raw bytes where the archive path has them | Rejected rows and their reasons |
 | `events`, `mentions`, `gkg` | Normalized row without `raw_b64`, plus `status`, `source_occurrences` (`CANONICAL_SCHEMA`) | Canonical facts; the chosen occurrence's payload |
+| `gkg` `source_fields` | 27 positions; only the [ADR-011](../../docs/architecture/adr/ADR-011-canonical-gkg-field-retention.md) retained fields are non-null (`storage.silver.GKG_RETAINED`) | Reduced canonical GKG; Bronze keeps every field |
 
 - `payload_hash` = `identity('payload-v1', serialized typed vector)` is the normal-path payload fingerprint. It indexes
   typed equality and never proves it: a key becoming DISPUTED is verified against Bronze, and a new occurrence sharing

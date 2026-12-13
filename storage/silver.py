@@ -38,6 +38,15 @@ DATASETS = ('events', 'mentions', 'gkg')
 IMMUTABLE_EXCLUDED = ('ingested_at', 'raw_b64')   # operational clock; raw bytes are absent on the transport path
 REUSED = 'RECORD_ID_REUSED'
 BROADCAST_ROWS = 2_000_000   # narrow side (keys/row ids) broadcast up to this many rows; above it Spark plans the join
+# ADR-011 canonical GKG field retention: positions of `source_fields` (GKG 2.1, 27 fields) kept in canonical `gkg`.
+# Kept: identity/provenance 0-4; base labels 7, 11, 13 (A03/A07); enhanced themes/persons/organizations offsets 8, 12,
+# 14 (documented proximity policy); locations 9, 10 (documented countries-mentioned dimension); all names 23
+# (documented entity-alias policy). Pruned to null: counts 5, 6; tone 15; enhanced dates 16; GCAM 17; images/embeds
+# 18-21; quotations 22; amounts 24; translation info 25; extras XML 26. Bronze keeps every field.
+GKG_RETAINED = (0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 23)
+GKG_FIELDS = 27
+GKG_PROJECTION = 'array({})'.format(', '.join(
+    f'source_fields[{i}]' if i in GKG_RETAINED else 'CAST(NULL AS STRING)' for i in range(GKG_FIELDS)))
 
 
 def archive_rows(manifests, settings, ingested_at):
@@ -127,6 +136,7 @@ def canonical_sql(rows, dataset):
              "CASE WHEN r.gkg_record_id IS NULL THEN v.quality_flags "
              f"ELSE array_union(v.quality_flags, array('{REUSED}')) END")
     join = '' if dataset != 'gkg' else ' LEFT JOIN reused r ON v.gkg_record_id=r.gkg_record_id'
+    fields = 'v.source_fields' if dataset != 'gkg' else GKG_PROJECTION.replace('source_fields', 'v.source_fields')
     return f"""WITH obs AS (SELECT * FROM {rows} WHERE dataset='{dataset}'), variants AS (
           SELECT *, count(*) OVER (PARTITION BY business_key) AS source_occurrences,
             row_number() OVER (PARTITION BY business_key
@@ -135,7 +145,7 @@ def canonical_sql(rows, dataset):
         ), conflicts AS (
           SELECT business_key, count(DISTINCT payload_hash) AS variants FROM obs GROUP BY business_key
         ){reuse}
-        SELECT v.* EXCEPT (choice, quality_flags, raw_b64), {flags} AS quality_flags,
+        SELECT v.* EXCEPT (choice, quality_flags, raw_b64, source_fields), {fields} AS source_fields, {flags} AS quality_flags,
           CASE WHEN c.variants>1 THEN 'DISPUTED' ELSE 'VALID' END AS status
         FROM variants v JOIN conflicts c ON v.business_key=c.business_key{join} WHERE v.choice=1"""
 
@@ -240,8 +250,9 @@ class Silver:
         self.control.put('operations', operation, record)
 
     def ingest(self, batch_id, operation_id=None, fault=lambda point: None, partitions=None):
-        """partitions: archive-reader tasks (default: the original min(sources, 2)). Read parallelism only; the
-        operation identity and input digest do not depend on it."""
+        """partitions: archive-reader tasks; default one per source archive (each task streams one archive at a
+        time, so memory per task is one archive's spool; concurrency is the cluster's cores). An explicit value bounds
+        it. Read parallelism only; the operation identity and input digest do not depend on it."""
         manifest = self.bronze.load_batch(batch_id)
         if manifest['artifact_digest'] != artifact()[1]:
             raise ValueError('Current code differs from frozen batch artifact; use the pinned code or freeze a new batch')
@@ -252,7 +263,7 @@ class Silver:
         bound = identity('silver-input-v1', manifest, self.settings.namespace)
         stamp = datetime.fromisoformat(manifest['created_at_utc'])
         settings = replace(self.settings, control_dsn='', catalog_password='')
-        rdd = self.spark.sparkContext.parallelize(manifests, max(1, min(len(manifests), partitions or 2))).mapPartitions(
+        rdd = self.spark.sparkContext.parallelize(manifests, max(1, min(len(manifests), partitions or len(manifests)))).mapPartitions(
             lambda partition: archive_rows(partition, settings, stamp))
         incoming = self.spark.createDataFrame(rdd, SCHEMA)
         return self.apply(batch_id, incoming, {'kind':'archive','manifest':manifest}, operation, bound, fault=fault)
@@ -272,6 +283,17 @@ class Silver:
         with self.control.lock('canonical'):
             try:
                 versions = self.versions(incoming)
+                columns = incoming.columns
+                # Whole-archive input: a file version already ingested is skipped as a unit (content-addressed
+                # versions: same id, same bytes). Fixed at operation creation, so a retry does not see its own
+                # commits as duplicates. Stream input lands versions in parts and keeps the row-level anti-join.
+                prior_record = self.control.get('operations', operation)
+                skipped = ((prior_record or {}).get('skipped_versions') if prior_record else
+                           self.ingested_versions(versions) if input_plan['kind'] == 'archive' else [])
+                if skipped:
+                    from pyspark.sql import functions as F
+                    done = self.spark.createDataFrame([(v,) for v in skipped], 'file_version_id STRING')
+                    incoming = incoming.join(F.broadcast(done), 'file_version_id', 'left_anti').select(*columns)
                 self.reject_persisted_conflicts(incoming, versions)
             except BaseException:
                 incoming.unpersist()
@@ -293,9 +315,12 @@ class Silver:
                     return record
                 record = record or {'id': operation, 'batch_id': batch_id, 'input_digest': bound,
                                      'namespace': self.settings.namespace, 'state': 'PENDING', 'input_plan': input_plan,
-                                     'receipts': {}, 'created_at': now(), 'base_snapshots': {
+                                     'receipts': {}, 'created_at': now(), 'skipped_versions': skipped or [],
+                                     'lifecycle': [{'state': 'PENDING', 'at': now()}], 'base_snapshots': {
                                          n: table_identity(self.spark, self.prefix + '.' + n)
                                          for n in ('observations', 'quarantine', *DATASETS)}}
+                if record.get('state') != 'PENDING':   # a retry of a FAILED/UNRESOLVED operation
+                    record.setdefault('lifecycle', []).append({'state': 'RETRY', 'from': record['state'], 'at': now()})
                 self.control.put('operations', operation, record)
                 try:
                     incoming.createOrReplaceTempView('m04_incoming')
@@ -324,7 +349,9 @@ class Silver:
                     changed = any(receipt['snapshot_id'] != record['base_snapshots'][name]['snapshot_id']
                                   for name, receipt in record['receipts'].items())
                     record.update(state='COMPLETE', counts=counts, canonical_counts=canonical_counts,
-                                  bronze_rows=dict(self.retrieved), input_changed=changed, completed_at=now())
+                                  bronze_rows=dict(self.retrieved), input_changed=changed, completed_at=now(),
+                                  input_versions=len(versions))
+                    record.setdefault('lifecycle', []).append({'state': 'COMPLETE', 'at': record['completed_at']})
                     with self.control.transaction():
                         self.control.put('operations', operation, record)
                         if changed:
@@ -349,7 +376,9 @@ class Silver:
                     record = self.control.get('operations', operation)
                     if record['state'] != 'UNRESOLVED':
                         record.update(state='FAILED', error=type(exc).__name__, failed_at=now())
-                        self.control.put('operations', operation, record)
+                    record.setdefault('lifecycle', []).append({'state': record['state'], 'error': type(exc).__name__,
+                                                               'at': now()})
+                    self.control.put('operations', operation, record)
                     raise
                 finally:
                     self.spark.catalog.dropTempView('m04_incoming')
@@ -378,9 +407,19 @@ class Silver:
             from pyspark.sql.window import Window
             chosen = copies.withColumn('_r', F.row_number().over(
                 Window.partitionBy('row_id').orderBy(F.col('raw_b64').desc_nulls_last()))).filter('_r = 1').drop('_r')
-            return incoming.join(ids, 'row_id', 'left_anti').unionByName(chosen)
+            return incoming.join(ids, 'row_id', 'left_anti').unionByName(chosen).select(*incoming.columns)
         finally:
             duplicated.unpersist()
+
+    def ingested_versions(self, versions):
+        """The batch's file versions already present in observations or quarantine: a narrow distinct scan of the
+        `file_version_id` column restricted to the batch's versions."""
+        if not self._exists('observations'):
+            return []
+        scope = self.scope(versions)
+        return sorted(r[0] for r in self.spark.sql(
+            f'''SELECT file_version_id FROM {self.prefix}.observations WHERE file_version_id IN ({scope})
+                UNION SELECT file_version_id FROM {self.prefix}.quarantine WHERE file_version_id IN ({scope})''').collect())
 
     @staticmethod
     def versions(incoming):
@@ -451,7 +490,8 @@ class Silver:
         p, scope = self.prefix, self.scope(versions)
         for name, predicate in (('observations', 'rejection_reason IS NULL'),
                                 ('quarantine', 'rejection_reason IS NOT NULL')):
-            select = ', '.join('i.' + c for c in OBSERVATION_COLUMNS) if name == 'observations' else 'i.*'
+            # Explicit column list in table order: INSERT is positional.
+            select = ', '.join('i.' + c for c in self.spark.table(f'{p}.{name}').columns)
             sql = f'''INSERT INTO {p}.{name} SELECT /*+ BROADCAST(t) */ {select} FROM {view} i LEFT ANTI JOIN
                       (SELECT row_id FROM {p}.{name} WHERE file_version_id IN ({scope})) t ON i.row_id=t.row_id
                       WHERE i.{predicate}'''
@@ -521,6 +561,8 @@ class Silver:
                 rows = rows.unionByName(pick(found))
             self._verify_disputes(name, scope, special, existing)
             self._verify_repeats(name, scope, special, delta, existing)
+            if name == 'gkg':   # ADR-011 retention; idempotent on existing (already pruned) canonical rows
+                rows = rows.withColumn('source_fields', F.expr(GKG_PROJECTION))
             status = F.when(F.coalesce('variants', F.lit(1)) > 1, 'DISPUTED').otherwise('VALID')
             rows = (rows.withColumn('status', status)
                     .withColumn('source_occurrences', F.coalesce('source_occurrences', F.lit(1)).cast('bigint')))
@@ -607,13 +649,15 @@ class Silver:
             if not repeated.count():
                 return
             columns = ['business_key', 'payload_hash', 'source_fields']
+            # Canonical GKG keeps only the ADR-011 fields, so its row cannot stand for the full typed vector.
+            holders = existing if name != 'gkg' else existing.limit(0)
             rows = (delta.join(repeated, ['business_key', 'payload_hash'], 'left_semi').select(*columns)
-                    .unionByName(existing.join(repeated, ['business_key', 'payload_hash'], 'left_semi').select(*columns)))
+                    .unionByName(holders.join(repeated, ['business_key', 'payload_hash'], 'left_semi').select(*columns)))
             # A group with prior members needs one prior representative (prior members were verified among
             # themselves when added): the key's canonical row when it carries the hash, else Bronze (rare).
             prior = (scope.join(delta.select('row_id'), 'row_id', 'left_anti')
                      .join(repeated, ['business_key', 'payload_hash'], 'left_semi'))
-            need = (prior.join(existing.select('business_key', 'payload_hash'), ['business_key', 'payload_hash'], 'left_anti')
+            need = (prior.join(holders.select('business_key', 'payload_hash'), ['business_key', 'payload_hash'], 'left_anti')
                     .groupBy('business_key', 'payload_hash')
                     .agg(F.min(F.struct('file_version_id', 'row_number', 'ingested_at')).alias('r')).collect())
             if need:
@@ -637,10 +681,10 @@ class Silver:
         settings = replace(self.settings, control_dsn='', catalog_password='')
         rdd = self.spark.sparkContext.parallelize(requests, max(1, min(len(requests), 16))).mapPartitions(
             lambda part: source_rows(part, settings))
-        frame = self.spark.createDataFrame(rdd, SCHEMA).persist()
-        found = frame.count()
-        if found != sum(len(v) for v in wanted.values()):
-            frame.unpersist()
+        # Targeted retrieval is rare and bounded (representatives, missing chosen rows): the rows are collected once
+        # and returned as a small local frame, so nothing is cached and the archives are read once.
+        rows = rdd.collect()
+        if len(rows) != sum(len(v) for v in wanted.values()):
             raise RuntimeError('Targeted Bronze retrieval did not find every requested source row')
-        self.retrieved[name] = self.retrieved.get(name, 0) + found
-        return frame
+        self.retrieved[name] = self.retrieved.get(name, 0) + len(rows)
+        return self.spark.createDataFrame(rows, SCHEMA)

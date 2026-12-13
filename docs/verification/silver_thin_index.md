@@ -154,9 +154,7 @@ end-to-end analytical equivalence on the new layout; it is not the B′ Kafka qu
 - Measured on the new bulk output (same rows, same writer, `bench/gkg_prune.py`): canonical GKG 79.16 MB; without
   `source_fields` 4.25 MB, i.e. `source_fields` is **94.6 %** of canonical GKG bytes. This is separate from the
   thin-index saving above.
-- Proposal (needs an owner decision): drop `source_fields` from canonical GKG (Bronze keeps the original; the oracle
-  and DISPUTED verification already re-derive from Bronze), or keep it to honour the lossless-canonical rule and future
-  GKG analytics (locations, tone). Not implemented.
+- Proposal at the time (needs an owner decision). **Decided and implemented later as ADR-011, see §9.**
 
 ## 7. Limitations, unverified behaviour, migration
 
@@ -177,3 +175,69 @@ end-to-end analytical equivalence on the new layout; it is not the B′ Kafka qu
 Implementation complete. Local M6 bootstrap on the new layout passes with Gold identical to the old code (§5b).
 Remaining local qualification: the B′ Kafka harness (`processing.bprime_local`) and the reference oracle
 (`processing.batch.reference`) on the new layout. **Not** ready for cloud qualification until those pass.
+
+## 9. Step 2 (2026-12-13): GKG retention, local Bronze reader, bulk path
+
+Sections 1–8 are the Thin Silver checkpoint (`f056358`) and its historical evidence (benchmarks and the local M6
+bootstrap were **not** rerun). This section is the follow-up commit. Local tests only; no GCS, no cloud, no Kafka,
+no M6 bootstrap, no reference oracle run; no infrastructure started.
+
+**A. Canonical GKG field retention ([ADR-011](../architecture/adr/ADR-011-canonical-gkg-field-retention.md)).**
+Canonical `gkg.source_fields` keeps 27 positions; 14 are retained (identity/provenance 0–4; base labels 7, 11, 13;
+enhanced theme/person/organization offsets 8, 12, 14; locations 9, 10; all names 23), 13 are null (counts 5, 6;
+tone 15; enhanced dates 16; GCAM 17; images/embeds 18–21; quotations 22; amounts 24; translation info 25; extras
+XML 26). Reasons per field in ADR-011. `payload_hash`/`business_key` still cover all 27 fields; Bronze keeps them;
+provenance columns reconstruct the original row. A repeated GKG hash is now confirmed against a Bronze-derived prior
+occurrence (the canonical row no longer holds the full vector).
+Measured storage effect (`bench/gkg_retention.py`, real registered Bronze through the local reader, 2 slots = 4
+GKG archives, 21.8 MB compressed, 5,336 canonical rows, same rows and writer): canonical GKG **21.16 MB → 4.68 MB
+(−77.9 %)**. This is separate from, and in addition to, the thin-index saving in §5.
+
+**B. Local read-only GCS Bronze reader.** `Settings.local_bronze_root` (`M04_LOCAL_BRONZE_ROOT`) makes
+`storage.objects.Objects` map `gs://<bucket>/<key>` to `<root>/<bucket>/<key>`; every Bronze consumer (archive read,
+targeted retrieval, completion proof, oracle) is unchanged. Only `gs://` is mapped (any other scheme is refused); the
+reader is read-only (create refused), creates no client and reads no credential, enforces the same size limit,
+size and SHA-256 verification as the GCS reader, and rejects paths resolving outside the root (`..`, symlinks).
+
+**C. Bulk Silver path (`Silver.ingest` → `Silver.apply`, archive input).**
+1. Operation record: `skipped_versions`, `input_versions`, a `lifecycle` list (PENDING, RETRY with the prior state,
+   COMPLETE, or the failure state and error), alongside the existing receipts, `counts`, `canonical_counts`,
+   `bronze_rows` and commit semantics (`_step` receipts, UNRESOLVED on uncertain writes) unchanged.
+2. Duplicate-ingestion protection: file versions already present in `observations` or `quarantine` are skipped as a
+   unit through a narrow anti-join on `file_version_id` (distinct `file_version_id` scan restricted to the batch's
+   versions, broadcast). The skip set is fixed in the operation record at creation, so a retry does not treat its own
+   commits as duplicates. Stream input keeps the row-level anti-join (versions land in parts there).
+3. The `min(n, 2)` read cap is removed: default one read task per archive (each task streams one archive; concurrency
+   is the cluster's cores); an explicit `partitions` still bounds it.
+4. Defects found and fixed while testing: the version anti-join reordered columns and the quarantine append was
+   positional (`i.*`) — the input keeps its column order and both appends now name their columns; targeted Bronze
+   fetches were cached and never released — they now return a small uncached frame.
+
+**Tests (all local, `.local-data/silver-thin-20261213/evidence/`):**
+
+| Command | Result |
+|---|---|
+| `python -B -m unittest discover -s tests` | 669 run, OK, 123 skipped (`offline-step2.log`) |
+| `RUN_LOCAL_BRONZE=1 M04_TEST_BRONZE_INPUT=… -m unittest -v tests.test_storage_local_bronze` | 7/7 OK; 1 test reads a real registered slot (6 archives): every row, row order, provenance, tampered SHA-256 refused |
+| `RUN_SILVER_BULK_LOCAL=1 M04_TEST_BRONZE_INPUT=… -m unittest -v tests.test_silver_bulk_local` | 3/3 OK (`bulk-local-run3.log`): real Bronze, one read task per archive, receipts and lifecycle, skipped versions, retries after uncertain observations/gkg commits with owner release, oracle equality on all columns |
+| `RUN_SILVER_THIN=1 … tests.test_silver_thin_index` | 16/16 OK (`thin-tests-run5.log`; +GKG retention, +repeated GKG via Bronze, +archive skip with quarantine) |
+| `RUN_SILVER_LIFECYCLE=1 … tests.test_silver_input_lifecycle` | 5/5 OK |
+| `RUN_ADR004_SPARK=1` / `RUN_REMEDIATION_SPARK=1` (discover) | 8/8 OK / 3/3 OK |
+
+Earlier failed runs of the bulk suite (`bulk-local-run1/2.log`) are kept: a missing owner release in the retry test
+(the recovery procedure requires it), then a driver OOM caused by the test's driver-side reference rows and the
+uncached-fetch leak above; both fixed before the passing run.
+
+**Not run** (out of scope by instruction): M6 bootstrap, B′ Kafka harness, M06 reference oracle, GCS/cloud,
+`test_occurrence_native` (PostgreSQL), the bulk-prototype tests (their R03 input no longer exists). The production
+GCS reader was not exercised; local-reader tests do not qualify GCS.
+
+**S3 references (reported, not changed):** `storage/config.py` (defaults `warehouse='s3://…'`, `bronze_scheme='s3'`,
+validation accepts s3), `storage/objects.py` (boto3 S3 client path, `location(..., scheme='s3')`), `storage/spark.py`
+(Iceberg `S3FileIO` for an S3 warehouse), `storage/diagnose_s3.py`, `storage/acceptance.py`, `processing/reconcile_local.py`,
+and deployment modules (`kubernetes.py`, `initialize.py`, `material.py`, `settings.py`, `qualify_storage.py`,
+`runtime.py`, `telemetry.py`, others) for the SeaweedFS/S3 path that the cluster still runs.
+
+**Readiness after Step 2:** implementation and local evidence complete; still **not** qualified for cloud. Remaining
+before cloud qualification (each needs approval): B′ Kafka harness, M06 reference oracle and an M6 bootstrap on the new
+layout with GCS Bronze.

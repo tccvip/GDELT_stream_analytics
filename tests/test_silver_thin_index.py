@@ -179,6 +179,13 @@ class ThinIndexTests(unittest.TestCase):
             if name == 'observations':
                 self.assertFalse({'source_fields', 'raw_b64', 'themes', 'document_identifier'} & set(columns))
         self.assertIn('source_fields', self.table(engine, 'gkg').columns)   # canonical payload is kept
+        # ADR-011: canonical GKG keeps the retained positions; pruned positions are null (Bronze keeps them).
+        from storage.silver import GKG_RETAINED
+        original = self.bronze.rows(v, [1], T0)[0]['source_fields']
+        kept = self.table(engine, 'gkg').first()['source_fields']
+        self.assertEqual(len(kept), 27)
+        self.assertEqual([kept[i] for i in GKG_RETAINED], [original[i] for i in GKG_RETAINED])
+        self.assertTrue(all(kept[i] is None for i in range(27) if i not in GKG_RETAINED))
 
     # -- required scenarios (incremental path) ---------------------------------------------------------------------
     def test_replayed_source_row_adds_no_observation_and_no_occurrence(self):
@@ -201,6 +208,18 @@ class ThinIndexTests(unittest.TestCase):
         row = self.canonical(engine, 'events')['7']
         self.assertEqual((row['source_occurrences'], row['status']), (2, 'VALID'))
         self.assertEqual(self.bronze.calls, [])                      # equal hashes: no Bronze read
+        self.assert_reference(engine)
+
+    def test_repeated_gkg_record_is_confirmed_against_bronze(self):
+        """Pruned canonical GKG cannot stand for the full typed vector: the prior occurrence comes from Bronze."""
+        a = self.bronze.add('gkg', 'g1', [gkg_line('R6', 'https://a/6', themes='T1;T2;')])
+        b = self.bronze.add('gkg', 'g2', [gkg_line('R6', 'https://a/6', themes='T1;T2;')], feed='translingual')
+        engine = self.incremental()
+        self.run_batch(engine, [(a, [1])])
+        self.run_batch(engine, [(b, [1])])
+        row = list(self.canonical(engine, 'gkg').values())[0]
+        self.assertEqual((row['source_occurrences'], row['status']), (2, 'VALID'))
+        self.assertEqual(self.bronze.calls, [('gkg', 1)])
         self.assert_reference(engine)
 
     def test_different_payload_under_one_key_is_disputed_after_bronze_verification(self):
@@ -345,6 +364,30 @@ class ThinIndexTests(unittest.TestCase):
         engine.apply('bulk', self.spark.createDataFrame(rows, SCHEMA), {'kind': 'stream', 'n': 2}, 'op-bulk-2')
         self.assert_reference(engine)
         self.assertEqual(sum('RECORD_ID_REUSED' in r['quality_flags'] for r in self.canonical(engine, 'gkg').values()), 4)
+
+    def test_archive_batch_skips_ingested_versions_and_keeps_quarantine_columns(self):
+        """Version-level duplicate protection (archive input) with a rejected row: positional INSERT stays aligned."""
+        from storage.silver import SCHEMA
+        bad = event_line(61).decode().split('\t')
+        bad[25] = '7'                                              # IsRootEvent outside {0, 1}: typed reject
+        v1 = self.bronze.add('events', 'e1', [event_line(60)])
+        v2 = self.bronze.add('events', 'e2', [event_line(62), '\t'.join(bad).encode()])
+        engine = self.bulk()
+        first = self.rows([(v1, [1])])
+        engine.apply('bulk', self.spark.createDataFrame(first, SCHEMA), {'kind': 'archive', 'manifest': {}}, 'op-a1')
+        self.batch += 1
+        stamp = T0 + timedelta(minutes=self.batch)
+        second = self.bronze.rows(v1, [1], stamp) + self.bronze.rows(v2, [1, 2], stamp)
+        rejected = second[-1]
+        self.assertIsNotNone(rejected['rejection_reason'])
+        self.applied.setdefault(second[1]['row_id'], second[1])
+        record = engine.apply('bulk', self.spark.createDataFrame(second, SCHEMA), {'kind': 'archive', 'manifest': {}}, 'op-a2')
+        self.assertEqual(record['skipped_versions'], ['e1'])
+        self.assertEqual(record['counts'], {'ACCEPTED': 1, rejected['rejection_reason']: 1})
+        quarantine = self.table(engine, 'quarantine')
+        expected = self.spark.createDataFrame([rejected], SCHEMA).select(quarantine.columns)
+        self.assertEqual(quarantine.exceptAll(expected).count() + expected.exceptAll(quarantine).count(), 0)
+        self.assert_reference(engine)
 
     def test_in_batch_conflict_and_persisted_conflict_fail_closed(self):
         from storage.silver import SCHEMA
