@@ -33,6 +33,9 @@ mode ``full``, the default and the audit mode):
 4. verification of the committed snapshot: the rows in scope equal the candidate (count and v2 lanes, so stored ==
    computed), no duplicate keys in scope, and the full-table row count equals the receipted count; the full-table
    v2 lanes are carried forward additively (previous − removed + written).
+Output cadence (ADR-012): ``full`` (default; every width at every affected end) or ``natural`` (windows, baselines and
+bursts only for on-cadence (end, width): 15m every quarter, 1h at :00, 24h at 00:00). The quarter tables (occ, evidence,
+cells) are computed and stored for every quarter either way.
 Persistence mode ``lean`` (ADR-009 O1, the first publication of a namespace only, e.g. the M6 bootstrap) skips step 1:
 the rows are counted while they are written (Spark ``Observation``); step 4 checks count == the INSERT commit's
 ``added-records`` == the committed scope count, no duplicate keys, the full-table count, and takes the v2 lanes of
@@ -99,6 +102,9 @@ TABLE_PROPERTIES = {'format-version': '2',
                     'write.update.mode': 'merge-on-read',
                     'write.merge.mode': 'merge-on-read',
                     'write.target-file-size-bytes': str(128 * 1024 * 1024)}
+# Per-table additions. evidence: small row groups, so a reader holds little of a day's evidence file at once (cloud M6
+# attempt e: a validation read of a large evidence row group ran out of executor heap).
+TABLE_EXTRA_PROPERTIES = {'evidence': {'write.parquet.row-group-size-bytes': str(16 * 1024 * 1024)}}
 
 
 @dataclass(frozen=True)
@@ -119,7 +125,7 @@ def _iso(value):
 
 class GoldCore:
     def __init__(self, spark, control, objects, *, namespace, manifest_root, files_per_day=1, mode='full',
-                 max_files_per_partition=16, fault=lambda point: None):
+                 max_files_per_partition=16, cadence='full', fault=lambda point: None):
         if not re.fullmatch(r'[a-z][a-z0-9_]{0,40}', namespace):
             raise ValueError('Gold core requires a valid namespace')
         if spark.conf.get('spark.sql.session.timeZone') != 'UTC':
@@ -130,6 +136,9 @@ class GoldCore:
             raise ValueError('Gold core persistence mode must be full or lean')
         if max_files_per_partition <= files_per_day:
             raise ValueError('max_files_per_partition must exceed files_per_day')
+        if cadence not in assembly.CADENCES:
+            raise ValueError('Gold core output cadence must be full or natural')
+        self.cadence = cadence
         self.spark, self.control, self.objects, self.fault = spark, control, objects, fault
         self.namespace, self.files_per_day, self.mode = namespace, files_per_day, mode
         self.max_files = max_files_per_partition
@@ -199,7 +208,7 @@ class GoldCore:
                 'changed_quarters': [_iso(q) for q in quarters], 'silver': json.loads(serialize(silver.identity)),
                 'previous': head['manifest_ref'] if head else None, 'quality_policy': QUALITY_POLICY,
                 'output_contract': 'm05-v3', 'hash_policy_version': HASH_V2, 'retained_evidence_revisions': retained,
-                'persistence_mode': self.mode, 'artifact_digest': artifact()[1]}
+                'persistence_mode': self.mode, 'output_cadence': self.cadence, 'artifact_digest': artifact()[1]}
         # The request without the head it starts from: a retry after a crash that followed an accepted head swap
         # finds its own publication at the head instead of publishing the same request again on top of it.
         request = identity(PUBLICATION_POLICY + ':request', {k: v for k, v in plan.items() if k != 'previous'})
@@ -253,11 +262,11 @@ class GoldCore:
 
     # -- tables -----------------------------------------------------------------------------------------------------
     def _create_tables(self):
-        props = ', '.join(f"'{k}'='{v}'" for k, v in TABLE_PROPERTIES.items())
         self.spark.sql(f'CREATE NAMESPACE IF NOT EXISTS {self.prefix}')
         self.spark.sql(f'CREATE NAMESPACE IF NOT EXISTS {self.work}')
         for name in ORDER:
             ddl, time_column, _ = TABLES[name]
+            props = ', '.join(f"'{k}'='{v}'" for k, v in {**TABLE_PROPERTIES, **TABLE_EXTRA_PROPERTIES.get(name, {})}.items())
             partitions = f'days({time_column})' + (', width_minutes' if name in OUTPUT_KEYS else '')
             self.spark.sql(f'CREATE TABLE IF NOT EXISTS {self.prefix}.{name} ({ddl}) USING iceberg '
                            f'PARTITIONED BY ({partitions}) TBLPROPERTIES ({props})')
@@ -503,7 +512,8 @@ class GoldCore:
                                                 or self.spark.table(f'{self.work}.{key}'))
                     outputs = assembly.compute(self.spark, frames, ends, coverage(all_ends), record['id'],
                                                quality_policy=QUALITY_POLICY, store=store,
-                                               cells_frames=(distinct, events), coords=coords)
+                                               cells_frames=(distinct, events), coords=coords,
+                                               cadence=record['plan']['output_cadence'])
             return outputs[name]
         where = f'window_end IN ({_literal(ends)})' if ends else 'false'
         days = len({e.date() for e in ends})
@@ -524,6 +534,7 @@ class GoldCore:
                         'recomputed_quarters': record['recomputed_quarters'], 'affected_ends': record['affected_ends'],
                         'quality_policy': QUALITY_POLICY, 'output_contract': 'm05-v3', 'hash_policy_version': HASH_V2,
                         'persistence_mode': record['plan']['persistence_mode'], 'compactions': record.get('compactions', {}),
+                        'output_cadence': record['plan']['output_cadence'],
                         'previous': record['plan']['previous'], 'artifact_digest': record['plan']['artifact_digest'],
                         'tables': tables,
                         'outputs': {n: {k: tables[n][k] for k in ('table_identifier', 'table_uuid', 'snapshot_id',

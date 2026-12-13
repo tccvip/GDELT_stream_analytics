@@ -16,16 +16,19 @@ Stages (durable record `heads['bootstrap:<id>']`, re-run with the same spec to r
               Q* = every quarter of [start, W), clock W, every quarter end in (start, W]; 8 receipted tables (occ,
               cells_distinct, cells_event_counts, cells_event_coords, evidence, windows, baselines, bursts), a
               `gdelt-gold-core-v1` manifest and the namespace head. Persistence mode `gold_mode`: `lean` by default
-              (ADR-009 O1, 2026-12-13), `full` for an audit run.
-4. VALIDATED  Silver accounting per source version, key uniqueness, the Gold head = this publication and every table
-              unchanged since its manifest snapshot, and reconciliation of the published Gold against the
-              independent oracle `Gold.compute` (same Silver snapshot, same coverage) at the spec's oracle ends, plus
-              evidence reconstruction (window computation G9).
+              (ADR-009 O1, 2026-12-13), `full` for an audit run. Output cadence `gold_cadence`: `natural` by default
+              (ADR-012), `full` on request; the quarter tables are stored for every quarter either way.
+4. VALIDATED  Always: Silver accounting per source version, key uniqueness, the Gold head = this publication and every
+              table unchanged since its manifest snapshot. If `reconcile_oracle` (default true): reconciliation of the
+              published Gold against the independent oracle `Gold.compute` (same Silver snapshot, same coverage) at the
+              spec's oracle ends and the produced cadence, plus the exploded evidence drill-down (window computation
+              G9); false records the oracle check as skipped.
 5. COMPLETE   written in one PostgreSQL transaction, only after every check passed; optionally with the slot-ledger
               rows `HISTORICAL_COMMITTED` / `MISSING` for every source below W (data flow §6.1).
 
 Nothing here publishes to serving or starts streaming. `require_complete` is the only accessor a later handoff may use.
 """
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -42,6 +45,7 @@ SPEC_KEYS = ('bootstrap_id', 'selection_id', 'start', 'watermark', 'silver_names
 # storage.gold_core.ORDER (kept literal: this module is imported without Spark).
 GOLD_TABLES = ('occ', 'cells_distinct', 'cells_event_counts', 'cells_event_coords', 'evidence', 'windows', 'baselines', 'bursts')
 GOLD_MODES = ('lean', 'full')
+GOLD_CADENCES = ('natural', 'full')
 
 
 class NotReady(RuntimeError):
@@ -80,6 +84,10 @@ def validate_spec(spec):
     output_contract_value(spec.get('output_contract', 'm05-v3'))
     if spec.get('gold_mode', 'lean') not in GOLD_MODES:
         raise ValueError('gold_mode: lean or full')
+    if not isinstance(spec.get('reconcile_oracle', True), bool):
+        raise ValueError('reconcile_oracle: true or false')
+    if spec.get('gold_cadence', 'natural') not in GOLD_CADENCES:
+        raise ValueError('gold_cadence: natural or full')
     if not isinstance(spec.get('gold_files_per_day', 1), int) or spec.get('gold_files_per_day', 1) < 1:
         raise ValueError('gold_files_per_day: a positive integer')
     oracle = spec.get('oracle_ends', 'watermark')
@@ -87,7 +95,7 @@ def validate_spec(spec):
         raise ValueError("oracle_ends: 'all', 'watermark' or a list of ISO ends")
     return {'schema': SCHEMA_VERSION, 'quality_policy': 'm05-v2', 'output_contract': 'm05-v3',
             'oracle_ends': 'watermark', 'partitions': None, 'ledger_id': None, 'gold_mode': 'lean',
-            'gold_files_per_day': 1, **spec}
+            'gold_files_per_day': 1, 'gold_cadence': 'natural', 'reconcile_oracle': True, **spec}
 
 
 def require_complete(control, bootstrap_id):
@@ -179,6 +187,60 @@ def masked(frame, name):
     A03 label / A04 event drill-down is the evidence table, every other array is redundant, see
     ARRAYS_NOT_REDUNDANT)."""
     return frame.drop('generation_id', 'sources', 'evidence')
+
+
+@contextmanager
+def disk_checkpoints():
+    """While the oracle runs: DataFrame.localCheckpoint() without an explicit level stores DISK_ONLY instead of Spark's
+    memory-first default, so a large checkpointed partition is streamed from disk, never unrolled on the executor heap
+    (cloud M6 attempt e: the oracle's own localCheckpoint ran out of heap). The oracle's code (storage.gold.Gold) is
+    unchanged; only where its materialization is stored differs. Restored on exit."""
+    from pyspark import StorageLevel
+    from pyspark.sql.classic.dataframe import DataFrame
+    original = DataFrame.localCheckpoint
+
+    def on_disk(self, eager=True, storageLevel=None):
+        return original(self, eager, storageLevel or StorageLevel.DISK_ONLY)
+    DataFrame.localCheckpoint = on_disk
+    try:
+        yield
+    finally:
+        DataFrame.localCheckpoint = original
+
+
+DRILL_KEY = ('window_end', 'width_minutes', 'metric', 'dimension_kind', 'dimension')
+
+
+def evidence_drilldown(spark, evidence, oracle_windows, ends):
+    """A03 label / A04 event drill-down (window computation G9) as exploded rows: for the oracle's by-reference rows
+    at `ends` (already restricted to the produced cadence), the key set, the distinct (key, source_name) pairs and the
+    distinct (key, document_identifier) pairs rebuilt from the evidence rows equal the oracle's, both ways. The
+    oracle's arrays are sort_array(collect_set(...)): sorted distinct sets without nulls, so this is the array
+    equality without building any array (the array form ran out of heap at two-day scale)."""
+    from pyspark.sql import functions as F
+    from storage import gold_cells as cells
+    from storage.gold_assembly import BY_REFERENCE
+    window = cells.requests(spark, ends)
+    start = F.col('window_end') - F.make_interval(F.lit(0), F.lit(0), F.lit(0), F.lit(0), F.lit(0), F.col('width_minutes'), F.lit(0))
+    rebuilt = (window.join(evidence, (evidence.q >= start) & (evidence.q < window.window_end))
+               .select('window_end', 'width_minutes', F.when(F.col('family') == 'gkg_label', 'A03').otherwise('A04').alias('metric'),
+                       F.col('kind').alias('dimension_kind'), F.col('label').alias('dimension'), 'source_name',
+                       'document_identifier'))
+    reference = oracle_windows.filter(BY_REFERENCE)
+    # Restrict the rebuilt side to the (end, width) pairs the oracle frame covers (its cadence).
+    rebuilt = rebuilt.join(reference.select('window_end', 'width_minutes').distinct(), ['window_end', 'width_minutes'], 'left_semi')
+    key = list(DRILL_KEY)
+    pairs = {'keys': (rebuilt.select(*key).distinct(), reference.select(*key).distinct()),
+             'sources': (rebuilt.filter(F.col('source_name').isNotNull()).select(*key, F.col('source_name').alias('v')).distinct(),
+                         reference.select(*key, F.explode('sources').alias('v')).distinct()),
+             'documents': (rebuilt.filter(F.col('document_identifier').isNotNull())
+                           .select(*key, F.col('document_identifier').alias('v')).distinct(),
+                           reference.select(*key, F.explode('evidence').alias('v')).distinct())}
+    result = {}
+    for label, (a, b) in pairs.items():
+        result[label] = {'rows': b.count(), 'only_rebuilt': a.exceptAll(b).count(), 'only_oracle': b.exceptAll(a).count()}
+    result['pass'] = all(v['only_rebuilt'] == v['only_oracle'] == 0 for v in result.values())
+    return result
 
 
 class Bootstrap:
@@ -315,21 +377,13 @@ class Bootstrap:
         return identity('bprime-bootstrap-gold-v1', spec['bootstrap_id'], record['plan']['batch_id'],
                         record['silver']['operation'], spec['quality_policy'], spec['output_contract'])
 
-    def gold_inputs(self, record, frames):
-        """(ends, coverage rows of the ends and their training ends, generation) for the oracle reconciliation."""
-        spec = self.spec
-        ends = ends_for(spec['start'], spec['watermark'])
-        batch = self.c.get('batches', record['plan']['batch_id'])
-        rows = coverage(self.c, self._selection(record), batch['bound']['versions'], ends, utc(record['plan']['as_of']),
-                        frames, spec['quality_policy'])
-        return ends, rows, self.generation(record)
-
     # -- 3. Gold -----------------------------------------------------------------------------------------------------
     def core(self):
         from storage.gold_core import GoldCore
         return GoldCore(self.spark, self.c, self.bronze.objects, namespace=self.spec['gold_namespace'],
                         manifest_root=self.settings.warehouse, files_per_day=self.spec['gold_files_per_day'],
-                        mode=self.spec['gold_mode'], fault=lambda point: self.fault('GOLD:' + point))
+                        mode=self.spec['gold_mode'], cadence=self.spec['gold_cadence'],
+                        fault=lambda point: self.fault('GOLD:' + point))
 
     def gold(self, record):
         from storage.gold_core import SilverSnapshot
@@ -423,57 +477,72 @@ class Bootstrap:
         later = {n: table_identity(self.spark, f'{prefix}.{n}')['snapshot_id'] for n, r in record['gold']['receipts'].items()
                  if r['snapshot_id'] is not None and table_identity(self.spark, f'{prefix}.{n}')['snapshot_id'] != r['snapshot_id']}
         checks['gold_unchanged_since_receipt'] = {'pass': not later, 'changed_tables': sorted(later)}
-        checks['oracle'] = self.reconcile(record, frames)
+        # Integrity checks above always run. The oracle comparison (Gold.compute at the oracle ends) is the expensive
+        # differential check (ADR-009 Decision 2: such checks may move to qualification runs); spec `reconcile_oracle`
+        # false records it as skipped, never as passed.
+        if self.spec['reconcile_oracle']:
+            checks['oracle'] = self.reconcile(record, frames)
+        else:
+            skipped = {'skipped': True, 'reason': 'spec reconcile_oracle = false'}
         failed = [k for k, v in checks.items() if not v['pass']]
-        record = self.save(record, validation={'checks': checks, 'at': now(), 'failed': failed})
+        record = self.save(record, validation={'checks': checks, 'at': now(), 'failed': failed,
+                                               'oracle_reconciled': self.spec['reconcile_oracle'],
+                                               **({} if self.spec['reconcile_oracle'] else {'oracle': skipped})})
         if failed:
             raise ValidationFailed(f'Bootstrap validation failed: {failed}')
         self.fault('VALIDATED')
         return self.save(record, stage='VALIDATED')
 
     def reconcile(self, record, frames):
-        """G3–G5, G9 at the oracle ends: persisted Gold == Gold.compute over the same Silver and coverage."""
+        """G3–G5, G9 at the oracle ends: persisted Gold == Gold.compute over the same Silver and coverage, at the
+        windows the bootstrap produces (`gold_cadence`). The oracle (unchanged) runs under `disk_checkpoints`; its
+        outputs are cached DISK_ONLY; the drill-down is compared as exploded rows (`evidence_drilldown`)."""
+        from pyspark import StorageLevel
         from pyspark.sql import functions as F
         from processing.comparison import B_PRIME_ATOL, B_PRIME_RTOL, compare_all
-        from storage import gold_cells as cells
         from storage.gold import Gold
-        from storage.gold_assembly import BY_REFERENCE
-        ends, rows, generation = self.gold_inputs(record, frames)
-        wanted = self.spec['oracle_ends']
+        from storage.gold_assembly import cadence_filter
+        spec = self.spec
+        ends = ends_for(spec['start'], spec['watermark'])
+        wanted = spec['oracle_ends']
         sample = (ends if wanted == 'all' else [ends[-1]] if wanted == 'watermark' else sorted({utc(e) for e in wanted}))
         if not set(sample) <= set(ends):
             raise ValueError('Oracle ends must lie in the bootstrap range')
-        engine = object.__new__(Gold)
-        engine.spark = self.spark
-        oracle = engine.compute(frames, sample, utc(record['plan']['as_of']), generation, rows,
-                                self.spec['quality_policy'], self.spec['output_contract'])
+        batch = self.c.get('batches', record['plan']['batch_id'])
+        as_of = utc(record['plan']['as_of'])
+        rows = coverage(self.c, self._selection(record), batch['bound']['versions'], sample, as_of, frames,
+                        spec['quality_policy'])
         manifest, published = self.core().read()
         if manifest['publication_id'] != record['gold']['publication']:
             raise RuntimeError('The Gold head is not the bootstrap publication')
-        result = {'ends': len(sample), 'tables': {}}
-        for name in ('windows', 'baselines', 'bursts'):
-            o = masked(oracle[name], name).localCheckpoint()
-            c = masked(published[name], name).filter(F.col('window_end').isin(sample)).select(*o.columns)
-            exact = (c.exceptAll(o).count(), o.exceptAll(c).count())
-            item = {'rows': c.count(), 'oracle_rows': o.count(), 'only_bootstrap': exact[0], 'only_oracle': exact[1]}
-            if exact != (0, 0):
-                tolerant = compare_all(c, o, atol=B_PRIME_ATOL, rtol=B_PRIME_RTOL)
-                item['b_prime_tolerance'] = {k: tolerant[k] for k in ('result', 'mismatch_count')}
-            item['pass'] = exact == (0, 0) or item['b_prime_tolerance']['result'] == 'PASS'
-            result['tables'][name] = item
-        evidence = published['evidence']
-        if manifest['tables']['evidence']['snapshot_id'] is not None:
-            rebuilt = cells.window_evidence(evidence, cells.requests(self.spark, sample)).select(
-                'window_end', 'width_minutes', F.when(F.col('family') == 'gkg_label', 'A03').otherwise('A04').alias('metric'),
-                F.col('kind').alias('dimension_kind'), F.col('label').alias('dimension'), 'sources', 'evidence')
-            arrays = oracle['windows'].filter(BY_REFERENCE).select(*rebuilt.columns)
-            diff = (rebuilt.exceptAll(arrays).count(), arrays.exceptAll(rebuilt).count())
-            result['evidence'] = {'pass': diff == (0, 0), 'rows': rebuilt.count(), 'only_rebuilt': diff[0], 'only_oracle': diff[1]}
-        else:
-            result['evidence'] = {'pass': oracle['windows'].filter(BY_REFERENCE).limit(1).count() == 0, 'rows': 0}
-        unexplained = oracle['windows'].filter(ARRAYS_NOT_REDUNDANT).count()
-        result['dropped_arrays'] = {'pass': unexplained == 0, 'rows_not_redundant': unexplained}
-        result['quality_complete'] = {str(r[0]): r[1] for r in oracle['windows'].groupBy('quality_complete').count().collect()}
+        engine = object.__new__(Gold)
+        engine.spark = self.spark
+        held = []
+        try:
+            with disk_checkpoints():
+                oracle = engine.compute(frames, sample, as_of, self.generation(record), rows,
+                                        spec['quality_policy'], spec['output_contract'])
+                oracle = {n: cadence_filter(f, spec['gold_cadence']).persist(StorageLevel.DISK_ONLY) for n, f in oracle.items()}
+                held += list(oracle.values())
+                result = {'ends': len(sample), 'cadence': spec['gold_cadence'], 'tables': {}}
+                for name in ('windows', 'baselines', 'bursts'):
+                    o = masked(oracle[name], name)
+                    c = masked(published[name], name).filter(F.col('window_end').isin(sample)).select(*o.columns)
+                    exact = (c.exceptAll(o).count(), o.exceptAll(c).count())
+                    item = {'rows': c.count(), 'oracle_rows': o.count(), 'only_bootstrap': exact[0], 'only_oracle': exact[1]}
+                    if exact != (0, 0):
+                        tolerant = compare_all(c, o, atol=B_PRIME_ATOL, rtol=B_PRIME_RTOL)
+                        item['b_prime_tolerance'] = {k: tolerant[k] for k in ('result', 'mismatch_count')}
+                    item['pass'] = exact == (0, 0) or item['b_prime_tolerance']['result'] == 'PASS'
+                    result['tables'][name] = item
+                result['widths'] = sorted(r[0] for r in oracle['windows'].select('width_minutes').distinct().collect())
+                result['evidence'] = evidence_drilldown(self.spark, published['evidence'], oracle['windows'], sample)
+                unexplained = oracle['windows'].filter(ARRAYS_NOT_REDUNDANT).count()
+                result['dropped_arrays'] = {'pass': unexplained == 0, 'rows_not_redundant': unexplained}
+                result['quality_complete'] = {str(r[0]): r[1] for r in oracle['windows'].groupBy('quality_complete').count().collect()}
+        finally:
+            for frame in held:
+                frame.unpersist()
         result['pass'] = (all(t['pass'] for t in result['tables'].values()) and result['evidence']['pass']
                           and result['dropped_arrays']['pass'])
         return result

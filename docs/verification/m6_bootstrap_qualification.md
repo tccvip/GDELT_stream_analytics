@@ -415,3 +415,42 @@ reports by default and applies only when the rules hold:
   - `RUN_LOCAL_BRONZE=1 tests.test_storage_local_bronze`: 7 OK.
 - `RUN_GOLD_CORE=1 tests.test_gold_core`: 14 OK, including the M6 wiring test.
 - Default suite: 705 OK, 138 skipped. `compileall` OK.
+
+## 13. Update 2026-12-13: attempt e results, natural cadence, oracle memory safeguards, `reconcile_oracle`
+
+**Attempt e on GKE** (image `bprime-m6-20261213c`; `.local-data/m6-cloud-e/run/RUN.md`).
+- **Silver:** COMPLETE in 1,172 s, 1,855,263 accepted.
+- **Gold core:** ACCEPTED in 4,600 s (lean; windows 123.8 M, baselines and bursts 65.7 M each, evidence 19.1 M).
+- **Validation:** failed twice with an executor heap OOM in the oracle reconciliation at the watermark end.
+  - The first time in the array drill-down, while reading an evidence Parquet row group.
+  - The second time, with one task per executor, in the oracle's own memory-first `localCheckpoint` inside
+    `Gold.compute`.
+- **Resources:** no eviction, no worker restart; scratch peak 8.5 of 20 GiB.
+
+**Changes.**
+- **Natural output cadence** for the bootstrap ([ADR-012](../architecture/adr/ADR-012-natural-cadence-bootstrap-outputs.md)).
+  Spec `gold_cadence` defaults to `natural`. `gold_assembly.on_cadence` restricts the request grid. The quarter tables
+  are stored for every quarter, and each manifest records `output_cadence`.
+- **Oracle memory safeguards** (`storage/bootstrap.py`; `Gold.compute` unchanged):
+  - `disk_checkpoints()` makes the oracle's `localCheckpoint` store DISK_ONLY while it runs;
+  - the oracle outputs are cached DISK_ONLY;
+  - coverage is computed for the sample ends only;
+  - the drill-down is compared as exploded rows (`evidence_drilldown`: key set, distinct (key, source_name) and
+    (key, document_identifier) pairs, both ways), not as arrays;
+  - the comparison is restricted to the produced cadence.
+- **Evidence Parquet row groups:** 16 MiB (`write.parquet.row-group-size-bytes`).
+- **Spec `reconcile_oracle`** (default `true`, recorded in the record's spec and `validation.oracle_reconciled`).
+  The integrity checks always run. `false` skips only the `Gold.compute` comparison and records it as skipped.
+- **R5** (`.local-data/m6-cloud-e/jobs/r5.py`, used for attempt f): `verify_outputs` on the manifest, then the
+  committed `Bootstrap.reconcile` per end at 32 ends, one end per call, logged per end.
+
+**Tests** (local, synthetic; the heavy local OOM reproduction and the service harness were skipped on owner
+instruction):
+- `test_natural_cadence_equals_full_restricted_to_on_cadence_windows`;
+- `test_evidence_drilldown_rows_match_and_detect_a_missing_row`;
+- `test_disk_checkpoints_and_evidence_row_groups`;
+- the M6 wiring test, now natural, with the oracle passing at 3 ends;
+- `tests/test_gold_cadence.py`;
+- the spec tests.
+- Results: `RUN_GOLD_CORE=1 tests.test_gold_core` 17 OK; `RUN_REPLAY_SPARK=1` assembly/replay/cells 14 OK (5 skipped);
+  `tests.test_bootstrap`, `tests.test_gold_cadence` OK; default suite 711 OK, 141 skipped.

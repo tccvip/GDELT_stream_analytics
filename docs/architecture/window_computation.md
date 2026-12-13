@@ -91,6 +91,8 @@ recomputed, never incremented.
   content-verified bin-pack compaction rewrites a day once one of its partitions holds more than
   `max_files_per_partition` (default 16, owner decision 2026-12-13) data plus delete files, so the files per partition stay bounded.
 - Work tables (`<namespace>_work`) are purged once a publication is accepted, rejected or abandoned.
+- Output cadence (ADR-012): `full` (default; live path) or `natural` (M6 bootstrap: 15m every quarter, 1h at :00, 24h
+  at 00:00); the quarter tables are stored for every quarter either way.
 - Persistence modes: `full` (default; candidate materialized and hashed before the write) and `lean` (ADR-009 O1,
   first publication of a namespace only, used by the M6 bootstrap).
 - `occ` retention (48 h) and `cells` retention (29 days) are not implemented yet.

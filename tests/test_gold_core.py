@@ -509,7 +509,7 @@ class GoldCoreTests(unittest.TestCase):
         spec = m6.validate_spec({'bootstrap_id': 'b' + tag, 'selection_id': 's', 'start': self.B.isoformat(),
                                  'watermark': clock.isoformat(), 'silver_namespace': 'ms_' + tag,
                                  'gold_namespace': 'mg_' + tag, 'oracle_ends': [(self.B + k * self.Q).isoformat() for k in (1, 7, 16)]})
-        self.assertEqual(spec['gold_mode'], 'lean')
+        self.assertEqual((spec['gold_mode'], spec['gold_cadence']), ('lean', 'natural'))
         armed = {'point': 'GOLD:windows:verified'}
 
         def fault(point):
@@ -540,16 +540,85 @@ class GoldCoreTests(unittest.TestCase):
             self.assertTrue(all(boot._in_lineage(r['table_identifier'], r) for r in record['gold']['receipts'].values()))
             result = boot.reconcile(record, frames_a)
             self.assertTrue(result['pass'], result)
-            self.assertEqual(result['ends'], 3)
+            self.assertEqual((result['ends'], result['cadence'], result['widths']), (3, 'natural', [15, 60]))
+            self.assertTrue(all(result['evidence'][k]['rows'] > 0 for k in ('keys', 'sources', 'documents')))
             core = boot.core()
+            self.assertEqual(core.read(include_evidence=False)[0]['output_cadence'], 'natural')
             self.assertFalse(self.work_exists(core))
-            reference = self.core()
+            reference = self.core(cadence='natural')
             self.bulk(reference, frames_a, 'A', [self.B + k * self.Q for k in range(16)], clock)
             self.assertSameState(core, reference)
             again = object.__new__(m6.Bootstrap)
             again.__dict__.update(boot.__dict__)
             with self.assertRaisesRegex(RuntimeError, 'already has a published head'):
                 again.gold({**record, 'gold': None})
+
+    # -- natural cadence (ADR-012) and the checker's memory safeguards ------------------------------------------------
+    def test_natural_cadence_equals_full_restricted_to_on_cadence_windows(self):
+        from pyspark.sql import functions as F
+        from storage.gold_assembly import cadence_filter
+        from storage.gold_core import INTERMEDIATE
+        full, natural = self.core(), self.core(cadence='natural')
+        self.bulk(full, self.frames_b, 'B')
+        self.bulk(natural, self.frames_b, 'B')
+        self.assertEqual(natural.read(include_evidence=False)[0]['output_cadence'], 'natural')
+        for name in INTERMEDIATE:                                       # quarter tables: every quarter either way
+            self.assertEqual(self.content(natural, name), self.content(full, name), name)
+        for name in OUTPUTS:
+            with self.subTest(table=name):
+                f = full.read(include_evidence=False)[1][name]
+                n = natural.read(include_evidence=False)[1][name]
+                self.assertEqual(self.content(natural, name, n), self.content(full, name, cadence_filter(f, 'natural')))
+                self.assertLess(n.count(), f.count())
+                widths = {(r.width_minutes, r.on) for r in n.select('width_minutes', (F.pmod(
+                    F.unix_seconds('window_end'), 86400) == 0).alias('on')).distinct().collect()}
+                self.assertIn((1440, True), widths)
+                self.assertNotIn((1440, False), widths)               # 24h only at 00:00
+                self.assertEqual(n.filter("width_minutes = 60 AND minute(window_end) <> 0").count(), 0)
+
+    def test_evidence_drilldown_rows_match_and_detect_a_missing_row(self):
+        from datetime import timedelta
+        from pyspark.sql import functions as F
+        from storage.bootstrap import evidence_drilldown
+        from storage.gold import Gold
+        frames_a, _, clock, _, quarters = self.small()
+        core = self.core()
+        self.bulk(core, frames_a, 'A', quarters, clock)
+        evidence = core.read()[1]['evidence']
+        engine = object.__new__(Gold)
+        engine.spark = self.spark
+        oracle = engine.compute(frames_a, [clock], clock, 'g', self.coverage(sorted({clock - timedelta(days=d) for d in range(29)})),
+                                'm05-v2', 'm05-v3')['windows']
+        good = evidence_drilldown(self.spark, evidence, oracle, [clock])
+        self.assertTrue(good['pass'], good)
+        self.assertTrue(all(good[k]['rows'] > 0 for k in ('keys', 'sources', 'documents')))
+        victim = evidence.filter((F.col('q') >= F.lit(clock - self.Q)) & (F.col('q') < F.lit(clock))).limit(1)
+        bad = evidence_drilldown(self.spark, evidence.exceptAll(victim), oracle, [clock])
+        self.assertFalse(bad['pass'])
+        self.assertGreater(bad['documents']['only_oracle'], 0)
+
+    def test_disk_checkpoints_and_evidence_row_groups(self):
+        from pyspark import StorageLevel
+        from storage.bootstrap import disk_checkpoints
+        sc = self.spark.sparkContext
+
+        def level(checkpoint):
+            """Storage level of the RDD a local checkpoint stored (the newest cached RDD)."""
+            before = {i.id() for i in sc._jsc.sc().getRDDStorageInfo()}
+            frame = checkpoint(self.spark.range(10).repartition(2))
+            frame.count()
+            new = [i for i in sc._jsc.sc().getRDDStorageInfo() if i.id() not in before]
+            self.assertEqual(len(new), 1)
+            stored = new[0].storageLevel()
+            return stored.useMemory(), stored.useDisk()
+        with disk_checkpoints():
+            self.assertEqual(level(lambda f: f.localCheckpoint()), (False, True))          # DISK_ONLY
+            self.assertEqual(level(lambda f: f.localCheckpoint(storageLevel=StorageLevel.MEMORY_AND_DISK)), (True, True))
+        self.assertEqual(level(lambda f: f.localCheckpoint()), (True, True))              # restored: Spark's default
+        core = self.core()
+        core._create_tables()
+        props = {r.key: r.value for r in self.spark.sql(f'SHOW TBLPROPERTIES {core.prefix}.evidence').collect()}
+        self.assertEqual(props.get('write.parquet.row-group-size-bytes'), str(16 * 2**20))
 
 
 if __name__ == '__main__':
