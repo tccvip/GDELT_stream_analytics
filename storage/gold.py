@@ -231,14 +231,23 @@ def _row_hashes(frame):
     return frame.select(row_hash(frame.columns).alias('row'))
 
 
+def _row_hash_bytes(frame):
+    """The same per-row SHA-256 as _row_hashes, as 32-byte BINARY: half the bytes to persist and shuffle."""
+    from pyspark.sql import functions as F
+    return frame.select(F.unhex(row_hash(frame.columns)).alias('row'))
+
+
 def logical_digest(frame, partition_rows=DIGEST_PARTITION_ROWS, block_rows=DIGEST_BLOCK_ROWS):
     """(row count, SHA-256 over the sorted per-row hex hashes, each followed by a newline).
 
     Hash sorted SHA-256 logical-row digests; never return large JSON payloads to Python. The value is
     identical to logical_digest_reference: order- and partitioning-independent, duplicates counted with
     multiplicity. Row hashes are computed once (the reference's global sort evaluated the wide projection
-    twice, once for range sampling) and spilled to disk at 64 bytes per row. They are then range-partitioned into
-    ceil(count / partition_rows) sorted partitions. Executors join each partition's hashes, in order, into blocks of
+    twice, once for range sampling) and spilled to disk as 32-byte BINARY values. They are then range-partitioned
+    into ceil(count / partition_rows) sorted partitions. Spark orders BINARY by unsigned bytes, lexicographically;
+    for equal-length values that is the order of their lowercase hex strings, so the sort equals the reference's.
+    Each sorted partition is turned back into lowercase hex in the JVM (a per-row projection, which keeps partition
+    and within-partition order). Executors join each partition's hashes, in order, into blocks of
     at most block_rows lines ("<hex>\\n" each); the driver feeds the blocks to SHA-256 in partition order, one
     partition at a time. SHA-256 is a streaming hash, so update(b1); update(b2) equals update(b1 + b2): the input
     bytes are exactly the reference's, block boundaries do not matter. Partition k holds only hashes below those of
@@ -246,12 +255,14 @@ def logical_digest(frame, partition_rows=DIGEST_PARTITION_ROWS, block_rows=DIGES
     the global sort. The driver holds one partition's blocks (about partition_rows x 65 bytes) at a time.
     """
     from pyspark import StorageLevel
-    hashes = _row_hashes(frame).persist(StorageLevel.DISK_ONLY)
+    from pyspark.sql import functions as F
+    hashes = _row_hash_bytes(frame).persist(StorageLevel.DISK_ONLY)
     try:
         count = hashes.count()
         digest, seen = hashlib.sha256(), 0
         if count:
-            seen = _digest_blocks(_sorted_partitions(hashes, count, partition_rows), digest, block_rows)
+            ordered = _sorted_partitions(hashes, count, partition_rows).select(F.lower(F.hex('row')).alias('row'))
+            seen = _digest_blocks(ordered, digest, block_rows)
         if seen != count:
             raise RuntimeError(f'Digest stream returned {seen} of {count} row hashes')
         return count, digest.hexdigest()
