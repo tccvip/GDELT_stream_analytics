@@ -6,6 +6,10 @@ written to GCS, run on GKE or published.
 **Status:** M6 bootstrap is **implemented and locally qualified on synthetic data, with a real-data run on the 8-slot
 P11 sample**. It is **not cloud-qualified and not deployed**. Handoff to live streaming is not implemented (out of scope).
 
+**Update 2026-12-13 (§10):** the Gold stage now publishes through the Gold core (`storage/gold_core.py`, `lean` by
+default, ADR-009 O1 scope extension); the local service harness passes **16/16** on that code (commit `688e329`).
+§2–§4 describe the 2026-12-12 Gold stage (6 tables, per-table persist), kept as history.
+
 Evidence: `.local-data/m6-local-20261212/`:
 - `run5/result.json`: the synthetic qualification, 16/16 checks;
 - `real3/result-recovered.json`: the real-data run;
@@ -157,7 +161,7 @@ Shuffle written was about 52× the compressed Bronze input on real data: Iceberg
    - The test ran the resolution as the schema owner. A grant change needs approval.
 4. **Iceberg catalog cache staleness** in a long-running session (found on the incremental path). The bootstrap session also sets `spark.sql.catalog.lake.cache-enabled=false`.
 5. **`snapshot-id` reads** are no longer accepted by Iceberg 1.12 (`versionAsOf` is). Fixed in the new code.
-6. **`<gold>_work` intermediates** are left after COMPLETE. They should be purged after completion: a follow-up, a storage cost only.
+6. **`<gold>_work` intermediates** are left after COMPLETE. They should be purged after completion: a follow-up, a storage cost only. **Resolved 2026-12-13:** the Gold core purges its work namespace when a publication is terminal (§10).
 7. **Local JDK drift:** 17.0.21.1 on the laptop against the pinned 17.0.21.0.3. The runtime check fails closed, as designed.
 
 ## 6. Cloud capacity (read-only, 2026-12-12)
@@ -270,3 +274,56 @@ Other checks:
 - Snapshot expiry must not run on a namespace with an UNRESOLVED operation (runbook rule).
 - Reconciling a bootstrap Silver operation leaves the bootstrap record FAILED. Rerunning the bootstrap spec resumes it;
   this follows from the C1 path but wasn't run as a separate bootstrap test.
+
+## 10. Update 2026-12-13: Gold stage on the Gold core, local service harness 16/16
+
+**Change (commit `688e329`, owner instructions of 2026-12-13).** Stage GOLD is the first (bulk) publication of
+`GoldCore` into a fresh namespace: Q* = every quarter of `[start, W)`, clock `W`, every end in `(start, W]`.
+- **Tables:** 8 (`occ`, `cells_distinct`, `cells_event_counts`, `cells_event_coords`, `evidence`, `windows`,
+  `baselines`, `bursts`), a `gdelt-gold-core-v1` manifest and the namespace head.
+- **Persistence:** spec `gold_mode`: `lean` (default; ADR-009 O1 scope extension) or `full`. Receipts are
+  `multiset-sha256-sum-v2`.
+- **Layout:** merge-on-read tables; outputs partitioned by (day, width); work namespace purged after publication.
+- **Validation** adds: the Gold head is this publication. The oracle reconciliation reads `GoldCore.read()`.
+- **Compatibility:** bootstrap records created before this change are refused (spec gains `gold_mode`); a fresh
+  bootstrap is required (owner decision 2026-12-13).
+- **Harness:** the Gold crash point is now `GOLD:windows:verified`; tamper stops at `GOLD:accepted`;
+  reproducibility compares the 8 core tables.
+
+**Run.**
+- **Command:** `python -m processing.bootstrap_local RUN IVY`, run from the `silver-thin-index` worktree on commit
+  `688e329`. Environment wrapper: `.local-data/m6-harness-20261213/env.sh` (local env file, pinned JDK 17.0.21.0.3,
+  `local[2]` master).
+- **Services and isolation:** local PostgreSQL 16.10 and SeaweedFS 4.53, started for the run and stopped
+  afterwards; isolated control database `m6_fb22b360d7`, left in place.
+- **Duration:** 421 s.
+- **Evidence:** `.local-data/m6-harness-20261213/run1/result.json`, `run1.log`.
+
+| Case | Result |
+|---|---|
+| Inventory: invalid archive; duplicate versions; non-terminal inventory refused before writing; terminal after resolution (105 REGISTERED, 1 EMPTY, 517 MISSING, 1 REJECTED) | PASS (4 checks) |
+| External SIGKILL while Silver reads Bronze | PASS: no commit, never COMPLETE |
+| Kill between the observations commit and its receipt | PASS: found again on resume, not duplicated |
+| **Kill after Gold `windows` is verified** | PASS: Gold core publication PENDING with occ, cells_distinct, cells_event_counts, cells_event_coords, evidence, windows verified (not baselines/bursts); bootstrap stage SILVER; resumed |
+| Kill after validation, before completion | PASS: stage VALIDATED, `require_complete` refuses |
+| Final resume | PASS: COMPLETE; attempts NotReady, 4 crashes, COMPLETE |
+| Oracle at **all 104 ends** (`m05-v2`, `m05-v3`) | PASS: windows 26,901, baselines 1,430, bursts 1,430 rows, 0/0 each; evidence drill-down 13,899 rows 0/0 |
+| Ledger | PASS: 106 HISTORICAL_COMMITTED + 518 MISSING |
+| `require_complete`; rerun of a COMPLETE bootstrap | PASS: accepted; no-op |
+| Independent second bootstrap | PASS: COMPLETE; identical Silver (5 tables) and Gold (8 tables, generation id excluded) |
+| **Row written after the Gold head was accepted** | PASS: validation fails `gold_unchanged_since_receipt`, state FAILED, handoff refused |
+
+**Resources (clean bootstrap B, synthetic data, not a cloud measurement).**
+- **Wall time:** startup 4.9 s, Silver 35.8 s, Gold 29.7 s, validation 20.6 s.
+- **Peak RSS:** 3.4 GB.
+- **CPU:** 314 s.
+- **Scratch peak:** 188 MB.
+
+**Other checks on the same code.**
+- **Tests:** `RUN_GOLD_CORE=1 tests.test_gold_core` 14 OK; `tests.test_bootstrap` 10 OK; default suite 693 OK,
+  137 skipped.
+- **Real-data smoke** (8 real slots, Gold core lean via `Bootstrap.gold`, oracle 0/0 at 2 ends):
+  [Gold core verification §6](gold_core.md#6-real-data-smoke-local-2026-12-13).
+
+**Not qualified by this run.** Cloud execution (GKE, GCS, the JDBC catalog on Cloud SQL), real-data scale (two-day
+or 28-day range), and the real-data `m05-v2` comparison R5.
