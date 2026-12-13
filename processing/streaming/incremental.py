@@ -120,7 +120,9 @@ class Stream:
             found.update({v: (n, h, b) for v, n, h, b in subset.repartition('file_version_id').sortWithinPartitions(
                 'file_version_id', 'row_number').rdd.mapPartitions(
                     lambda part: bronze_digests(part, manifests, bounds, read)).collect()})
-        return {v: found.get(v, (0, hashlib.sha256().hexdigest(), 0)) if counts.get(v, 0) == 0 else found[v]
+        # A valid-empty version (accepted 0) with no landed row has the empty-input digest; a version still awaiting
+        # rows keeps (count, None, 0), which `consumable` treats as PENDING (count < accepted) before any digest test.
+        return {v: (0, hashlib.sha256().hexdigest(), 0) if accepted[v] == 0 and counts.get(v, 0) == 0 else found[v]
                 for v in versions}
 
     def ready(self, end_offsets):

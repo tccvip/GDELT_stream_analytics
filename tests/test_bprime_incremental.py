@@ -78,6 +78,67 @@ class ConsumableTests(unittest.TestCase):
         self.assertEqual(consumable((0, hashlib.sha256().hexdigest(), 0), empty, {}), 'CONSUMED')
 
 
+class _Frame:
+    """Stands in for the landed-rows DataFrame: only groupBy(...).count().collect() is reached for unlanded/empty versions."""
+    def __init__(self, counts):
+        self.counts = counts
+
+    def groupBy(self, *_):
+        return self
+
+    def count(self):
+        return self
+
+    def collect(self):
+        return list(self.counts.items())
+
+
+class _Spark:
+    def sql(self, _):
+        return None
+
+
+class StreamDigestTests(unittest.TestCase):
+    """`Stream.digests` → `consumable` for versions that never reach the Bronze content proof (run5 regression:
+    a valid-empty source got digest None and the stream failed with 'Committed Silver differs')."""
+    EMPTY_SHA = hashlib.sha256().hexdigest()
+
+    def evaluate(self, accepted, landed, ranges, end_offsets):
+        from unittest import mock
+        from processing.streaming.incremental import Stream
+        marker_row = {'counts': {'total': accepted, 'accepted': accepted, 'rejected': 0}, 'rejected': [],
+                      'ranges': ranges, 'output_sha256': self.EMPTY_SHA if accepted == 0 else 'f' * 64}
+        stream = object.__new__(Stream)
+        stream.manifests = {'v1': {}}
+        stream.ledger = type('L', (), {'version_row': lambda self, v: {'marker': marker_row}})()
+        stream.silver = type('S', (), {'prefix': 'lake.ns'})()
+        stream.spark, stream.settings = _Spark(), None
+        with mock.patch('processing.streaming.control.landed_rows',
+                        lambda *_: _Frame({'v1': landed} if landed else {})):
+            rows = stream.digests(['v1'])['v1']
+        return rows, consumable(rows, marker_row, end_offsets)
+
+    def test_valid_empty_source_is_consumed(self):
+        rows, state = self.evaluate(accepted=0, landed=0, ranges={}, end_offsets={})
+        self.assertEqual(rows, (0, self.EMPTY_SHA, 0))
+        self.assertEqual(state, 'CONSUMED')
+
+    def test_non_empty_source_with_no_landed_rows_stays_pending(self):
+        covered = {'t.events': {'0': 12}}
+        rows, state = self.evaluate(accepted=5, landed=0, ranges={'t.events:0': [7, 12]}, end_offsets=covered)
+        self.assertEqual(rows[0], 0)
+        self.assertEqual(state, 'PENDING')
+
+    def test_partly_landed_source_stays_pending(self):
+        rows, state = self.evaluate(accepted=5, landed=3, ranges={'t.events:0': [7, 12]},
+                                    end_offsets={'t.events': {'0': 12}})
+        self.assertEqual(state, 'PENDING')
+
+    def test_valid_empty_source_with_landed_rows_fails_closed(self):
+        with self.assertRaises(ValueError):
+            self.evaluate(accepted=0, landed=2, ranges={}, end_offsets={})
+
+
 class FakeLedger(Ledger):
     def __init__(self, rows):
         self.id, self._rows = 'L', rows

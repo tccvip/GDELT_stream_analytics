@@ -441,6 +441,47 @@ def covered(h, target):
     return all(end[k.rsplit(':', 1)[0]][k.rsplit(':', 1)[1]] >= v for k, v in target.items())
 
 
+TYPED_REJECT = 'INVALID_TYPED_FIELD: '     # storage/normalize.py; every other quarantine reason is a parser reject
+
+
+def quarantine_parity(spark, incremental, rebuild, consumed, checks):
+    """ADR-004 §6 archive/transport parity for quarantine; nothing is excluded from either side.
+
+    The archive rebuild quarantines parser rejects; the transport path never publishes them and persists them in the
+    marker as `rejected: [[row_number, reason_code], …]`. So:
+    - typed rejects: incremental quarantine == rebuild typed rejects, every column but ingested_at/raw_b64 (R03);
+    - parser rejects: identity set {(dataset, feed, slot, file_version_id, row_number, reason)} of the rebuild's
+      parser-reject rows == the persisted marker rejects of the consumed versions, and none of them is in the
+      incremental quarantine."""
+    from pyspark.sql import functions as F
+    where = {r['file_version_id']: (r['dataset'], r['feed'], r['slot']) for r in consumed}
+    persisted = {(*where[r['file_version_id']], r['file_version_id'], int(n), reason)
+                 for r in consumed for n, reason in r['marker']['rejected']}
+    typed = F.col('rejection_reason').startswith(TYPED_REJECT)
+    a = incremental.drop('ingested_at', 'raw_b64')
+    b_typed = rebuild.filter(typed).drop('ingested_at', 'raw_b64')
+    diff = (a.exceptAll(b_typed).count(), b_typed.exceptAll(a).count())
+    dup = a.groupBy('row_id').count().filter('count>1').count()
+    untyped = a.filter(~typed).count()
+    checks.add('E', 'Silver quarantine typed rejects: incremental == rebuild (multiset, all columns but ingested_at/raw_b64)',
+               a.schema == b_typed.schema and diff == (0, 0) and dup == 0 and untyped == 0,
+               rows=a.count(), rebuild_typed_rows=b_typed.count(), only_incremental=diff[0], only_rebuild=diff[1],
+               duplicate_keys=dup, incremental_parser_reject_rows=untyped, schema_equal=a.schema == b_typed.schema)
+    archived = {(*where.get(r.file_version_id, (r.dataset, r.feed, None)), r.file_version_id, r.row_number,
+                 r.rejection_reason)
+                for r in rebuild.filter(~typed).select('dataset', 'feed', 'file_version_id', 'row_number',
+                                                       'rejection_reason').collect()}
+    archived_rows = rebuild.filter(~typed).count()
+    leaked = a.join(spark.createDataFrame([(v, n) for _, _, _, v, n, _ in persisted] or [('', 0)],
+                                          'file_version_id string, row_number long'),
+                    ['file_version_id', 'row_number']).count()
+    checks.add('E', 'Silver quarantine parser rejects: rebuild identities == persisted marker rejects (ADR-004 §6)',
+               archived == persisted and archived_rows == len(archived) and leaked == 0,
+               persisted=len(persisted), rebuild_parser_rows=archived_rows,
+               only_persisted=sorted(map(list, persisted - archived))[:5],
+               only_rebuild=sorted(map(list, archived - persisted), key=str)[:5], incremental_rows_at_rejects=leaked)
+
+
 def compare_with_rebuild(h, checks):
     """E: incremental Silver vs full rebuild, then Gold.compute (m05-v1, m05-v2) on both, exact."""
     from processing.comparison import compare_all
@@ -455,6 +496,9 @@ def compare_with_rebuild(h, checks):
     h.writer.freeze(batch_id, versions, *artifact())
     rebuild = replace(h.canonical, namespace='bpref_' + h.key)
     spark = spark_session(rebuild, h.ivy)
+    # Comparison session only: the 768m local driver cannot broadcast Gold.compute's build sides (run5b). Sort-merge
+    # joins give the same results; the stream under test keeps its own session settings.
+    spark.conf.set('spark.sql.autoBroadcastJoinThreshold', '-1')
     result = {}
     try:
         operation = Silver(rebuild, h.reader, spark).ingest(batch_id)
@@ -462,7 +506,7 @@ def compare_with_rebuild(h, checks):
         names = ('observations', 'quarantine', 'events', 'mentions', 'gkg')
         inc = {n: spark.table(f'lake.{h.namespace}.{n}') for n in names}
         ref = {n: spark.table(f'lake.{rebuild.namespace}.{n}') for n in names}
-        for n in names:
+        for n in ('observations', 'events', 'mentions', 'gkg'):
             a, b = inc[n].drop('ingested_at', 'raw_b64'), ref[n].drop('ingested_at', 'raw_b64')
             diff = (a.exceptAll(b).count(), b.exceptAll(a).count())
             keys = 'row_id' if n in ('observations', 'quarantine') else 'business_key'
@@ -471,6 +515,7 @@ def compare_with_rebuild(h, checks):
                        a.schema == b.schema and diff == (0, 0) and dup == 0,
                        rows=a.count(), rebuild_rows=b.count(), only_incremental=diff[0], only_rebuild=diff[1],
                        duplicate_keys=dup, schema_equal=a.schema == b.schema)
+        quarantine_parity(spark, inc['quarantine'], ref['quarantine'], consumed, checks)
         status = {n: {r['status']: r['count'] for r in inc[n].groupBy('status').count().collect()} for n in ('events', 'mentions', 'gkg')}
         reused = inc['gkg'].filter("array_contains(quality_flags,'RECORD_ID_REUSED')").count()
         checks.add('E', 'fixture exercised DISPUTED, RECORD_ID_REUSED, quarantine and parser rejects',

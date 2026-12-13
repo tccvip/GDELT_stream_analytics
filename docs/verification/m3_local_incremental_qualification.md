@@ -1,12 +1,13 @@
-# M3/M4 local incremental slice: interim record (paused)
+# M3/M4 local incremental slice: interim record
 
-**Date:** 2026-12-12. **Status:** implemented and **end-to-end-tested locally** for scenarios A–D and F (run4, on the
-code as it stood before the post-run4 changes below). **Unqualified:** scenario E (incremental versus full rebuild) has
-not run, and there is no recovery evidence for the paused run3 operation; no incremental/full-rebuild equivalence is
-claimed. Work is paused by the owner in favour of M6
-([M6 record](m6_bootstrap_qualification.md)). Not cloud-qualified; not deployed.
+**Date:** 2026-12-12, updated 2026-12-14. **Status:** **all scenarios A–F pass locally on the merged `main`**
+(run5c, 42/42 checks, 2026-12-14), including scenario E: incremental Silver equals a full rebuild, and the reference
+`Gold.compute` (m05-v1 and m05-v2) gives identical windows, baselines and bursts on both. The Gold core (m05-v3) is
+**not** driven by the stream yet; the paused run3 operation is still unresolved. Not cloud-qualified; not deployed.
 
-Evidence: `.local-data/bprime-m3-local-20261212/`:
+Evidence (2026-12-14): `.local-data/bprime-m3-local-20261214/`, see [run5 series](#run5-series-2026-12-14).
+
+Earlier evidence: `.local-data/bprime-m3-local-20261212/`:
 - `run4/result.json` (28/28 checks);
 - `run1-failed-jdk-pin/`, `run2-failed-owner-left-by-run1/`, `run3-failed-stale-catalog-cache/`.
 
@@ -52,9 +53,66 @@ Checks run on 2026-12-12 (`python -m unittest tests.test_bprime_incremental`):
   cover the lifecycle guards, the late arrival, `HISTORICAL_COMMITTED` as an insert-only terminal state that the stream
   cannot consume, and immutable stream batch markers.
 
+## Run5 series (2026-12-14)
+
+All three runs use the unchanged harness through an untracked wrapper
+(`.local-data/bprime-m3-local-20261214/run5.sh`, `run5.py`), on local services only (Kafka, PostgreSQL and SeaweedFS;
+Java 17, `local[2]`), base commit `3502172`:
+- a throwaway control database per run from `stream_database` (all migrations, including the ledger and stream SQL);
+- a fresh temporary SeaweedFS per run (`127.0.0.1:18333`, the same role-scoped identities), so the fixed 2031 fixture
+  sources cannot collide with create-only Bronze manifests of earlier runs. The fixture dates are unchanged;
+- new Kafka topics per run (`bp-<key>.*`).
+
+Each run records its revision, `git status` and, for run5b and run5c, the exact uncommitted diff (`run5b.diff`,
+`run5c.diff`).
+
+| Run | Code | Result | Finding |
+|---|---|---|---|
+| run5 | `3502172` | 4 checks pass (A, B); the stream stops at slot 3 after 151 s | **Regression from ADR-010** (`f056358`): `Stream.digests` gave a valid-empty source (0 accepted, 0 landed) the digest `None` instead of the empty-input SHA-256, so `consumable` raised `Committed Silver differs from the published source version`. run4 passed this case at `6265935`; the unit tests called `consumable` directly and never reached `Stream.digests` |
+| run5b | + digest fix and regression tests | 36 of 37 checks pass; A–D and F all pass; E stops in the Gold comparison | (1) Silver quarantine: 1 row only in the rebuild, the fixture's parser reject (events slot 1, row 8, `INVALID_COLUMN_COUNT`). This is the ADR-004 §6 archive/transport difference, which the harness compared row for row. (2) `Not enough memory to build and broadcast the table`: the comparison session's 768 MB local driver |
+| run5c | + quarantine parity check and no broadcast on the comparison session | **42/42**, 854 s | — |
+
+**Changes (uncommitted at the time of writing):**
+- `processing/streaming/incremental.py` `Stream.digests`: the empty-input digest only for a version with 0 accepted and
+  0 landed rows. A version still awaiting rows keeps `(count, None, 0)`, which `consumable` returns as PENDING
+  (`count < accepted`) before any digest comparison.
+- `tests/test_bprime_incremental.py` `StreamDigestTests`: `Stream.digests` → `consumable` for a valid-empty source
+  (CONSUMED), a source expecting rows with none landed (PENDING), a partly landed source (PENDING), and a valid-empty
+  source holding rows (raises). The first failed before the fix with run5's error.
+- `processing/bprime_local.py` `quarantine_parity` (ADR-004 §6; nothing excluded):
+  - typed rejects (`INVALID_TYPED_FIELD: …`): incremental quarantine equals the rebuild's typed-reject rows on every
+    column but `ingested_at` and `raw_b64`;
+  - parser rejects: the rebuild's identity set `(dataset, feed, slot, file_version_id, row_number, reason)` equals the
+    rejects persisted in the consumed markers, and no incremental quarantine row sits at a persisted reject.
+- `processing/bprime_local.py` `compare_with_rebuild`: `spark.sql.autoBroadcastJoinThreshold=-1` on the comparison
+  session only. The join strategy changes, not the results; the stream under test keeps its own session.
+
+**run5c checks:** A 3/3, B 1/1, C 11/11, D 6/6, F 7/7, E 14/14. In the E table, rows are stream / rebuild and the
+last column counts rows found on only one side:
+
+| E check | Rows | Only stream / only rebuild |
+|---|---|---|
+| Silver observations | 443 / 443 | 0 / 0 |
+| Silver events | 114 / 114 | 0 / 0 |
+| Silver mentions | 230 / 230 | 0 / 0 |
+| Silver gkg | 96 / 96 | 0 / 0 |
+| Quarantine, typed rejects | 1 / 1 | 0 / 0 |
+| Quarantine, parser rejects | 1 persisted, 1 in the rebuild | identity sets equal; 0 stream rows at a reject |
+| Fixture coverage (DISPUTED, RECORD_ID_REUSED, quarantine, parser reject) | — | pass |
+| `Gold.compute` m05-v1 windows / baselines / bursts | 833 / 90 / 90 | 0 mismatches each |
+| `Gold.compute` m05-v2 windows / baselines / bursts | 833 / 90 / 90 | 0 mismatches each |
+| Changed quarters (Q*) per batch vs an independent full-snapshot diff | 18 batches | 0 mismatches |
+
+Silver tables have 0 duplicate keys. Lowest free memory during run5c was 1.9 GB, highest swap 0.9 GB, lowest free disk
+2.2 GB. Unit tests after the changes: `python -m unittest` over the B′, bootstrap, cadence, abandon, reader-group, Gold
+core and thin Silver suites, 84 tests OK, 38 opt-in tests skipped.
+
+**Scope of the E evidence:** a 10-slot synthetic fixture. Gold is compared with the reference `Gold.compute`, not the
+Gold core: the stream does not call `GoldCore.run` yet.
+
 ## Open items
 
-1. **Scenario E has not run.** The run4 rebuild was refused by the domain-global unfinished-operation guard, because run3's test operation (`bp_00c3af1f32`) is UNRESOLVED in the shared local control database. Future runs need an isolated control database (`stream_database`) and per-run fixture slot dates: the fixed 2031 slots would collide with the create-only Bronze manifests of earlier runs.
+1. **Scenario E passes** (run5c). Remaining limits: per-run fixture dates (the harness still uses fixed 2031 slots and needs fresh object storage per run), and the Gold core is not yet driven by the stream.
 2. **The paused run3 operation is not resolved.** `reconcile-operation` is qualified only on `silver-operation-v1` records, not on `bprime-silver` records. Resuming also needs the persistent `canonical` owner left RUNNING by run4 to be released once the writer is proven dead.
 3. **Not implemented:**
    - `lastupdate` polling;
