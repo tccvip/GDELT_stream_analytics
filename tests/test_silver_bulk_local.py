@@ -97,9 +97,9 @@ class BulkLocalTests(unittest.TestCase):
             self.assertEqual(expected.exceptAll(actual).count(), 0, name)
         return frame.count()
 
-    def test_ingest_reads_one_task_per_archive_and_records_the_operation(self):
+    def test_ingest_reads_size_bounded_tasks_and_records_the_operation(self):
         from pyspark import SparkContext
-        from storage.silver import GKG_RETAINED
+        from storage.silver import GKG_RETAINED, READ_TASK_BYTES, reader_groups
         engine, batch = self.engine('bulk_' + uuid.uuid4().hex[:8])
         first = sorted(self.slots)[0]
         slices, original = [], SparkContext.parallelize
@@ -113,7 +113,11 @@ class BulkLocalTests(unittest.TestCase):
         finally:
             SparkContext.parallelize = original
         archives = len(self.slots[first])
-        self.assertIn((archives, archives), slices)                    # no two-task cap
+        # Reader tasks: groups of at most READ_TASK_BYTES compressed (one per archive above it), every archive once.
+        groups = reader_groups(sorted(self.slots[first], key=lambda m: m['file_version_id']))   # batch order
+        self.assertEqual(sum(len(g) for g in groups), archives)
+        self.assertTrue(all(len(g) == 1 or sum(m['compressed_size_bytes'] for m in g) <= READ_TASK_BYTES for g in groups))
+        self.assertIn((len(groups), len(groups)), slices)
         self.assertEqual(record['state'], 'COMPLETE')
         self.assertEqual(set(record['receipts']), {'observations', 'quarantine', 'events', 'mentions', 'gkg'})
         self.assertEqual(record['skipped_versions'], [])

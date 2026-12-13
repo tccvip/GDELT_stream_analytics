@@ -359,3 +359,59 @@ reports by default and applies only when the rules hold:
 - `RUN_SILVER_LIFECYCLE=1 tests.test_silver_input_lifecycle`, 6 OK, including a real-Iceberg case: a partial
   operation blocks new work → abandoned → its resume is refused → unrelated work completes.
 - Default suite 701 OK, 138 skipped.
+
+## 12. Update 2026-12-13: cloud attempt d Silver OOM, local reproduction and fix
+
+**Cloud failure (attempt d, image `bprime-m6-20261213b`).**
+- Executor `OutOfMemoryError: Java heap space` in `Silver._verify_repeats` (silver.py:651), in the canonical step after
+  `events` (observations, quarantine and events had committed).
+- The deduplicated input cached with `persist()` (MEMORY_AND_DISK, deserialized) had been evicted to disk. Reading it
+  back unrolled each partition onto the 3 GiB heap ("Not enough space to cache rdd_21_11 … computed 419.3 MiB so
+  far"). Not scratch: peak 2.9 of 20 GiB.
+- **Root cause:** `Silver.ingest(partitions=16)` read 1,152 archives (2.73 GB compressed) in 16 tasks. With no
+  duplicates `deduplicate` returns the input unshuffled, so the cached partitions were the reader partitions:
+  about 170 MB compressed, 0.4–1.7 GB on the heap. `spark.sql.shuffle.partitions` = 64 cannot change that. Attempt b
+  failed the same way.
+
+**Fix (`storage/silver.py`).**
+- `reader_groups`: archive-reader tasks are bin-packed by compressed size, at most `READ_TASK_BYTES` = 16 MiB each
+  (an archive above it is one task). `partitions` can only raise parallelism. The operation identity and input digest
+  are unchanged.
+- The cached input, the step's observation scope and the existing canonical rows of the touched keys are persisted
+  `DISK_ONLY`, so a cached block is streamed back from disk and never unrolled onto the heap.
+- `_verify_repeats` already works on `(business_key, payload_hash)`. Its stage only read the wide cached input
+  underneath, which the fix addresses.
+
+**Local reproduction** (`.local-data/silver-oom-20261213/`: `repro.py`, `guard.py`, `heap.py`, `runs/*`).
+- **Input:** real 2026-12-10 Bronze (sha256-verified copies), read by the production `Silver.ingest` through the
+  local gs:// reader.
+- **Memory:** one JVM with a 3 GiB heap and `local[2]` (2 task slots per 3 GiB, as a cloud executor); 64 shuffle
+  partitions, zstd.
+- **Metrics:** heap figures are peak executor metrics from the event log. "Unrolls" counts the "Not enough space to
+  cache" events.
+
+| Run | Code | Input | Reader tasks | State | Heap peak (MiB of 3,072) | Storage peak (MiB) | Unrolls (max MiB) | Seconds |
+|---|---|---|---|---|---:|---:|---|---:|
+| baseline-p2 | 95185e0 | 190 archives, 340 MB | 2 (cloud size, cache fits) | COMPLETE | 2,706 | 1,612 | 0 | 121 |
+| baseline-p4-all | 95185e0 | 318 archives, 697 MB | 4 (cloud size) | COMPLETE | 2,870 | 1,640 | 55 (476) | 225 |
+| baseline-p3-all | 95185e0 | same | 3 (1.4× cloud) | COMPLETE | 2,914 | 1,607 | 60 (769) | 256 |
+| baseline-p2-all | 95185e0 | same | 2 (2× cloud) | COMPLETE | 2,943 | 1,658 | 29 (658) | 238 |
+| fixed-p4-all | fix | same | size-bounded (`partitions=4`) | COMPLETE | 2,275 | 929 | 0 | 243 |
+| fixed-p2-all | fix | same | size-bounded (`partitions=2`) | COMPLETE | 2,369 | 889 | 0 | 244 |
+
+- The cloud mechanism reproduces at cloud partition size and above: storage memory fills, blocks are evicted, and
+  partitions of 476–769 MiB are unrolled on the heap at 93–96% of the maximum. The single local JVM did not throw
+  `OutOfMemoryError` (unlike the cloud executor).
+- With the fix there is no unroll at either size, and the heap peak falls by 570–600 MiB.
+- All six runs produce identical Silver: v2 digests of all 5 tables equal, 461,220 accepted, 78 quarantined.
+
+**Tests** (logs in `.local-data/silver-oom-20261213/tests/`):
+- `tests.test_silver_reader_groups`: 4 OK (new).
+- Opt-in Silver suites:
+  - `RUN_SILVER_LIFECYCLE=1 tests.test_silver_input_lifecycle`: 6 OK;
+  - `RUN_SILVER_THIN=1 tests.test_silver_thin_index`: 16 OK;
+  - `RUN_SILVER_BULK_LOCAL=1 tests.test_silver_bulk_local`: 3 OK, real Bronze; its reader-task assertion was
+    updated from one task per archive to the size-bounded groups;
+  - `RUN_LOCAL_BRONZE=1 tests.test_storage_local_bronze`: 7 OK.
+- `RUN_GOLD_CORE=1 tests.test_gold_core`: 14 OK, including the M6 wiring test.
+- Default suite: 705 OK, 138 skipped. `compileall` OK.

@@ -37,6 +37,10 @@ CANONICAL_SCHEMA = SCHEMA.replace(', raw_b64 STRING', '') + ', status STRING, so
 DATASETS = ('events', 'mentions', 'gkg')
 IMMUTABLE_EXCLUDED = ('ingested_at', 'raw_b64')   # operational clock; raw bytes are absent on the transport path
 REUSED = 'RECORD_ID_REUSED'
+# Archive-reader tasks are bin-packed by compressed size so no task (and no partition of the cached input) grows
+# with the batch: cloud attempt d (2026-12-13) read 2.73 GB in 16 tasks; the cached ~1 GB partitions were evicted
+# and re-unrolled onto a 3 GiB executor heap (OutOfMemoryError). An archive larger than the target is one task.
+READ_TASK_BYTES = 16 * 2**20
 BROADCAST_ROWS = 2_000_000   # narrow side (keys/row ids) broadcast up to this many rows; above it Spark plans the join
 # ADR-011 canonical GKG field retention: positions of `source_fields` (GKG 2.1, 27 fields) kept in canonical `gkg`.
 # Kept: identity/provenance 0-4; base labels 7, 11, 13 (A03/A07); enhanced themes/persons/organizations offsets 8, 12,
@@ -47,6 +51,32 @@ GKG_RETAINED = (0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 23)
 GKG_FIELDS = 27
 GKG_PROJECTION = 'array({})'.format(', '.join(
     f'source_fields[{i}]' if i in GKG_RETAINED else 'CAST(NULL AS STRING)' for i in range(GKG_FIELDS)))
+
+
+def disk_only():
+    from pyspark import StorageLevel
+    return StorageLevel.DISK_ONLY
+
+
+def reader_groups(manifests, partitions=None):
+    """Consecutive groups of source manifests, each at most READ_TASK_BYTES of compressed archive (one archive per
+    group if larger). `partitions` can only raise read parallelism (smaller groups), never enlarge a group. A manifest
+    without a recorded size is a group of its own."""
+    sizes = [int(m.get('compressed_size_bytes') or 0) for m in manifests]
+    target = READ_TASK_BYTES
+    if partitions:
+        target = min(target, max(1, -(-sum(sizes) // partitions)))
+    groups, current, size = [], [], 0
+    for m, b in zip(manifests, sizes):
+        b = b or target
+        if current and size + b > target:
+            groups.append(current)
+            current, size = [], 0
+        current.append(m)
+        size += b
+    if current:
+        groups.append(current)
+    return groups
 
 
 def archive_rows(manifests, settings, ingested_at):
@@ -250,9 +280,9 @@ class Silver:
         self.control.put('operations', operation, record)
 
     def ingest(self, batch_id, operation_id=None, fault=lambda point: None, partitions=None):
-        """partitions: archive-reader tasks; default one per source archive (each task streams one archive at a
-        time, so memory per task is one archive's spool; concurrency is the cluster's cores). An explicit value bounds
-        it. Read parallelism only; the operation identity and input digest do not depend on it."""
+        """Archive-reader tasks: `reader_groups` (at most READ_TASK_BYTES compressed per task; each task streams one
+        archive at a time). `partitions` can only raise read parallelism. Read layout only; the operation identity and
+        input digest do not depend on it."""
         manifest = self.bronze.load_batch(batch_id)
         if manifest['artifact_digest'] != artifact()[1]:
             raise ValueError('Current code differs from frozen batch artifact; use the pinned code or freeze a new batch')
@@ -263,8 +293,9 @@ class Silver:
         bound = identity('silver-input-v1', manifest, self.settings.namespace)
         stamp = datetime.fromisoformat(manifest['created_at_utc'])
         settings = replace(self.settings, control_dsn='', catalog_password='')
-        rdd = self.spark.sparkContext.parallelize(manifests, max(1, min(len(manifests), partitions or len(manifests)))).mapPartitions(
-            lambda partition: archive_rows(partition, settings, stamp))
+        groups = reader_groups(manifests, partitions)
+        rdd = self.spark.sparkContext.parallelize(groups, max(1, len(groups))).mapPartitions(
+            lambda part: archive_rows((m for group in part for m in group), settings, stamp))
         incoming = self.spark.createDataFrame(rdd, SCHEMA)
         return self.apply(batch_id, incoming, {'kind':'archive','manifest':manifest}, operation, bound, fault=fault)
 
@@ -277,7 +308,8 @@ class Silver:
         if manifest['artifact_digest'] != artifact()[1] or manifest['identity_policy_version'] != POLICY:
             raise ValueError('Input artifact/policy differs from frozen inventory')
         bound = bound or identity('silver-normalized-input-v1', batch_id, input_plan, self.settings.namespace)
-        incoming = self.deduplicate(incoming).persist()
+        # Disk only: reading a cached block back never unrolls it onto the executor heap (scratch is plentiful).
+        incoming = self.deduplicate(incoming).persist(disk_only())
         # Hold the same canonical lock through validation and commit. A definite
         # input rejection precedes owner/operation allocation and leaves prior state intact.
         with self.control.lock('canonical'):
@@ -534,7 +566,7 @@ class Silver:
         else:
             keys, _ = self._broadcastable(delta.select('business_key').distinct())
             scope = index.join(keys, 'business_key', 'left_semi')
-        scope = scope.select(*OBSERVATION_COLUMNS).persist()
+        scope = scope.select(*OBSERVATION_COLUMNS).persist(disk_only())
         try:
             stats = scope.groupBy('business_key').agg(
                 F.count(F.lit(1)).alias('source_occurrences'), F.countDistinct('payload_hash').alias('variants'),
@@ -546,7 +578,7 @@ class Silver:
             delta_ids, _ = self._broadcastable(delta.select('row_id'))
             # Existing canonical rows of K; a row whose row_id is in Δ (a retry after this MERGE) comes from Δ.
             existing = (s.table(p + '.' + name).join(keys, 'business_key', 'left_semi')
-                        .join(delta_ids, 'row_id', 'left_anti').persist())
+                        .join(delta_ids, 'row_id', 'left_anti').persist(disk_only()))
             pick = lambda frame: (frame.join(special.drop('first'), 'business_key', 'left')
                                   .filter(F.col('chosen').isNull() | (F.col('row_id') == F.col('chosen'))))
             base_flags = F.array_remove('quality_flags', REUSED) if name == 'gkg' else F.col('quality_flags')
