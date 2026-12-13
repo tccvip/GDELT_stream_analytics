@@ -10,6 +10,10 @@ P11 sample**. It is **not cloud-qualified and not deployed**. Handoff to live st
 default, ADR-009 O1 scope extension); the local service harness passes **16/16** on that code (commit `688e329`).
 §2–§4 describe the 2026-12-12 Gold stage (6 tables, per-table persist), kept as history.
 
+**Update 2026-12-13 (§14):** **cloud-qualified on the two-day dataset** on GKE (attempt f, image
+`bprime-m6-20261213d`): bootstrap COMPLETE, oracle at the watermark 0 differences; R5 stopped after 1 of 32 ends by
+owner decision.
+
 Evidence: `.local-data/m6-local-20261212/`:
 - `run5/result.json`: the synthetic qualification, 16/16 checks;
 - `real3/result-recovered.json`: the real-data run;
@@ -454,3 +458,95 @@ instruction):
 - the spec tests.
 - Results: `RUN_GOLD_CORE=1 tests.test_gold_core` 17 OK; `RUN_REPLAY_SPARK=1` assembly/replay/cells 14 OK (5 skipped);
   `tests.test_bootstrap`, `tests.test_gold_cadence` OK; default suite 711 OK, 141 skipped.
+
+## 14. Update 2026-12-13: attempt f on GKE, cloud-qualified on the two-day dataset
+
+**Run.**
+- **Image:** `bprime-m6-20261213d` (`application@sha256:b2730b4e48f14184e2b4ef21a4d4a5c2500e184b37384b6dcbfa941fbf7c8965`),
+  commit `da5315e`, code fingerprint `78643188…`.
+- **Cluster:** GKE `gdelt-a9`, 2 Spark workers (2 cores, 3 GiB executor, 8 GiB container, 20 GiB scratch).
+  Kafka, ClickHouse and Grafana were at 0 replicas.
+- **Spec:** `m6_2d_20261213f`, 2026-12-10 00:00 → 2026-12-12 00:00 UTC, `gold_mode=lean`, `gold_cadence=natural`,
+  `reconcile_oracle=true`, `oracle_ends=watermark`, 16 partitions, 64 shuffle partitions.
+- **Batch:** `bpb_fd3cf08b0596dddbefa250d7`, freshly frozen; 1,152 versions, unchanged before and after the run.
+- **Evidence:** `.local-data/m6-cloud-f/run/`, including `RUN.md`, Job JSON and logs, and the observer samples.
+
+**Bootstrap result:** COMPLETE in one attempt. The Job exited with code 0 after 6,305 s of wall time.
+
+| Stage | Seconds | Attempt e |
+|---|---:|---:|
+| prepare | 104 | — |
+| Bronze → Silver | 1,206 | 1,172 |
+| Silver → Gold core (lean) | 1,351 | 4,600 |
+| validation (oracle at the watermark) | 3,615 | OOM twice |
+
+**Silver.**
+- **Rows:** 1,855,263 accepted. Rejected: INVALID_COLUMN_COUNT 64, INVALID_UTF8 225, INVALID_EVENT_CODE 1.
+- **Canonical tables:** events 365,074, mentions 823,611 and gkg 666,551 VALID rows.
+- **Checks:** accounting passes for all 1,152 versions, and there are no duplicate canonical keys.
+
+**Gold rows:**
+
+| Table | Rows |
+|---|---:|
+| windows | 7,231,021 |
+| baselines | 4,510,413 |
+| bursts | 4,510,413 |
+| occ | 20,743,496 |
+| evidence | 19,075,267 |
+| cells_distinct | 2,835,464 |
+| cells_event_counts | 60,137 |
+| cells_event_coords | 352,744 |
+
+The five quarter tables are identical in row count to attempt e, which used full cadence: every quarter is still
+persisted. Windows fall from 123.8 M to 7.2 M rows under natural cadence.
+
+**Validation (all checks pass):**
+- Gold receipts and head publication pass, and no table changed since its receipt.
+- **Oracle at the watermark 2026-12-12 00:00, widths 15, 60 and 1440**, the only end with a 24 h window:
+
+  | Table | Rows on each side | Only in bootstrap | Only in oracle |
+  |---|---:|---:|---:|
+  | windows | 779,541 | 0 | 0 |
+  | baselines | 408,259 | 0 | 0 |
+  | bursts | 408,259 | 0 | 0 |
+
+  - The evidence drill-down has 599,458 keys, 3,739,489 (key, source) pairs and 9,576,083 (key, document) pairs,
+    with 0 rows in either direction.
+  - No dropped arrays are left unexplained (0 rows not redundant).
+
+**R5 (stopped by owner decision).**
+- `verify_outputs` passes. It independently re-computes the v2 multiset hashes of windows, baselines and bursts at the
+  pinned snapshots, and they equal the lean receipts.
+- **Per-end oracle:** 1 of 32 planned ends ran. At 2026-12-10 01:30, the 15 m width only, there are 0 differences:
+  - windows 14,872 rows;
+  - baselines and bursts 9,915 rows each;
+  - the evidence drill-down.
+
+  It took 1,983 s. Each end recomputes the full two-day `Gold.compute`, so 32 ends would need about 17.6 h, longer than
+  the Job's 8 h deadline.
+- The owner stopped R5 after that end. The owner judged the watermark oracle (all 3 widths, cross-day baselines) plus
+  this end to be sufficient cloud correctness evidence.
+- The first R5 submission failed before computing: a `KeyError: 'gold_files_per_day'` in the verifier script, which
+  replaced the bootstrap's normalized spec with the raw ConfigMap file. The script was fixed; the pipeline code was not
+  changed.
+- **Not covered:** the other 31 sampled ends.
+
+**Resources** (observer, peak per phase; worker container limit 8 GiB, scratch limit 20 GiB):
+
+| Phase | Worker anon memory | Worker cgroup memory incl. page cache | Worker scratch | Driver anon |
+|---|---|---|---|---|
+| Silver | 3.3 / 3.5 GiB | 5.2 / 5.7 GiB | 2.1 / 2.9 GiB | 2.5 GiB |
+| Gold | 3.9 / 4.0 GiB | 6.2 / 7.8 GiB | 2.8 / 4.9 GiB | 2.5 GiB |
+| validation | 4.1 / 4.3 GiB | 7.3 / 7.2 GiB | 3.9 / 5.5 GiB | 2.5 GiB |
+| R5 (1 end) | 3.2 / 3.0 GiB | 4.2 / 3.9 GiB | 0.9 / 0.9 GiB | 1.2 GiB |
+
+There was no OOM, no eviction and no worker restart. Peak scratch was 5.5 of 20 GiB, against 8.5 GiB in attempt e.
+
+**Status:** M6 is **cloud-qualified on the two-day dataset** (natural cadence, lean). Not covered:
+- larger ranges;
+- the oracle at other ends;
+- live handoff.
+
+**Next:** a 9-day run (2026-12-03 → 2026-12-12) with `reconcile_oracle=false`, run by the owner; kit in
+`.local-data/m6-cloud-g/`.
