@@ -478,6 +478,31 @@ class GoldCoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'first \\(bulk\\) publication'):
             lean.run(self.silver('B', frames_b), changed, clock=clock, coverage=self.coverage)
 
+    def test_lean_incremental_is_an_experiment_opt_in(self):
+        """Flag unset: a lean incremental publication and any continuation of a lean head are refused. Flag set: both are
+        accepted, the manifest records lean, and the state equals the audited full-mode publications."""
+        from unittest import mock
+        frames_a, frames_b, clock, changed, quarters = self.small()
+        full, lean = self.core(), self.core(mode='lean')
+        self.bulk(full, frames_a, 'A', quarters, clock)
+        self.bulk(lean, frames_a, 'A', quarters, clock)
+        full.run(self.silver('B', frames_b), changed, clock=clock, coverage=self.coverage)
+        audited = self.core(namespace=lean.namespace, control=lean.control, objects=lean.objects)
+        with mock.patch.dict('os.environ', {}, clear=False):
+            os.environ.pop('BPRIME_EXPERIMENT_LEAN_INCREMENTAL', None)
+            with self.assertRaisesRegex(ValueError, 'first \\(bulk\\) publication'):
+                lean.run(self.silver('B', frames_b), changed, clock=clock, coverage=self.coverage)
+            with self.assertRaisesRegex(ValueError, 'continued only by experiment runs'):
+                audited.run(self.silver('B', frames_b), changed, clock=clock, coverage=self.coverage)
+        with mock.patch.dict('os.environ', {'BPRIME_EXPERIMENT_LEAN_INCREMENTAL': '1'}):
+            record = lean.run(self.silver('B', frames_b), changed, clock=clock, coverage=self.coverage)
+        self.assertEqual(record['generation_state'], 'ACCEPTED')
+        manifest = lean.read(include_evidence=False)[0]
+        self.assertEqual(manifest['persistence_mode'], 'lean')
+        self.assertTrue(all(t['persistence_mode'] == 'lean' and t['row_count'] >= 0 for t in manifest['tables'].values()))
+        self.assertSameState(lean, full)
+        self.assertFalse(self.work_exists(lean))
+
     def corrupted(self, table, change, mode, expect=None):
         from storage.gold_core import GoldCore
         frames_a, _, clock, _, quarters = self.small()

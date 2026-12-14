@@ -1,8 +1,8 @@
 """B′ Gold driver: the live Gold core publisher after the handoff (data flow §6; Step 2, 2026-12-14).
 
 A separate process from the Silver stream, so a Gold failure never stops Silver ingestion. It continues the
-bootstrap's Gold core namespace named by the `handoff:<ledger_id>` record, in persistence mode ``full`` (lean is
-bulk-only) and output cadence ``full`` after the handoff boundary (``full_cadence_from`` = W when the bootstrap head
+bootstrap's Gold core namespace named by the `handoff:<ledger_id>` record, in persistence mode ``full`` (``lean``
+only for experiment runs with ``BPRIME_EXPERIMENT_LEAN_INCREMENTAL=1``, ADR-009 O1 extension 2026-12-14) and output cadence ``full`` after the handoff boundary (``full_cadence_from`` = W when the bootstrap head
 is natural, ADR-012).
 
 Each tick either resumes the unfinished plan or freezes a new one, then publishes it with `GoldCore.run`:
@@ -46,6 +46,7 @@ from storage.control import now
 from storage.gold import utc
 from storage.local import atomic_json, locked
 from storage.manifests import serialize, sha256
+from storage.spark import PROBES
 
 KIND = 'bprime-gold-driver-v1'
 Q = timedelta(minutes=15)
@@ -146,7 +147,8 @@ class Driver:
     """One tick at a time; every external effect goes through the injected collaborators (unit tests fake them).
 
     control: `get`/`put` on ``heads``; core(manifest) → a Gold core for the head; read_batches(after) → stream batch
-    rows (batch_id, result) in order; read_ledger(from_slot) → ledger rows; read_sources() → Bronze registrations;
+    rows (batch_id, result) in order; read_ledger(from_slot) → ledger rows; read_sources(ids) → the Bronze
+    registrations of those version ids;
     store: `create(uri, raw, sha, size)` / `read(uri)`; frames(vector) → pinned Silver frames."""
 
     def __init__(self, config, handoff, *, control, core, read_batches, read_ledger, read_sources, store, frames,
@@ -199,8 +201,9 @@ class Driver:
         publish, deferred, outside = split_quarters(pending, changed, clock, manifest['range_start'])
         if not publish and clock == head_clock:
             return None
+        present = sorted({r['file_version_id'] for r in rows if r['state'] in PRESENT and r['slot'] < stamp(clock)})
         frozen = {'schema': KIND + ':presence', 'clock': iso(clock), 'batch_id': pinned,
-                  'presence': presence(rows, self.read_sources(), clock), 'marker_rejects': marker_rejects(rows)}
+                  'presence': presence(rows, self.read_sources(present), clock), 'marker_rejects': marker_rejects(rows)}
         raw = serialize(frozen)
         digest = sha256(raw)
         uri = f"{self.root}/gold-driver/{self.handoff['gold_namespace']}/presence-{digest}.json"
@@ -223,10 +226,11 @@ class Driver:
         frozen = json.loads(raw)
         frames = self.frames(identity['snapshot_vector'])
         find, rejects = lookup(frozen['presence']), [tuple(r) for r in frozen['marker_rejects']]
-        sources = self.read_sources()
 
         def coverage(all_ends):
-            return coverage_policy(window_coverage(find, all_ends, training=False), frames, sources, POLICY, rejects)
+            # The reject rule reads only the registrations of the versions it maps (Step 3 fix #3).
+            return coverage_policy(window_coverage(find, all_ends, training=False), frames, self.read_sources,
+                                   POLICY, rejects)
         core = self.core(manifest)
         result = core.run(SilverSnapshot(identity, frames), [utc(q) for q in plan['changed_quarters']],
                           clock=utc(plan['clock']), coverage=coverage)
@@ -261,6 +265,17 @@ def frames_at(spark, namespace, vector):
         frames[name] = (spark.read.format('iceberg').option('versionAsOf', receipt['snapshot_id'])
                         .load(f'lake.{namespace}.{name}').select(columns))
     return frames
+
+
+def persistence_mode():
+    """`full` (audited) unless the owner-approved experiment flag selects `lean` for incremental publications."""
+    from storage.gold_core import lean_incremental_allowed
+    return 'lean' if lean_incremental_allowed() else 'full'
+
+
+def event_log():
+    directory = os.environ.get('BPRIME_EVENT_LOG')
+    return {'spark.eventLog.enabled': 'true', 'spark.eventLog.dir': directory} if directory else {}
 
 
 def run(config_path, run_dir, ivy, *, once=False, seconds=None, fault_spec=None):
@@ -302,8 +317,9 @@ def run(config_path, run_dir, ivy, *, once=False, seconds=None, fault_spec=None)
     settings = replace(settings, namespace=handoff['silver_namespace'])
     objects = Objects(settings, role='OWNER')
     spark = session(settings, options={'spark.jars.ivy': str(Path(ivy).resolve()), 'spark.ui.enabled': 'false',
-                                       'spark.driver.memory': os.environ.get('BPRIME_DRIVER_MEMORY', '1500m'),
-                                       'spark.sql.shuffle.partitions': '2', 'spark.sql.catalog.lake.cache-enabled': 'false'})
+                                       'spark.driver.memory': os.environ.get('BPRIME_GOLD_DRIVER_MEMORY', os.environ.get('BPRIME_DRIVER_MEMORY', '1500m')),
+                                       'spark.sql.shuffle.partitions': '2', 'spark.sql.catalog.lake.cache-enabled': 'false',
+                                       **event_log()})
     boundary = utc(handoff['watermark'])
 
     def core(manifest):
@@ -313,13 +329,24 @@ def run(config_path, run_dir, ivy, *, once=False, seconds=None, fault_spec=None)
         if manifest is not None and (manifest.get('full_cadence_from') or manifest['output_cadence'] == 'natural'):
             cadence_from = boundary
         return GoldCore(spark, control, objects, namespace=handoff['gold_namespace'], manifest_root=settings.warehouse,
-                        files_per_day=config.get('files_per_day', 1), mode='full', cadence='full',
+                        files_per_day=config.get('files_per_day', 1), mode=persistence_mode(), cadence='full',
                         full_cadence_from=cadence_from, fault=lambda point: fault('GOLD:' + point))
 
     def read_batches(after):
         return control.connection.execute(
             'SELECT batch_id, result FROM m04.stream_batches WHERE stream_id=%s AND batch_id>%s ORDER BY batch_id',
             (config['stream_id'], after)).fetchall()
+
+    probe = {'sources_calls': 0, 'sources_s': 0.0, 'sources_rows': 0}
+
+    def read_sources(ids):
+        # Step 3 fix #3: only the registrations of the named versions (was: the whole Bronze `sources` table).
+        began = time.monotonic()
+        rows = [r['payload'] for r in control.connection.execute(
+            'SELECT payload FROM m04.sources WHERE id = ANY(%s)', (list(ids),)).fetchall()] if ids else []
+        probe.update(sources_calls=probe['sources_calls'] + 1, sources_rows=len(rows),
+                     sources_s=round(probe['sources_s'] + time.monotonic() - began, 4))
+        return rows
 
     def read_ledger(from_slot):
         return control.connection.execute(
@@ -331,13 +358,21 @@ def run(config_path, run_dir, ivy, *, once=False, seconds=None, fault_spec=None)
     try:
         with locked(run_dir / 'driver-lock'), control.lock('gold-driver:' + handoff['gold_namespace']):
             driver = Driver(config, handoff, control=control, core=core, read_batches=read_batches,
-                            read_ledger=read_ledger, read_sources=lambda: control.rows('sources'), store=objects,
+                            read_ledger=read_ledger, read_sources=read_sources, store=objects,
                             frames=lambda vector: frames_at(spark, handoff['silver_namespace'], vector),
                             manifest_root=settings.warehouse, fault=fault)
             deadline = time.monotonic() + seconds if seconds else None
             while not stop and (deadline is None or time.monotonic() < deadline):
+                began, before = time.monotonic(), dict(PROBES['committed_step'])
                 result = driver.tick()
-                status.update(state=result['state'], last=result, ticks=status['ticks'] + 1, last_tick_at=now())
+                result['timings'] = {'tick_s': round(time.monotonic() - began, 3), **{
+                    f'committed_step_{k}': round(PROBES['committed_step'][k] - before[k], 3)
+                    for k in ('calls', 'seconds', 'snapshots')}}
+                if result['state'] != 'IDLE':
+                    with (run_dir / 'ticks.jsonl').open('a') as log:   # one line per publication (Step 3 measurement)
+                        log.write(json.dumps({**result, 'at': now()}) + '\n')
+                status.update(state=result['state'], last=result, ticks=status['ticks'] + 1, last_tick_at=now(),
+                              probes={**probe, **{f'committed_step_{k}': v for k, v in PROBES['committed_step'].items()}})
                 atomic_json(run_dir / 'status.json', status)
                 if once and result['state'] == 'IDLE':
                     break

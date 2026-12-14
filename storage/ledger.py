@@ -73,22 +73,34 @@ class Ledger:
             'SELECT * FROM m04.slot_ledger WHERE ledger_id=%s AND dataset=%s AND feed=%s AND slot=%s',
             (self.id, dataset, feed, slot)).fetchone()
 
-    def rows(self, state=None):
-        sql = 'SELECT * FROM m04.slot_ledger WHERE ledger_id=%s' + (' AND state=%s' if state else '')
-        return self.c.connection.execute(sql + ' ORDER BY slot, dataset, feed',
-                                         (self.id, state) if state else (self.id,)).fetchall()
+    def rows(self, state=None, since=None):
+        """Ledger rows, optionally of one state and of slots >= ``since`` (bounded reads, Step 3 fix #1)."""
+        sql, args = 'SELECT * FROM m04.slot_ledger WHERE ledger_id=%s', [self.id]
+        if state:
+            sql, args = sql + ' AND state=%s', args + [state]
+        if since:
+            sql, args = sql + ' AND slot>=%s', args + [since]
+        return self.c.connection.execute(sql + ' ORDER BY slot, dataset, feed', args).fetchall()
+
+    def open_floor(self):
+        """The oldest slot with a source not yet terminal (ACQUIRED or PUBLISHED), else the newest slot; None when the
+        ledger is empty. Indexed by (ledger_id, state)."""
+        row = self.c.connection.execute(
+            "SELECT (SELECT min(slot) FROM m04.slot_ledger WHERE ledger_id=%s AND state IN ('ACQUIRED','PUBLISHED')) AS open_min, "
+            "(SELECT max(slot) FROM m04.slot_ledger WHERE ledger_id=%s) AS newest", (self.id, self.id)).fetchone()
+        return row['open_min'] or row['newest']
 
     def version_row(self, version):
         return self.c.connection.execute(
             'SELECT * FROM m04.slot_ledger WHERE ledger_id=%s AND file_version_id=%s', (self.id, version)).fetchone()
 
-    def slots(self, datasets=DATASETS, feeds=FEEDS):
+    def slots(self, datasets=DATASETS, feeds=FEEDS, since=None):
         """Per slot: COMPLETE only when every expected (dataset, feed) source is CONSUMED or MISSING.
 
         A slot is never complete because nothing is pending: an expected source with no ledger row is
         reported as ABSENT and keeps the slot incomplete."""
         by_slot = {}
-        for r in self.rows():
+        for r in self.rows(since=since):
             by_slot.setdefault(r['slot'], {})[(r['dataset'], r['feed'])] = r['state']
         result = {}
         for slot, states in sorted(by_slot.items()):
@@ -190,7 +202,6 @@ def ingest(bronze, ledger, publisher, epoch, metadata, path, *, fault=lambda poi
     Kafka offsets must precede every live message). The source stays ACQUIRED and a retry publishes it.
     """
     from storage.manifests import file_version
-    from storage.publication import publish
     source = Source(**metadata['source'])
     recorded = ledger.row(source.dataset, source.feed, source.slot)
     if recorded and recorded['file_version_id'] not in (None, file_version(metadata)):
@@ -201,7 +212,30 @@ def ingest(bronze, ledger, publisher, epoch, metadata, path, *, fault=lambda poi
         return recorded   # data flow §6.1: committed by the bootstrap; never re-published
     row = bronze.promote(metadata, path)
     fault('BRONZE_REGISTERED')
-    version = row['id']
+    return _acquire_and_publish(bronze, ledger, publisher, epoch, row['id'], row, fault, require_handoff)
+
+
+def publish_registered(bronze, ledger, publisher, epoch, version, *, fault=lambda point: None, require_handoff=True):
+    """Replay path (Step 3): publish a version already registered in Bronze, with no local archive and no download.
+
+    The same guarded tail as `ingest`, so every rule holds: a different version already recorded for the source is a
+    conflict; a `HISTORICAL_COMMITTED` source returns its recorded row with no write; ACQUIRED is idempotent; an
+    already PUBLISHED or CONSUMED version returns without re-sending; nothing is published before the handoff record
+    exists (``require_handoff``, default on, or a bootstrapped ledger); the PUBLISHED marker comes from the COMPLETE
+    durable publication, and `publication.publish` resumes from its cursor after a crash."""
+    manifest = bronze.registered(version)          # fail closed: unregistered or unresolved duplicates
+    recorded = ledger.row(manifest['dataset'], manifest['feed'], manifest['source_slot_utc'])
+    if recorded and recorded['file_version_id'] not in (None, version):
+        raise LedgerConflict(f"Revised source version for {manifest['dataset']}/{manifest['feed']}/"
+                             f"{manifest['source_slot_utc']} refused; {recorded['file_version_id']} is recorded")
+    if recorded and recorded['state'] == 'HISTORICAL_COMMITTED':
+        return recorded
+    row = bronze.control.get('sources', version)
+    return _acquire_and_publish(bronze, ledger, publisher, epoch, version, row, fault, require_handoff)
+
+
+def _acquire_and_publish(bronze, ledger, publisher, epoch, version, row, fault, require_handoff):
+    from storage.publication import publish
     manifest = bronze.registered(version)
     ledger.acquired(manifest, row)
     fault('LEDGER_ACQUIRED')
@@ -209,7 +243,8 @@ def ingest(bronze, ledger, publisher, epoch, metadata, path, *, fault=lambda poi
     if current['state'] in ('PUBLISHED', 'CONSUMED'):
         return current
     if (require_handoff or ledger.bootstrapped()) and ledger.handoff() is None:
-        raise HandoffRequired(f'{source.key}: ledger {ledger.id} has no handoff record; acquired into Bronze only')
+        raise HandoffRequired(f"{manifest['dataset']}/{manifest['feed']}/{manifest['source_slot_utc']}: ledger "
+                              f'{ledger.id} has no handoff record; acquired into Bronze only')
     publication = publish(bronze, version, publisher, epoch)
     fault('KAFKA_PUBLISHED')
     result = ledger.published(manifest, marker(publication))

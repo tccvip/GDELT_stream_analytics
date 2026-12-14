@@ -129,15 +129,58 @@ def table_identity(spark, name):
             'schema_json': spark.table(name).schema.json()}
 
 
-def committed_step(spark, name, operation, step, input_digest):
+# Step 3 as-is baseline probe: cumulative calls, seconds and snapshots scanned by `committed_step` in this process.
+# Measurement only; the query and its result are unchanged.
+PROBES = {'committed_step': {'calls': 0, 'seconds': 0.0, 'snapshots': 0}}
+UNBOUNDED = object()   # committed_step default: scan the whole current lineage
+
+
+def committed_step(spark, name, operation, step, input_digest, base=UNBOUNDED):
+    """The commit of (operation, step) on the table's current lineage, or None.
+
+    ``base``: the table's snapshot id when the operation started (None: the table had no snapshot then). Every commit
+    of the operation lies after it, so only the ancestors newer than ``base`` are read, by walking parent links through
+    the Iceberg table API (no Spark job; bounded by the operation's own commits). If ``base`` is not on the current
+    lineage (an administrative rollback), the whole lineage is scanned as before. Without ``base``: the whole lineage.
+    PROBES counts calls, seconds and snapshots read (Step 3 measurement)."""
+    import time
+    began = time.monotonic()
+    try:
+        rows = None if base is UNBOUNDED else _ancestors_after(spark, name, base)
+        if rows is None:
+            rows = _lineage(spark, name)
+        PROBES['committed_step']['snapshots'] += len(rows)
+        for snapshot_id, summary in rows:
+            if summary.get('m04.operation') == operation and summary.get('m04.step') == step:
+                if summary.get('m04.input') != input_digest:
+                    raise ValueError('Commit identity/input mismatch')
+                return {**table_identity(spark, name), 'snapshot_id': snapshot_id}
+        return None
+    finally:
+        probe = PROBES['committed_step']
+        probe['calls'] += 1
+        probe['seconds'] += time.monotonic() - began
+
+
+def _lineage(spark, name):
     # ancestors_of() metadata table history identifies the canonical lineage; all snapshots
     # alone could include abandoned branch commits after an administrative rollback.
     rows = spark.sql(f"SELECT snapshot_id, summary FROM {name}.snapshots WHERE "
                      f"snapshot_id IN (SELECT snapshot_id FROM {name}.history WHERE is_current_ancestor=true)").collect()
-    for row in rows:
-        summary = row['summary']
-        if summary.get('m04.operation') == operation and summary.get('m04.step') == step:
-            if summary.get('m04.input') != input_digest:
-                raise ValueError('Commit identity/input mismatch')
-            return {**table_identity(spark, name), 'snapshot_id': row['snapshot_id']}
-    return None
+    return [(r['snapshot_id'], r['summary']) for r in rows]
+
+
+def _ancestors_after(spark, name, base):
+    """[(snapshot id, summary)] from the current snapshot down its parents to ``base`` (excluded); None when ``base``
+    is not an ancestor of the current snapshot."""
+    table = spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(spark._jsparkSession, name)
+    table.refresh()
+    snapshot, rows = table.currentSnapshot(), []
+    while snapshot is not None:
+        if base is not None and snapshot.snapshotId() == base:
+            return rows
+        summary = snapshot.summary()
+        rows.append((snapshot.snapshotId(), {k: summary.get(k) for k in ('m04.operation', 'm04.step', 'm04.input')}))
+        parent = snapshot.parentId()
+        snapshot = table.snapshot(parent) if parent is not None else None
+    return rows if base is None else None

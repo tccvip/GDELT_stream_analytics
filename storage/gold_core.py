@@ -36,7 +36,9 @@ mode ``full``, the default and the audit mode):
 Output cadence (ADR-012): ``full`` (default; every width at every affected end) or ``natural`` (windows, baselines and
 bursts only for on-cadence (end, width): 15m every quarter, 1h at :00, 24h at 00:00). The quarter tables (occ, evidence,
 cells) are computed and stored for every quarter either way.
-Persistence mode ``lean`` (ADR-009 O1, the first publication of a namespace only, e.g. the M6 bootstrap) skips step 1:
+Persistence mode ``lean`` (ADR-009 O1, the first publication of a namespace only, e.g. the M6 bootstrap; extended by
+the owner on 2026-12-14 to incremental **experiment** publications behind ``BPRIME_EXPERIMENT_LEAN_INCREMENTAL=1``, which
+is also required to continue any namespace whose head is lean) skips step 1:
 the rows are counted while they are written (Spark ``Observation``); step 4 checks count == the INSERT commit's
 ``added-records`` == the committed scope count, no duplicate keys, the full-table count, and takes the v2 lanes of
 the committed scope as the receipt. It does not prove that the stored values are the computed values; ``full`` does.
@@ -72,6 +74,13 @@ Q = timedelta(minutes=15)
 BASELINE_DAYS = 28
 DONE = ('COMPLETE', 'FAILED')
 MODES = ('full', 'lean')
+LEAN_INCREMENTAL_FLAG = 'BPRIME_EXPERIMENT_LEAN_INCREMENTAL'
+
+
+def lean_incremental_allowed():
+    """Owner-approved experiment opt-in (2026-12-14, ADR-009 O1 extension): exactly '1' enables it."""
+    import os
+    return os.environ.get(LEAN_INCREMENTAL_FLAG) == '1'
 DAY_MICROS = 86_400_000_000
 
 # name -> (DDL, time column, unique key)
@@ -221,9 +230,16 @@ class GoldCore:
         if head and head.get('request') == request:
             self._drop_work()
             return self.control.get('operations', head['publication_id'])
-        if previous is not None and self.mode == 'lean':
-            # ADR-009 O1 (2026-12-13) covers the bulk publication only; incremental publications stay audited.
-            raise ValueError('lean persistence is approved for the first (bulk) publication of a namespace only')
+        if previous is not None and not lean_incremental_allowed():
+            # ADR-009 O1 (2026-12-13) covers the bulk publication only; incremental publications stay audited unless the
+            # owner-approved experiment flag (2026-12-14) is set. Every mandatory check stays in lean: the committed and
+            # removed scope hashes, the duplicate-key check, the full-table count and the committed_step retry guard.
+            if self.mode == 'lean':
+                raise ValueError('lean persistence is approved for the first (bulk) publication of a namespace only; '
+                                 f'incremental experiment publications need {LEAN_INCREMENTAL_FLAG}=1')
+            if previous.get('persistence_mode') == 'lean':
+                raise ValueError(f'The head is a lean publication: it is continued only by experiment runs '
+                                 f'({LEAN_INCREMENTAL_FLAG}=1)')
         plan['request'] = request
         publication = identity(PUBLICATION_POLICY, plan)
         record = self.control.get('operations', publication)
@@ -380,7 +396,9 @@ class GoldCore:
             return record['receipts'][name]
         publication, table = record['id'], f'{self.prefix}.{name}'
         lean = record['plan']['persistence_mode'] == 'lean'
-        step = lambda s: committed_step(self.spark, table, publication, f'{name}:{s}', publication)
+        # Every commit of this publication follows the head's pinned snapshot (`_align` restored it): bounded lookup.
+        base = previous['tables'][name]['snapshot_id'] if previous else None
+        step = lambda s: committed_step(self.spark, table, publication, f'{name}:{s}', publication, base)
         schema = self.spark.table(table).schema
         cast = lambda frame: frame.select(*[F.col(f.name).cast(f.dataType) for f in schema])
         inserted = step('insert')

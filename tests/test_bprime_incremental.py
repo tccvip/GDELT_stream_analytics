@@ -143,8 +143,8 @@ class FakeLedger(Ledger):
     def __init__(self, rows):
         self.id, self._rows = 'L', rows
 
-    def rows(self, state=None):
-        return [r for r in self._rows if state in (None, r['state'])]
+    def rows(self, state=None, since=None):
+        return [r for r in self._rows if state in (None, r['state']) and (since is None or r['slot'] >= since)]
 
 
 class SlotTests(unittest.TestCase):
@@ -397,3 +397,173 @@ class LedgerTriggerTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PublishRegisteredTests(unittest.TestCase):
+    """Replay path `publish_registered`: same guards as `ingest`, no local archive (Step 3)."""
+    manifest = {'dataset': 'events', 'feed': 'main', 'source_slot_utc': '20261106000000', 'file_version_id': 'v1'}
+
+    def setUp(self):
+        from unittest import mock
+        self.calls = []
+        test = self
+
+        class Bronze:
+            control = type('C', (), {'get': lambda s, table, key: {'id': key, 'manifest_ref': {'uri': 'm'}}})()
+
+            def registered(self, version):
+                if version != 'v1':
+                    raise ValueError('Source is not durably registered')
+                return dict(test.manifest)
+
+        class Led:
+            id = 'L'
+
+            def __init__(self):
+                self.recorded, self.state, self.has_handoff = None, None, False
+
+            def row(self, *_):
+                return self.recorded
+
+            def acquired(self, manifest, row):
+                test.calls.append('acquired')
+                self.state = self.state or 'ACQUIRED'
+
+            def version_row(self, version):
+                return {'state': self.state, 'file_version_id': version}
+
+            def bootstrapped(self):
+                return True
+
+            def handoff(self):
+                return {'id': 'handoff:L'} if self.has_handoff else None
+
+            def published(self, manifest, marker_row):
+                test.calls.append(('published', marker_row['file_version_id']))
+                self.state = 'PUBLISHED'
+                return {'state': 'PUBLISHED'}
+
+        publication = {'id': 'p1', 'state': 'COMPLETE', 'source_version': 'v1', 'cursor': 2, 'destination': {'epoch': 'e'},
+                       'bound': {'counts': {'total': 2, 'accepted': 2, 'rejected': 0}, 'output_sha256': 'x', 'rejected': []},
+                       'barriers': {'t.events:0': 9}, 'first_offsets': {'t.events:0': 7}}
+
+        def publish(bronze, version, publisher, epoch):
+            self.calls.append('publish')
+            return publication
+        patcher = mock.patch('storage.publication.publish', publish)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.bronze, self.ledger = Bronze(), Led()
+
+    def run_publish(self, version='v1', **options):
+        from storage.ledger import publish_registered
+        return publish_registered(self.bronze, self.ledger, None, 'e', version, **options)
+
+    def test_refused_before_the_handoff_record_and_published_after(self):
+        from storage.ledger import HandoffRequired
+        with self.assertRaises(HandoffRequired):
+            self.run_publish()
+        self.assertEqual(self.calls, ['acquired'])                 # Bronze-only: acquired, never sent
+        self.ledger.has_handoff = True
+        self.assertEqual(self.run_publish()['state'], 'PUBLISHED')
+        self.assertEqual(self.calls, ['acquired', 'acquired', 'publish', ('published', 'v1')])
+
+    def test_retry_after_publication_is_idempotent(self):
+        self.ledger.has_handoff = True
+        self.run_publish()
+        self.calls.clear()
+        self.assertEqual(self.run_publish()['state'], 'PUBLISHED')
+        self.assertEqual(self.calls, ['acquired'])                 # no second send, no second marker
+
+    def test_historical_committed_returns_the_recorded_row_without_any_write(self):
+        recorded = {'state': 'HISTORICAL_COMMITTED', 'file_version_id': 'v1'}
+        self.ledger.recorded = recorded
+        self.assertIs(self.run_publish(), recorded)
+        self.assertEqual(self.calls, [])
+
+    def test_another_recorded_version_is_a_conflict_before_any_write(self):
+        self.ledger.recorded = {'state': 'CONSUMED', 'file_version_id': 'v0'}
+        with self.assertRaises(LedgerConflict):
+            self.run_publish()
+        self.assertEqual(self.calls, [])
+
+    def test_unregistered_version_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, 'not durably registered'):
+            self.run_publish('v2')
+        self.assertEqual(self.calls, [])
+
+
+class BoundedSlotsTests(unittest.TestCase):
+    """Step 3 fix #1: slot status from a bounded slot range."""
+    def test_slots_since_reads_only_later_slots(self):
+        rows = [{'slot': s, 'dataset': d, 'feed': f, 'state': 'CONSUMED'}
+                for s in ('20310101000000', '20310102000000') for d in ('events', 'mentions', 'gkg')
+                for f in ('main', 'translingual')]
+        self.assertEqual(set(FakeLedger(rows).slots()), {'20310101000000', '20310102000000'})
+        self.assertEqual(set(FakeLedger(rows).slots(since='20310102000000')), {'20310102000000'})
+
+
+class BoundedCommittedStepTests(unittest.TestCase):
+    """Step 3 fix #2: committed_step walks parents only down to the operation's base snapshot."""
+    def spark(self, chain, lineage=()):
+        class Snap:
+            def __init__(self, sid, parent, summary):
+                self.sid, self.parent, self.s = sid, parent, summary
+            def snapshotId(self): return self.sid
+            def parentId(self): return self.parent
+            def summary(self): return self.s
+        snaps = {sid: Snap(sid, parent, summary) for sid, parent, summary in chain}
+        current = chain[-1][0] if chain else None
+
+        class Table:
+            def refresh(self): pass
+            def currentSnapshot(self): return snaps.get(current)
+            def snapshot(self, sid): return snaps.get(sid)
+        test = self
+
+        class Spark:
+            class _jvm:
+                class org:
+                    class apache:
+                        class iceberg:
+                            class spark:
+                                class Spark3Util:
+                                    @staticmethod
+                                    def loadIcebergTable(session, name): return Table()
+            _jsparkSession = None
+
+            def sql(self, query):
+                test.full_scans += 1
+                rows = [{'snapshot_id': sid, 'summary': summary} for sid, summary in lineage]
+                return type('R', (), {'collect': lambda self: rows})()
+        return Spark()
+
+    def setUp(self):
+        from unittest import mock
+        self.full_scans = 0
+        patcher = mock.patch('storage.spark.table_identity', lambda spark, name: {'table_uuid': 'u', 'snapshot_id': None})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_walk_stops_at_base_and_finds_the_step(self):
+        from storage.spark import PROBES, committed_step
+        mine = {'m04.operation': 'op', 'm04.step': 'events', 'm04.input': 'd'}
+        chain = [(1, None, {}), (2, 1, {}), (3, 2, mine), (4, 3, {})]
+        before = PROBES['committed_step']['snapshots']
+        found = committed_step(self.spark(chain), 't', 'op', 'events', 'd', base=2)
+        self.assertEqual(found['snapshot_id'], 3)
+        self.assertEqual(PROBES['committed_step']['snapshots'] - before, 2)     # snapshots 4 and 3 only
+        self.assertEqual(self.full_scans, 0)
+        self.assertIsNone(committed_step(self.spark(chain), 't', 'op', 'events', 'd', base=3))  # older commit excluded
+        with self.assertRaises(ValueError):
+            committed_step(self.spark(chain), 't', 'op', 'events', 'other', base=2)
+
+    def test_none_base_walks_everything_and_a_foreign_base_falls_back_to_the_full_scan(self):
+        from storage.spark import committed_step
+        mine = {'m04.operation': 'op', 'm04.step': 'events', 'm04.input': 'd'}
+        chain = [(1, None, mine), (2, 1, {})]
+        self.assertEqual(committed_step(self.spark(chain), 't', 'op', 'events', 'd', base=None)['snapshot_id'], 1)
+        found = committed_step(self.spark(chain, lineage=[(1, mine), (2, {})]), 't', 'op', 'events', 'd', base=99)
+        self.assertEqual((found['snapshot_id'], self.full_scans), (1, 1))      # base not on the lineage: full scan
+        committed_step(self.spark(chain, lineage=[(1, mine)]), 't', 'op', 'events', 'd')
+        self.assertEqual(self.full_scans, 2)                                    # no base: full scan as before

@@ -117,7 +117,7 @@ class World:
         self.driver = gd.Driver({'stream_id': 's'}, handoff, control=self.control, core=lambda manifest: self.core,
                                 read_batches=lambda after: [b for b in self.batches if b['batch_id'] > after],
                                 read_ledger=lambda since: [r for r in self.rows if r['slot'] >= since],
-                                read_sources=lambda: self.sources, store=self.store,
+                                read_sources=lambda ids: [x for x in self.sources if x['id'] in set(ids)], store=self.store,
                                 frames=lambda vector: {'quarantine': _Quarantine()}, manifest_root='mem://w')
 
     def batch(self, batch_id, quarters, receipts=None):
@@ -310,3 +310,33 @@ class DriverTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class LeanIncrementalFlagTests(unittest.TestCase):
+    """ADR-009 O1 extension (2026-12-14): lean incremental publications are an explicit experiment opt-in."""
+
+    def test_only_exactly_one_enables_it(self):
+        from unittest import mock
+        from storage.gold_core import LEAN_INCREMENTAL_FLAG, lean_incremental_allowed
+        self.assertEqual(LEAN_INCREMENTAL_FLAG, 'BPRIME_EXPERIMENT_LEAN_INCREMENTAL')
+        with mock.patch.dict('os.environ', {}, clear=True):
+            self.assertFalse(lean_incremental_allowed())
+            self.assertEqual(gd.persistence_mode(), 'full')
+        for value, expected in (('1', True), ('0', False), ('true', False), ('', False), (' 1', False)):
+            with self.subTest(value=value), mock.patch.dict('os.environ', {LEAN_INCREMENTAL_FLAG: value}):
+                self.assertEqual(lean_incremental_allowed(), expected)
+                self.assertEqual(gd.persistence_mode(), 'lean' if expected else 'full')
+
+
+class ScopedSourcesTests(unittest.TestCase):
+    """Step 3 fix #3: the driver reads only the registrations of the versions it uses."""
+    def test_reads_only_present_versions(self):
+        w = World()
+        asked = []
+        w.driver.read_sources = lambda ids: (asked.append(sorted(ids)), [])[1]
+        w.rows += slot_rows(W, batch=0)
+        w.batch(0, [W])
+        w.driver.tick()
+        present = sorted(r['file_version_id'] for r in w.rows if r['state'] in ('HISTORICAL_COMMITTED', 'CONSUMED'))
+        self.assertEqual(asked[0], present)                      # presence: exactly the present versions
+        self.assertTrue(all(ids == [] for ids in asked[1:]))      # reject rule: no quarantine, no marker rejects

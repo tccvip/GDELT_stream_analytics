@@ -16,7 +16,7 @@ import json
 from storage.control import FINISHED, now, canonical
 from storage.manifests import artifact, identity
 from storage.normalize import normalize, POLICY
-from storage.spark import execute, table_identity, committed_step
+from storage.spark import UNBOUNDED, committed_step, execute, table_identity
 
 # Normalized row in flight (archive or Kafka input) and the `quarantine` table.
 SCHEMA = '''row_id STRING, dataset STRING, feed STRING, file_id STRING, file_version_id STRING,
@@ -252,7 +252,11 @@ class Silver:
                 if receipt['snapshot_id'] not in ancestors:
                     raise RuntimeError('Receipt snapshot not on current lineage; restore/rollback needs reconciliation')
             return
-        found = committed_step(self.spark, name, operation, step, digest)
+        # B′ incremental operations record each table's snapshot at their start (`base_snapshots`): only commits after
+        # it can be theirs, so the lookup is bounded. Other operations scan the whole lineage as before.
+        bases = record.get('base_snapshots') or {}
+        base = bases[step].get('snapshot_id') if step in bases else UNBOUNDED
+        found = committed_step(self.spark, name, operation, step, digest, base)
         if not found:
             if record.get('state') == 'UNRESOLVED' and record.get('active_step') == step:
                 raise RuntimeError('Unknown commit lacks snapshot evidence; preserve UNRESOLVED for explicit repair')
@@ -263,7 +267,7 @@ class Silver:
             try:
                 execute(self.spark, sql, operation, step, digest)
                 fault('COMMITTED:' + step)
-                found = committed_step(self.spark, name, operation, step, digest)
+                found = committed_step(self.spark, name, operation, step, digest, base)
                 if not found:
                     # A true no-op can omit a new snapshot. Verify desired state, don't invent one.
                     after = table_identity(self.spark, name)

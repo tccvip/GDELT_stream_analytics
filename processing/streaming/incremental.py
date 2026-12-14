@@ -22,7 +22,7 @@ process is proven stopped) and a session advisory lock on the stream.
 Usage: python -m processing.streaming.incremental CONFIG RUN_DIR IVY [--fault STAGE[:kill]] [--seconds N]
 """
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -33,6 +33,7 @@ import uuid
 from threading import Event
 
 from storage.local import atomic_json, locked, now
+from storage.spark import PROBES
 
 SCHEMA_VERSION = 'bprime-stream-v1'
 IDENTITY = ('schema', 'stream_id', 'ledger_id', 'namespace', 'topics', 'starting_offsets')
@@ -148,6 +149,7 @@ class Stream:
             if done['plan'] != plan:
                 raise ValueError('Batch marker exists for different offsets: checkpoint and ledger disagree')
             return {'skipped': True}
+        began, probe = time.monotonic(), dict(PROBES['committed_step'])
         record = self.silver.operation(sid, plan)
         versions = [r[0] for r in frame.select(F.get_json_object(F.col('value').cast('string'), '$.file_version_id'))
                     .distinct().collect()]
@@ -164,7 +166,12 @@ class Stream:
                   'touched_keys': record['touched_keys'], 'changed_quarters': record['changed_quarters'],
                   'appended': record['appended'], 'table_rows': record['table_rows'],
                   'receipts': {n: r['snapshot_id'] for n, r in record['receipts'].items()},
-                  'consumed': [v for v, _ in consumed]}
+                  'consumed': [v for v, _ in consumed],
+                  # Step 3 baseline measurement (not part of any check): this batch's wall time and its committed_step
+                  # calls, seconds and snapshots scanned.
+                  'timings': {'process_s': round(time.monotonic() - began, 3),
+                              **{f'committed_step_{k}': round(PROBES['committed_step'][k] - probe[k], 3)
+                                 for k in ('calls', 'seconds', 'snapshots')}}}
         with self.c.transaction():
             self.c.connection.execute(
                 'INSERT INTO m04.stream_batches(stream_id,batch_id,plan,result) VALUES (%s,%s,%s::jsonb,%s::jsonb)',
@@ -190,7 +197,17 @@ class Stream:
         for r in self.c.connection.execute('SELECT state, count(*) n FROM m04.slot_ledger WHERE ledger_id=%s GROUP BY state',
                                            (self.ledger.id,)).fetchall():
             counts[r['state']] = r['n']
-        slots = self.ledger.slots()
+        began = time.monotonic()
+        # Bounded (Step 3 fix #1): status covers the slots from one day before the oldest unfinished slot (or the newest
+        # slot), not the whole ledger; terminal rows below it never change.
+        floor = self.ledger.open_floor()
+        since = (datetime.strptime(floor, '%Y%m%d%H%M%S') - timedelta(days=1)).strftime('%Y%m%d%H%M%S') if floor else None
+        slots = self.ledger.slots(since=since)
+        timing = self.status.setdefault('timings', {'ledger_slots_calls': 0, 'ledger_slots_s': 0.0})
+        timing.update(ledger_slots_calls=timing['ledger_slots_calls'] + 1, ledger_slots_last_slots=len(slots),
+                      ledger_slots_since=since,
+                      ledger_slots_s=round(timing['ledger_slots_s'] + time.monotonic() - began, 3),
+                      ledger_slots_last_s=round(time.monotonic() - began, 4))
         lag = self.lag(admin, last) if admin is not None else None
         idle = not counts['ACQUIRED'] and not counts['PUBLISHED'] and (lag is None or not any(lag.values()))
         self.status.update(state='IDLE' if idle else 'RUNNING', ticks=self.status['ticks'] + 1, last_tick_at=now(),
@@ -210,6 +227,12 @@ class Stream:
                 high = admin.list_offsets({tp: OffsetSpec.latest()})[tp].result(10).offset
                 result[f'{topic}:{p}'] = high - int(processed.get(topic, {}).get(p, parts[p]))
         return result
+
+
+def event_log():
+    """Spark event log for measurement runs (stage input bytes, shuffle, spill), as `storage.bootstrap` does."""
+    directory = os.environ.get('BPRIME_EVENT_LOG')
+    return {'spark.eventLog.enabled': 'true', 'spark.eventLog.dir': directory} if directory else {}
 
 
 def run(config_path, run_dir, ivy, *, seconds=None, fault_spec=None):
@@ -253,8 +276,9 @@ def run(config_path, run_dir, ivy, *, seconds=None, fault_spec=None):
     # long-running session (run3: receipt lookup missed the batch's own MERGE). Every read here must see the latest
     # committed state (the dedup anti-join depends on it), so the stream disables the catalog cache.
     spark = session(settings, extra_packages=(KAFKA_PACKAGE,), options={
-        'spark.jars.ivy': str(Path(ivy).resolve()), 'spark.ui.enabled': 'false', 'spark.driver.memory': '1g',
-        'spark.sql.shuffle.partitions': '2', 'spark.sql.catalog.lake.cache-enabled': 'false'})
+        'spark.jars.ivy': str(Path(ivy).resolve()), 'spark.ui.enabled': 'false',
+        'spark.driver.memory': os.environ.get('BPRIME_STREAM_DRIVER_MEMORY', '1g'),
+        'spark.sql.shuffle.partitions': '2', 'spark.sql.catalog.lake.cache-enabled': 'false', **event_log()})
     # The checkpoint binding is checked before ownership too: a restart with a different stream identity (for example
     # other starting offsets) is refused without leaving a RUNNING owner marker (handoff spike, 2026-12-14).
     checkpoint = bind(run_dir / 'checkpoint', {k: config[k] for k in IDENTITY})

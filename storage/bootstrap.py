@@ -197,7 +197,10 @@ def coverage_policy(rows, frames, sources, policy, rejected=()):
         return rows
     found = {(r.file_version_id, r.dataset) for r in
              frames['quarantine'].select('file_version_id', 'dataset').distinct().toLocalIterator()}
-    return attribute_slot_quality(rows, rejected_slots(sources, found | set(rejected)))
+    versions = found | set(rejected)
+    # `sources`: the Bronze registrations, or a lookup(ids) returning those of the given version ids only (Gold driver).
+    registered = sources(sorted({v for v, _ in versions})) if callable(sources) else sources
+    return attribute_slot_quality(rows, rejected_slots(registered, versions))
 
 
 # Oracle window rows whose arrays carry information the m05-v3 layout does not persist in the row itself (A14):
