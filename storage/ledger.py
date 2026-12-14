@@ -28,6 +28,10 @@ class LedgerConflict(ValueError):
     """A repeated write that differs from what the ledger already records."""
 
 
+class HandoffRequired(RuntimeError):
+    """Publication refused: the ledger continues a bootstrap and its handoff record does not exist yet."""
+
+
 def marker(publication):
     """The immutable PUBLISHED marker, derived from a COMPLETE durable publication record."""
     if publication.get('state') != 'COMPLETE' or publication.get('in_flight') or publication.get('unresolved'):
@@ -54,6 +58,16 @@ class Ledger:
         self.c, self.id = control, ledger_id
 
     # -- reads --------------------------------------------------------------------------------------------------
+    def bootstrapped(self):
+        """Whether a bootstrap wrote this ledger's rows below W (data flow §6.1)."""
+        return self.c.connection.execute(
+            "SELECT EXISTS (SELECT 1 FROM m04.slot_ledger WHERE ledger_id=%s AND state='HISTORICAL_COMMITTED') AS b",
+            (self.id,)).fetchone()['b']
+
+    def handoff(self):
+        from storage.handoff import read
+        return read(self.c, self.id)
+
     def row(self, dataset, feed, slot):
         return self.c.connection.execute(
             'SELECT * FROM m04.slot_ledger WHERE ledger_id=%s AND dataset=%s AND feed=%s AND slot=%s',
@@ -162,7 +176,7 @@ class Ledger:
         return True
 
 
-def ingest(bronze, ledger, publisher, epoch, metadata, path, *, fault=lambda point: None):
+def ingest(bronze, ledger, publisher, epoch, metadata, path, *, fault=lambda point: None, require_handoff=False):
     """Ingest-service path for one source version: Bronze → ACQUIRED → Kafka → PUBLISHED.
 
     Every step is idempotent and resumable after a crash between any two of them:
@@ -170,6 +184,10 @@ def ingest(bronze, ledger, publisher, epoch, metadata, path, *, fault=lambda poi
     - `Ledger.acquired` accepts an identical repeat and refuses a revised version for the same source;
     - `publication.publish` resumes from its durable cursor and returns a COMPLETE record without re-sending;
     - `Ledger.published` accepts only an identical marker.
+
+    Data flow §6.1: while a bootstrap runs (``require_handoff``) or once the ledger holds bootstrap rows, slots
+    ≥ W are acquired into Bronze only; nothing is published before the `handoff:<ledger_id>` record exists (its
+    Kafka offsets must precede every live message). The source stays ACQUIRED and a retry publishes it.
     """
     from storage.manifests import file_version
     from storage.publication import publish
@@ -190,6 +208,8 @@ def ingest(bronze, ledger, publisher, epoch, metadata, path, *, fault=lambda poi
     current = ledger.version_row(version)
     if current['state'] in ('PUBLISHED', 'CONSUMED'):
         return current
+    if (require_handoff or ledger.bootstrapped()) and ledger.handoff() is None:
+        raise HandoffRequired(f'{source.key}: ledger {ledger.id} has no handoff record; acquired into Bronze only')
     publication = publish(bronze, version, publisher, epoch)
     fault('KAFKA_PUBLISHED')
     result = ledger.published(manifest, marker(publication))

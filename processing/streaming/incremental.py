@@ -255,13 +255,15 @@ def run(config_path, run_dir, ivy, *, seconds=None, fault_spec=None):
     spark = session(settings, extra_packages=(KAFKA_PACKAGE,), options={
         'spark.jars.ivy': str(Path(ivy).resolve()), 'spark.ui.enabled': 'false', 'spark.driver.memory': '1g',
         'spark.sql.shuffle.partitions': '2', 'spark.sql.catalog.lake.cache-enabled': 'false'})
+    # The checkpoint binding is checked before ownership too: a restart with a different stream identity (for example
+    # other starting offsets) is refused without leaving a RUNNING owner marker (handoff spike, 2026-12-14).
+    checkpoint = bind(run_dir / 'checkpoint', {k: config[k] for k in IDENTITY})
     with locked(run_dir / 'stream-lock'), control.lock('bprime-stream:' + config['stream_id']), \
             control.owner('canonical') as owner:
         try:
             stream = Stream(config, run_dir, spark, settings, control, bronze, Ledger(control, config['ledger_id']),
                             fault=fault)
             stream.status.update(owner_token=owner['token'])
-            checkpoint = bind(run_dir / 'checkpoint', {k: config[k] for k in IDENTITY})
             dispatcher = Dispatcher(initializer=lambda: spark._jvm.org.apache.spark.sql.SparkSession
                                     .setActiveSession(spark._jsparkSession))
             starting = config['starting_offsets']

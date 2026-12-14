@@ -58,25 +58,53 @@ def _no_stage(name, action):
 CADENCES = ('full', 'natural')
 
 
-def on_cadence(end, width, cadence='full'):
-    """Whether window (end, width) is produced: `full` every quarter end for every width; `natural` (ADR-012) a width's
-    windows only at multiples of the width (15m every quarter, 1h at :00, 24h at 00:00 UTC)."""
+def _check(cadence, full_from):
     if cadence not in CADENCES:
         raise ValueError('cadence must be full or natural')
+    if full_from is not None and cadence != 'full':
+        raise ValueError('full_cadence_from requires the full cadence')
+
+
+def on_cadence(end, width, cadence='full', full_from=None):
+    """Whether window (end, width) is produced: `full` every quarter end for every width; `natural` (ADR-012) a width's
+    windows only at multiples of the width (15m every quarter, 1h at :00, 24h at 00:00 UTC).
+
+    ``full_from`` (the handoff boundary, cadence `full` only): natural for ends <= full_from, full after it, so a
+    natural bootstrap continued by full-cadence live publications stores natural(<= H) ∪ full(> H) whatever the
+    corrections touched."""
+    _check(cadence, full_from)
+    if full_from is not None and end <= full_from:
+        cadence = 'natural'
     return cadence == 'full' or int(end.timestamp()) % (width * 60) == 0
 
 
-def cadence_filter(frame, cadence='full'):
+def cadence_filter(frame, cadence='full', full_from=None):
     """Rows of a (window_end, width_minutes) frame that are on the cadence (the same rule as `on_cadence`)."""
     from pyspark.sql import functions as F
-    if cadence == 'full':
+    _check(cadence, full_from)
+    if cadence == 'full' and full_from is None:
         return frame
-    if cadence != 'natural':
-        raise ValueError('cadence must be full or natural')
-    return frame.filter(F.pmod(F.unix_seconds('window_end'), F.col('width_minutes') * 60) == 0)
+    natural = F.pmod(F.unix_seconds('window_end'), F.col('width_minutes') * 60) == 0
+    if full_from is None:
+        return frame.filter(natural)
+    return frame.filter((F.col('window_end') > F.lit(full_from)) | natural)
 
 
-def register_inputs(spark, frames, ends, coverage, cadence='full'):
+def requests(ends, cadence='full', full_from=None):
+    """(window_end, width_minutes, current) requests: every on-cadence (end, width) of ``ends`` and its 28 daily
+    training ends. With a uniform cadence a training end shares its current end's cadence; with ``full_from`` a
+    full-cadence current end after the boundary can need training ends before it that are off the natural cadence,
+    so training requests follow their current end and `current` marks only on-cadence ends of ``ends``."""
+    if full_from is None:
+        all_ends = sorted({end - timedelta(days=k) for end in ends for k in range(29)})
+        return [(end, width, end in ends) for end in all_ends for width in WIDTHS if on_cadence(end, width, cadence)]
+    ends = set(ends)
+    wanted = {(end - timedelta(days=k), width) for end in ends for width in WIDTHS
+              if on_cadence(end, width, cadence, full_from) for k in range(29)}
+    return sorted((end, width, end in ends and on_cadence(end, width, cadence, full_from)) for end, width in wanted)
+
+
+def register_inputs(spark, frames, ends, coverage, cadence='full', full_from=None):
     """Views shared with the oracle's SQL: m05_requests (current + 28 training days), m05_coverage, m05_<dataset>.
 
     Requests and coverage come from Python lists and carry no size statistics, so they are broadcast (a plan
@@ -85,9 +113,8 @@ def register_inputs(spark, frames, ends, coverage, cadence='full'):
     baseline equals its full-cadence value.
     """
     from pyspark.sql import functions as F
-    all_ends = sorted({end - timedelta(days=k) for end in ends for k in range(29)})
-    requests = [(end, width, end in ends) for end in all_ends for width in WIDTHS if on_cadence(end, width, cadence)]
-    F.broadcast(spark.createDataFrame(requests, 'window_end TIMESTAMP, width_minutes INT, current BOOLEAN')).createOrReplaceTempView('m05_requests')
+    wanted = requests(ends, cadence, full_from)
+    F.broadcast(spark.createDataFrame(wanted, 'window_end TIMESTAMP, width_minutes INT, current BOOLEAN')).createOrReplaceTempView('m05_requests')
     F.broadcast(spark.createDataFrame(coverage, 'window_end TIMESTAMP, width_minutes INT, dataset STRING, missing_sources LONG, '
                                       'source_complete BOOLEAN, quality_complete BOOLEAN')).createOrReplaceTempView('m05_coverage')
     for name in ('events', 'mentions', 'gkg'):
@@ -197,17 +224,18 @@ def qualify(spark, raw, frames, quality_policy):
 
 
 def compute(spark, frames, ends, coverage, generation, *, quality_policy, store, stage=_no_stage, cells_frames=None,
-            coords=None, cadence='full'):
+            coords=None, cadence='full', full_from=None):
     """Gold outputs for ``ends`` (m05-v3); see the module docstring for inputs and guarantees.
 
     ``cells_frames``: optional (distinct, events) cells already built from the same Silver.
     ``coords``: optional stored coordinate cells (``gold_cells.coordinates``) from the same Silver.
     ``stage(name, action)``: optional timing hook around materialization steps.
     ``cadence``: `full` (every width at every end) or `natural` (ADR-012; see `on_cadence`).
+    ``full_from``: optional handoff boundary (natural cadence for ends <= it; see `on_cadence`).
     """
     from pyspark.sql import functions as F
     quality_policy = quality_policy_value(quality_policy)
-    register_inputs(spark, frames, ends, coverage, cadence)
+    register_inputs(spark, frames, ends, coverage, cadence, full_from)
     distinct, events = cells_frames or build_cells(spark, frames, store, stage)
     assemble_counts(spark, distinct, events)
     raw = raw_windows(spark, frames, coords)

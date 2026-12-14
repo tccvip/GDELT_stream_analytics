@@ -125,7 +125,7 @@ def _iso(value):
 
 class GoldCore:
     def __init__(self, spark, control, objects, *, namespace, manifest_root, files_per_day=1, mode='full',
-                 max_files_per_partition=16, cadence='full', fault=lambda point: None):
+                 max_files_per_partition=16, cadence='full', full_cadence_from=None, fault=lambda point: None):
         if not re.fullmatch(r'[a-z][a-z0-9_]{0,40}', namespace):
             raise ValueError('Gold core requires a valid namespace')
         if spark.conf.get('spark.sql.session.timeZone') != 'UTC':
@@ -138,7 +138,10 @@ class GoldCore:
             raise ValueError('max_files_per_partition must exceed files_per_day')
         if cadence not in assembly.CADENCES:
             raise ValueError('Gold core output cadence must be full or natural')
+        if full_cadence_from is not None and cadence != 'full':
+            raise ValueError('full_cadence_from requires the full output cadence')
         self.cadence = cadence
+        self.full_cadence_from = aligned(full_cadence_from) if full_cadence_from is not None else None
         self.spark, self.control, self.objects, self.fault = spark, control, objects, fault
         self.namespace, self.files_per_day, self.mode = namespace, files_per_day, mode
         self.max_files = max_files_per_partition
@@ -203,12 +206,15 @@ class GoldCore:
                 raise ValueError('Clock moved backwards')
         if any(q < start for q in quarters):
             raise ValueError('Changed quarters must lie in the published range')
+        boundary = self._boundary(previous)
         retained = sorted({v for ref in retain for v in self.manifest(ref)['evidence_revisions'].values()})
         plan = {'namespace': self.namespace, 'range_start': _iso(start), 'clock': _iso(clock),
                 'changed_quarters': [_iso(q) for q in quarters], 'silver': json.loads(serialize(silver.identity)),
                 'previous': head['manifest_ref'] if head else None, 'quality_policy': QUALITY_POLICY,
                 'output_contract': 'm05-v3', 'hash_policy_version': HASH_V2, 'retained_evidence_revisions': retained,
                 'persistence_mode': self.mode, 'output_cadence': self.cadence, 'artifact_digest': artifact()[1]}
+        if boundary is not None:   # only when set: plans and request identities without a boundary are unchanged
+            plan['full_cadence_from'] = _iso(boundary)
         # The request without the head it starts from: a retry after a crash that followed an accepted head swap
         # finds its own publication at the head instead of publishing the same request again on top of it.
         request = identity(PUBLICATION_POLICY + ':request', {k: v for k, v in plan.items() if k != 'previous'})
@@ -242,6 +248,32 @@ class GoldCore:
         record = self._publish(record, previous, silver)
         self._drop_work()
         return record
+
+    def _boundary(self, previous):
+        """The namespace's handoff boundary (ADR-012 live path): natural cadence for ends <= it, full after it.
+
+        Set once, at the first full-cadence publication on top of a natural-cadence head (and then equal to that
+        head's clock, the last end the natural publications produced), or at a first publication; carried forward
+        unchanged. Without a boundary a natural head followed by full-cadence publications would store off-cadence
+        ends before the handoff only where corrections happened to land (handoff spike, 2026-12-14): refused."""
+        given = self.full_cadence_from
+        if previous is None:
+            return given
+        recorded = previous.get('full_cadence_from')
+        if recorded is not None:
+            recorded = utc(recorded)
+            if self.cadence != 'full' or (given is not None and given != recorded):
+                raise ValueError('Output cadence or full_cadence_from differs from the published boundary')
+            return recorded
+        if previous['output_cadence'] == 'natural' and self.cadence == 'full':
+            if given is None:
+                raise ValueError('A full-cadence publication on a natural-cadence head needs full_cadence_from')
+            if given != utc(previous['clock']):
+                raise ValueError('full_cadence_from must equal the natural head clock')
+            return given
+        if given is not None:
+            raise ValueError('full_cadence_from can only be set at the first publication or at the natural→full switch')
+        return None
 
     def abandon(self, publication):
         record = self.control.get('operations', publication)
@@ -513,7 +545,9 @@ class GoldCore:
                     outputs = assembly.compute(self.spark, frames, ends, coverage(all_ends), record['id'],
                                                quality_policy=QUALITY_POLICY, store=store,
                                                cells_frames=(distinct, events), coords=coords,
-                                               cadence=record['plan']['output_cadence'])
+                                               cadence=record['plan']['output_cadence'],
+                                               full_from=(utc(record['plan']['full_cadence_from'])
+                                                          if record['plan'].get('full_cadence_from') else None))
             return outputs[name]
         where = f'window_end IN ({_literal(ends)})' if ends else 'false'
         days = len({e.date() for e in ends})
@@ -535,6 +569,8 @@ class GoldCore:
                         'quality_policy': QUALITY_POLICY, 'output_contract': 'm05-v3', 'hash_policy_version': HASH_V2,
                         'persistence_mode': record['plan']['persistence_mode'], 'compactions': record.get('compactions', {}),
                         'output_cadence': record['plan']['output_cadence'],
+                        **({'full_cadence_from': record['plan']['full_cadence_from']}
+                           if record['plan'].get('full_cadence_from') else {}),
                         'previous': record['plan']['previous'], 'artifact_digest': record['plan']['artifact_digest'],
                         'tables': tables,
                         'outputs': {n: {k: tables[n][k] for k in ('table_identifier', 'table_uuid', 'snapshot_id',

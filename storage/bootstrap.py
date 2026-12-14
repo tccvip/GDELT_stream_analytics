@@ -88,6 +88,15 @@ def validate_spec(spec):
         raise ValueError('reconcile_oracle: true or false')
     if spec.get('gold_cadence', 'natural') not in GOLD_CADENCES:
         raise ValueError('gold_cadence: natural or full')
+    if spec.get('gold_full_cadence_from') is not None:
+        # Optional handoff boundary (natural cadence for ends <= it, full after): a reference bootstrap built with the
+        # cadence a natural bootstrap plus full-cadence live publications produce. Not added to the defaults, so
+        # specs and records without it are unchanged.
+        if spec.get('gold_cadence', 'natural') != 'full':
+            raise ValueError('gold_full_cadence_from requires gold_cadence full')
+        boundary = utc(spec['gold_full_cadence_from'])
+        if not utc(spec['start']) <= boundary <= utc(spec['watermark']) or boundary.minute % 15 or boundary.second:
+            raise ValueError('gold_full_cadence_from: a UTC quarter hour inside [start, watermark]')
     if not isinstance(spec.get('gold_files_per_day', 1), int) or spec.get('gold_files_per_day', 1) < 1:
         raise ValueError('gold_files_per_day: a positive integer')
     oracle = spec.get('oracle_ends', 'watermark')
@@ -144,10 +153,23 @@ def inventory(control, bronze, spec):
 def coverage(control, selection_slots, versions, ends, as_of, frames, policy, training=True):
     """Gold coverage exactly as `Gold.run` derives it for a selection-pinned head, then the policy's reject rule.
     training: add the 28 daily training ends of every end (False when `ends` already lists them, as GoldCore asks)."""
-    from storage.gold import WIDTHS, attribute_slot_quality, rejected_slots
-    from storage.coverage import Coverage
     slots = {(r['source']['dataset'], r['source']['feed'], r['source']['slot']): r for r in selection_slots}
     versions = set(versions)
+
+    def lookup(dataset, feed, stamp):
+        row = slots.get((dataset, feed, stamp))
+        binding = row.get('binding') if row else None
+        present = bool(binding and row['acquisition'] in BOUND and binding['source_version'] in versions
+                       and utc(binding['registered_at']) <= as_of)
+        return present, bool(not row or row['quality_complete'])
+    rows = window_coverage(lookup, ends, training)
+    return coverage_policy(rows, frames, control.rows('sources'), policy)
+
+
+def window_coverage(lookup, ends, training=True):
+    """(end, width, dataset, missing, source_complete, quality) per end, width and dataset; `lookup(dataset, feed,
+    slot) -> (present, quality_complete)` per expected source of each window's quarter slots."""
+    from storage.gold import WIDTHS
     rows = []
     for end in sorted({e - timedelta(days=k) for e in ends for k in range(29 if training else 1)}):
         for width in WIDTHS:
@@ -156,22 +178,26 @@ def coverage(control, selection_slots, versions, ends, as_of, frames, policy, tr
                 for offset in range(width // 15):
                     stamp = (end - timedelta(minutes=width) + timedelta(minutes=15 * offset)).strftime('%Y%m%d%H%M%S')
                     for feed in ('main', 'translingual'):
-                        row = slots.get((dataset, feed, stamp))
-                        binding = row.get('binding') if row else None
-                        present = bool(binding and row['acquisition'] in BOUND and binding['source_version'] in versions
-                                       and utc(binding['registered_at']) <= as_of)
+                        present, complete = lookup(dataset, feed, stamp)
                         missing += int(not present)
-                        quality &= bool(not row or row['quality_complete'])
+                        quality &= complete
                 rows.append((end, width, dataset, missing, missing == 0, quality))
+    return rows
+
+
+def coverage_policy(rows, frames, sources, policy, rejected=()):
+    """The quality policy's reject rule over window coverage rows. `rejected`: extra (file_version_id, dataset)
+    pairs with parser rejects that are not quarantine rows (the transport path keeps them in the ledger marker,
+    ADR-004 §6); the archive path quarantines them, so both paths degrade the same slots."""
+    from storage.gold import attribute_slot_quality, rejected_slots
     if policy == 'm05-v1':
         # The archive path has no publisher parser-reject counts: parser rejects are quarantined rows here.
-        if frames['quarantine'].limit(1).count():
+        if rejected or frames['quarantine'].limit(1).count():
             rows = [(e, w, d, m, s, False) for e, w, d, m, s, q in rows]
         return rows
-    sources = control.rows('sources')
-    rejected = {(r.file_version_id, r.dataset) for r in
-                frames['quarantine'].select('file_version_id', 'dataset').distinct().toLocalIterator()}
-    return attribute_slot_quality(rows, rejected_slots(sources, rejected))
+    found = {(r.file_version_id, r.dataset) for r in
+             frames['quarantine'].select('file_version_id', 'dataset').distinct().toLocalIterator()}
+    return attribute_slot_quality(rows, rejected_slots(sources, found | set(rejected)))
 
 
 # Oracle window rows whose arrays carry information the m05-v3 layout does not persist in the row itself (A14):
@@ -383,6 +409,7 @@ class Bootstrap:
         return GoldCore(self.spark, self.c, self.bronze.objects, namespace=self.spec['gold_namespace'],
                         manifest_root=self.settings.warehouse, files_per_day=self.spec['gold_files_per_day'],
                         mode=self.spec['gold_mode'], cadence=self.spec['gold_cadence'],
+                        full_cadence_from=self.spec.get('gold_full_cadence_from'),
                         fault=lambda point: self.fault('GOLD:' + point))
 
     def gold(self, record):
@@ -522,7 +549,9 @@ class Bootstrap:
             with disk_checkpoints():
                 oracle = engine.compute(frames, sample, as_of, self.generation(record), rows,
                                         spec['quality_policy'], spec['output_contract'])
-                oracle = {n: cadence_filter(f, spec['gold_cadence']).persist(StorageLevel.DISK_ONLY) for n, f in oracle.items()}
+                boundary = utc(spec['gold_full_cadence_from']) if spec.get('gold_full_cadence_from') else None
+                oracle = {n: cadence_filter(f, spec['gold_cadence'], boundary).persist(StorageLevel.DISK_ONLY)
+                          for n, f in oracle.items()}
                 held += list(oracle.values())
                 result = {'ends': len(sample), 'cadence': spec['gold_cadence'], 'tables': {}}
                 for name in ('windows', 'baselines', 'bursts'):

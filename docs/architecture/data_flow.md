@@ -1,7 +1,7 @@
 # End-to-end data flow, consistency and recovery (B′)
 
 **Status:** target design, accepted under [ADR-008](adr/ADR-008-continuous-slot-incremental-spark.md) (2026-12-11).
-**Not deployed.** Local implementations (2026-12-12): the §6 historical bootstrap (`storage/bootstrap.py`, [M6 record](../verification/m6_bootstrap_qualification.md)), which writes the §3 slot-ledger rows below `W` (`storage/sql/bprime-ledger.sql`); and the §3 ledger plus the §4 incremental Silver slice (`storage/ledger.py`, `storage/silver_incremental.py`, `processing/streaming/incremental.py`), which passes all local scenarios A–F on 2026-12-14, including incremental Silver equal to a full rebuild and identical reference `Gold.compute` output on both (run5c, 42/42; [M3/M4 record](../verification/m3_local_incremental_qualification.md)). The stream does not drive the Gold core yet, and the handoff is not implemented.
+**Not deployed.** Local implementations (2026-12-12): the §6 historical bootstrap (`storage/bootstrap.py`, [M6 record](../verification/m6_bootstrap_qualification.md)), which writes the §3 slot-ledger rows below `W` (`storage/sql/bprime-ledger.sql`); and the §3 ledger plus the §4 incremental Silver slice (`storage/ledger.py`, `storage/silver_incremental.py`, `processing/streaming/incremental.py`), which passes all local scenarios A–F on 2026-12-14, including incremental Silver equal to a full rebuild and identical reference `Gold.compute` output on both (run5c, 42/42; [M3/M4 record](../verification/m3_local_incremental_qualification.md)). Since 2026-12-14 the bootstrap-to-stream handoff (`storage/handoff.py`) and the separate Gold driver (`processing/streaming/gold_driver.py`) are implemented and pass locally: the handoff harness 27/27, including Gold driver crashes before and after the head swap ([handoff record](../verification/m6_local_handoff_qualification.md)). ClickHouse serving of the driver's publications is not implemented.
 - The running attempt-9 deployment uses the legacy frozen-epoch path described in §12.
 - This is the single end-to-end data-flow document. Gold algorithms are specified in
   [window computation](window_computation.md); the serving contract in the
@@ -183,7 +183,7 @@ There is a single writer per state.
 |---|---|
 | Historical watermark **W** | A quarter-hour boundary fixed when the bootstrap starts. The bootstrap covers source slots `< W`. Preferred qualification workload: `[W − 28 days, W)`. Bronze bytes are measured at selection; the earlier ~40 GB figure is an estimate only |
 | Committed through W | Every source version with `slot < W` is either `HISTORICAL_COMMITTED` in the ledger, with batch-application commit evidence (Iceberg snapshot ids and per-version counts), or `MISSING` |
-| First live slot | **W.** During the bootstrap the ingest service keeps acquiring slots `≥ W` into **Bronze only**. At handoff it publishes them to Kafka in slot order (catch-up), then continues live. The streaming query starts at the per-partition end offsets recorded in the ledger at handoff, not at `earliest`, because the topics may hold legacy epoch data |
+| First live slot | **W.** During the bootstrap the ingest service keeps acquiring slots `≥ W` into **Bronze only**. At handoff it publishes them to Kafka in slot order (catch-up), then continues live. The streaming query starts at the per-partition end offsets recorded at handoff, not at `earliest`, because the topics may hold legacy epoch data. *Implemented (2026-12-14):* the offsets are kept in the create-only control record `handoff:<ledger_id>` (`storage/handoff.py`), not in the ledger table. The stream configuration is derived from it, and `ledger.ingest` refuses to publish for a bootstrapped ledger until it exists |
 | Missed or late slots | After handoff, every newly found version, including a late slot `< W`, travels through Kafka and is processed by the streaming application as a correction. The `masterfilelist` gap recovery of §2 finds them |
 | Duplicate publication | The publisher refuses versions already `HISTORICAL_COMMITTED` or `CONSUMED`. Any duplicate that still reaches Kafka is removed by `row_id` deduplication |
 
@@ -192,7 +192,9 @@ There is a single writer per state.
 - **Before handoff:** the historical batch application is the only Silver/Gold writer, and the streaming query is not
   running. It uses the same transformation code: `normalize`, `canonical_sql`, the cell builders, the endpoint
   assembler.
-- **After handoff:** the streaming application is the only writer.
+- **After handoff:** the streaming application is the only Silver writer. The Gold driver
+  (`processing/streaming/gold_driver.py`, a separate process approved 2026-12-14) is the only Gold writer of the
+  bootstrap's Gold core namespace; see §7.2.
 - **Later historical extensions** run either through Kafka (bounded replay) or with the streaming query stopped
   (stop → batch → restart from the checkpoint). Historical and live writers never run concurrently on one namespace.
 
@@ -206,6 +208,15 @@ is not required and is not approved without measured contention.
 Slots `≥ W` wait in Bronze, not Kafka, so the bootstrap duration does not stress Kafka retention. Catch-up publication
 must fit the Kafka PVC (10 Gi). Retention is set to about 72 h, segments roll about every 6 h, and producer compression
 is enabled once its ratio is measured.
+
+### 6.5 Output cadence across the handoff (implemented 2026-12-14)
+
+A natural-cadence bootstrap (ADR-012) is continued in output cadence `full` with the Gold core boundary
+`full_cadence_from = W` (the natural head's clock). Windows with E ≤ W stay on the natural cadence, including when a
+correction rewrites them, and windows with E > W are produced at full cadence. The boundary is recorded in, and
+carried forward by, every later Gold core manifest. A full-cadence publication on a natural head without it is
+refused. A reference bootstrap can be built with the same boundary (`gold_full_cadence_from`).
+[Handoff record](../verification/m6_local_handoff_qualification.md#cadence-boundary-full_cadence_from).
 
 ## 7. Commit and recovery model
 
@@ -245,6 +256,18 @@ Each Iceberg commit carries snapshot properties `gdelt.stream`, `gdelt.batch` an
 | 6 | ClickHouse: missing evidence quarter revisions, then the revision's rows | ClickHouse INSERTs |
 | 7 | Count verification, then the release row | ClickHouse |
 | 8 | Return | Spark commit log |
+
+*Implemented (2026-12-14), approved by the owner as a separate Gold driver:* steps 1–3 run inside `foreachBatch`
+(`processing/streaming/incremental.py`). Steps 4–5 run in `processing/streaming/gold_driver.py`, outside the stream.
+It folds the committed batches' `Q*` from `m04.stream_batches` into one Gold core publication per tick, against a
+frozen plan:
+- the pinned batch and Silver snapshot vector;
+- the clock;
+- `Q*` and the deferred quarters;
+- a content-addressed presence object built from the ledger as of the pinned batch.
+
+The driver's cursor and pending quarters live in the Gold head manifest, so a Gold failure never blocks Silver.
+Steps 6–7 (ClickHouse) are not implemented for this path.
 
 ### 7.3 Failure matrix
 

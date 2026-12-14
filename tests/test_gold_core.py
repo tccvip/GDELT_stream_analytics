@@ -408,6 +408,58 @@ class GoldCoreTests(unittest.TestCase):
             self.assertEqual(self.content(core, name), self.content(fresh, name))   # final state B == fresh bulk(B)
 
     # -- lean (ADR-009 O1, bulk only) -----------------------------------------------------------------------------------
+    # -- handoff cadence boundary (full_cadence_from) -----------------------------------------------------------------
+    def handoff_parts(self):
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_storage import MemoryControl
+        try:
+            from tests.test_gold_cells import generate, mutate
+        except ImportError:
+            from test_gold_cells import generate, mutate
+        state_a = generate(11)
+        state_b, changed = mutate(state_a, 99)
+        H = self.B + 104 * self.Q
+        return MemoryControl(), MemoryObjects(), state_a, state_b, changed, H
+
+    def test_natural_head_then_full_with_boundary_equals_one_boundary_bulk(self):
+        """A natural bootstrap continued by full-cadence publications (corrections before H included) stores
+        exactly what one bulk publication with the same boundary stores, in every table."""
+        control, objects, state_a, _, changed, H = self.handoff_parts()
+        ns = 'gc_' + uuid.uuid4().hex[:8]
+        natural = self.core(namespace=ns, control=control, objects=objects, cadence='natural')
+        natural.run(self.silver('A<H', self.frames(state_a, upto=H)), [q for q in self.quarters if q < H], clock=H,
+                    coverage=self.coverage, start=self.start)
+        live = self.core(namespace=ns, control=control, objects=objects, cadence='full', full_cadence_from=H)
+        record = live.run(self.silver('B', self.frames_b), sorted(set(changed) | {q for q in self.quarters if q >= H}),
+                          clock=self.clock, coverage=self.coverage)
+        self.assertEqual(record['generation_state'], 'ACCEPTED')
+        self.assertTrue(any(q < H for q in changed))            # corrections before the boundary are exercised
+        manifest = live.read(include_evidence=False)[0]
+        self.assertEqual(manifest['full_cadence_from'], H.isoformat())
+        reference = self.core(cadence='full', full_cadence_from=H)
+        self.bulk(reference, self.frames_b, 'B')
+        self.assertSameState(live, reference)
+        windows = live.read(include_evidence=False)[1]['windows']
+        from pyspark.sql import functions as F
+        off = windows.filter((F.col('window_end') <= F.lit(H)) &
+                             (F.pmod(F.unix_seconds('window_end'), F.col('width_minutes') * 60) != 0)).count()
+        self.assertEqual(off, 0)                                 # nothing off the natural cadence before H
+
+    def test_cadence_switch_requires_the_head_clock_as_boundary(self):
+        control, objects, state_a, _, changed, H = self.handoff_parts()
+        ns = 'gc_' + uuid.uuid4().hex[:8]
+        self.core(namespace=ns, control=control, objects=objects, cadence='natural').run(
+            self.silver('A<H', self.frames(state_a, upto=H)), [q for q in self.quarters if q < H], clock=H,
+            coverage=self.coverage, start=self.start)
+        later = [H]
+        for options in ({'cadence': 'full'}, {'cadence': 'full', 'full_cadence_from': H - self.Q}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                self.core(namespace=ns, control=control, objects=objects, **options).run(
+                    self.silver('B', self.frames_b), later, clock=H + self.Q, coverage=self.coverage)
+        with self.assertRaises(ValueError):
+            self.core(cadence='natural', full_cadence_from=H)
+
     def test_lean_bulk_equals_full_and_is_refused_for_incremental(self):
         from storage.gold_core import ORDER
         frames_a, frames_b, clock, changed, quarters = self.small()
