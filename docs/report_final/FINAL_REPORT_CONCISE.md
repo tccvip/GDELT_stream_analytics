@@ -1505,8 +1505,6 @@ The live incremental path runs on GKE. It produces identical results across topo
 4. `stop-when-done.sh` stops both live pods once Gold reaches clock 15:00 with 0 pending.
 5. In the termination test, `fault.sh` deletes the worker pod once stream batch 0 has committed.
 
-Operational commands are in `docs/operations/runbook_experiments_and_demo.md`.
-
 | Decision Record | Decision | Status (2026-12-14) |
 |---|---|---|
 | ADR-001 | Hybrid Spark batch + Structured Streaming; shared logic | Accepted; refined by ADR-008 |
