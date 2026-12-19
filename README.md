@@ -1,20 +1,56 @@
 # Global News Event Stream Analytics with GDELT
 
-Candidate A is the accepted Spark hybrid architecture under [ADR-001](docs/architecture/adr/ADR-001-spark-hybrid-baseline.md). Phase 0 is complete. Phase 1 implements local ingestion, Kafka publication and historical replay. Phase 2 implements verified remote Bronze, canonical Spark/Iceberg Silver, bounded Gold, durable coverage reconstruction and bounded corrections. Full Phase 2 acceptance remains incomplete; local evidence is distinct from distributed or production qualification.
+A distributed platform that answers one question about global news: *which topics increased most strongly in the latest window relative to historical behavior?* It ingests GDELT 2.0 (Events, Mentions, GKG), computes exact 15-minute, 1-hour and 24-hour sliding-window analytics, and ranks bursts against a 28-day same-time baseline.
 
-For the original local prototype, [ADR-002](docs/architecture/adr/ADR-002-prototype-bronze-append-only.md) retained SeaweedFS with an application append-only Bronze convention. It is now superseded for new deployments by GCS Bronze ([ADR-005](docs/architecture/adr/ADR-005-bronze-on-gcs.md)). Under ADR-008, SeaweedFS is retired after GCS Iceberg qualification. "Immutable Bronze" is not a storage-enforced guarantee. Historical C06 failures are preserved and do not block prototype M04b/M04c/M05 progress.
+Course project for **IT4931 — Big Data Storage and Processing**.
 
-M04 has [application workflows and manual setup](storage/docs/operations.md) for Bronze and canonical Silver. Practical Bronze handoff and native Silver ingest/retry/rebuild tests have [passed on existing services](storage/docs/validation.md); full recovery/restore acceptance remains incomplete. The [final Phase 2 verification and 2026-11-22 addendum](storage/docs/phase2-final-verification.md) record tested coverage/correction contracts and the remaining historical-baseline, restore, maintenance and broader fault-qualification gaps. Bounded [Gold/M05](storage/docs/m05-operations.md) is implemented. [Phase 3/M06](docs/modules/phase3.md) adds Structured Streaming in `processing/`, shared normalization/Silver application, consumer completion, bounded analytics, timer/repair and checkpoint recovery. Its [verification report](docs/modules/phase3-verification.md) distinguishes passed local gates from remaining checks; this is not a distributed-readiness claim.
+| Member | Student ID |
+| --- | --- |
+| Tang Tran Manh Hung | 20230037 |
+| Mai Le Phu Quang | 20230058 |
+| Truong Cong Canh | 20230017 |
 
-[Phase 4/M07–M08](docs/modules/phase4.md) adds accepted-Gold ClickHouse publication and a provisioned Grafana dashboard under `serving/`. Its [runbook](docs/operations/phase4.md) and [verification record](docs/modules/phase4-verification.md) distinguish implementation from actual local acceptance.
+## Final report and slides
 
-The deployed pipeline runs on GKE with the legacy frozen-epoch model and M09 operational telemetry.
+| Deliverable | PDF | Source |
+| --- | --- | --- |
+| Final report | [main.pdf](docs/report_final/latex/main.pdf) | [Markdown](docs/report_final/FINAL_REPORT_CONCISE.md), [LaTeX](docs/report_final/latex/) |
+| Defense slides | [main.pdf](docs/report_final/slides_latex/main.pdf) | [LaTeX](docs/report_final/slides_latex/) |
 
-**Target architecture.** The accepted target is **B′, continuous slot-incremental Spark** ([ADR-008](docs/architecture/adr/ADR-008-continuous-slot-incremental-spark.md), 2026-12-11):
-- GDELT → Bronze (GCS) → Kafka → one long-running Spark Structured Streaming application → Iceberg Silver/Gold (GCS) → ClickHouse → Grafana;
-- historical backfill runs as Spark batch from Bronze.
+To rebuild either PDF, run `./build.sh` in its LaTeX folder (needs TeX Live with `latexmk`). The report's chapters are generated from the Markdown. After editing it, run `python3 tools/md2tex.py ../FINAL_REPORT_CONCISE.md .` in `docs/report_final/latex/` first.
 
-It is partially implemented, locally only: the M1 analytical core (partially qualified) and the M6 historical bootstrap (qualified on synthetic data and one real 8-slot sample) run on a laptop ([status](docs/README.md#current-status)). No B′ component is deployed, and the 120 s p95 latency objective is not yet demonstrated. For running, troubleshooting, performance work and the dated current status, start at the [documentation index](docs/README.md).
+## Architecture
+
+The accepted architecture is **continuous slot-incremental Spark**, called B′ in the design documents ([ADR-008](docs/architecture/adr/ADR-008-continuous-slot-incremental-spark.md)):
+- **Historical bootstrap:** create-only Bronze on GCS → Spark batch → Iceberg Silver and Gold. It bypasses Kafka.
+- **Live path:** Bronze → Kafka → Spark Structured Streaming (Silver) → a separate Gold driver → Iceberg Gold on GCS.
+- **Shared by both:** one transformation codebase, one serialized writer, and PostgreSQL as the control plane (Iceberg catalog, slot ledger, write operations).
+- **Serving (designed, not built):** release-gated ClickHouse → Grafana.
+
+## Status (2026-12-14)
+
+Measured on GKE with two worker nodes, unless stated otherwise:
+- **2-day bootstrap (2.73 GB compressed):** exact match with the reference oracle, 0/0 differences across 779,541 window rows.
+- **9-day bootstrap (11.07 GB compressed, 35.55 GB uncompressed):** every integrity check passed; no oracle was run.
+- **Four live runs:** identical results of 94,771 Silver rows and equal row counts in all eight Gold tables, across 1 or 2 workers, two input rates and one injected worker kill.
+- **Worker-pod kill (n = 1):** 0 lost records and 0 duplicate outputs.
+
+Known gaps:
+- **Freshness:** the 120 s p95 objective is **not met**. Publish-to-Gold latency is 11–12 minutes at best.
+- **Verification:** no oracle has been run on the GKE stream output, and the stream-driver and publisher kills were tested only locally.
+- **Serving:** the Grafana view in the report is a one-off static copy of the 9-day results.
+
+The report's Chapter 7 lists every limitation. For design, operations and verification records, start at the [documentation index](docs/README.md).
+
+## Development history
+
+The project began as a local Spark prototype ([ADR-001](docs/architecture/adr/ADR-001-spark-hybrid-baseline.md)) and moved to the current architecture on 2026-12-11. The earlier phases remain documented with their own evidence:
+- **Phase 1:** local ingestion, Kafka publication and historical replay (below).
+- **Phase 2:** Bronze, Silver and bounded Gold: [overview](docs/modules/phase2.md), [final verification](storage/docs/phase2-final-verification.md).
+- **Phase 3:** Structured Streaming and checkpoint recovery: [guide](docs/modules/phase3.md), [verification](docs/modules/phase3-verification.md).
+- **Phase 4:** legacy ClickHouse publication and Grafana dashboard: [guide](docs/modules/phase4.md), [runbook](docs/operations/phase4.md), [verification](docs/modules/phase4-verification.md).
+
+SeaweedFS Bronze ([ADR-002](docs/architecture/adr/ADR-002-prototype-bronze-append-only.md)) is superseded for new deployments by GCS Bronze ([ADR-005](docs/architecture/adr/ADR-005-bronze-on-gcs.md)).
 
 ## Phase 1 ingestion
 

@@ -1,0 +1,314 @@
+% Generated from FINAL_REPORT_CONCISE.md; edit the Markdown or this file consistently.
+\chapter{Streaming Semantics, Correctness, and Fault Tolerance}\label{ch:5}
+
+\section{Event Time and Late-Data Corrections}\label{sec:5.1}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.573\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.427\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Streaming semantic contract]{Streaming semantic contract.}\label{tab:5.1}\\
+\toprule
+\bfseries Concern & \bfseries Contract \\
+\midrule
+\endfirsthead
+\multicolumn{2}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Concern & \bfseries Contract \\
+\midrule
+\endhead
+\midrule
+\multicolumn{2}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Event time & The dataset-defined timestamp, never arrival or processing time: Events \texttt{DATEADDED}, Mentions \texttt{MentionTimeDate}, GKG \texttt{V2.\allowbreak{}1DATE}. An invalid timestamp sends the row to quarantine \\
+Windows & Half-open \texttt{[T − W,\allowbreak{} T)}, \texttt{W ∈ \{15,\allowbreak{} 60,\allowbreak{} 1440\}} min, every 15 minutes, with widths computed independently \\
+Duplicates & Transport duplicates collapse on \texttt{row\_\allowbreak{}id}. Business duplicates with identical full values become one \texttt{VALID} row. Conflicting payloads become \texttt{DISPUTED} and are excluded, never silently merged \\
+Late data & No watermark drops; late slots arrive through Kafka as corrections \\
+Offsets and checkpoints & Durable checkpoint plus slot ledger; a version is \texttt{CONSUMED} only after its content proof (\S\ref{sec:3.3}) \\
+Commits & Atomic per-table Iceberg commits with receipts. Uncertain outcomes become \texttt{UNRESOLVED} and block all canonical writes \\
+\end{xltabular}
+}
+
+\textbf{Why we never drop late data.} A watermark lets an engine discard old window state, but anything arriving after it is silently lost. GDELT's translingual feed routinely lags the main feed, and a recovered slot may arrive hours late. Dropping it would corrupt not only its own windows but the 28-day baselines of every later day. All analytical state therefore lives in durable Iceberg tables rather than in Spark's in-memory state, so keeping old cells costs storage, not executor memory.
+
+A late slot becomes a correction:
+
+\begin{enumerate}
+\item Silver emits the set of changed quarter-hours \texttt{Q*}.
+\item Gold recomputes those cells and every overlapping endpoint.
+\item Every dependent baseline up to 28 days ahead is recomputed as well.
+\end{enumerate}
+
+\begin{figure}[htbp]
+\centering
+\begin{adjustbox}{max width=\linewidth, max totalheight=0.78\textheight}
+\input{figures/fig-5-1.tex}
+\end{adjustbox}
+\caption[Late-data correction propagation]{Late-data correction propagation.}\label{fig:5.1}
+\end{figure}
+
+\section{State Coordination and the Serialized Handoff}\label{sec:5.2}
+
+\begin{plainterms}
+\textbf{In plain terms (three state stores):} after a crash, the system must reconcile three records that no single transaction spans:
+\end{plainterms}
+
+\begin{itemize}
+\item what Kafka delivered;
+\item what Spark believes it finished;
+\item what the tables actually contain.
+\end{itemize}
+
+Suppose a batch commits its Silver rows, then the driver dies before Spark records ``batch done''. On restart, Spark replays the batch, and the rows are already there. The design rule is that any such disagreement must be resolved by \textbf{repeating work safely}, never by skipping it or applying it twice.
+
+Concretely:
+
+\begin{itemize}
+\item \textbf{Kafka offsets} know nothing about Iceberg.
+\item \textbf{Spark's checkpoint} records batch \emph{n}'s offsets \emph{before} calling \texttt{foreachBatch(n)} and its commit \emph{after}, so a crash inside the batch re-runs it with the same offsets: \textbf{at-least-once execution}.
+\item \textbf{Iceberg commits} are atomic pointer swaps.
+\end{itemize}
+
+Every write step first checks its own durable \textbf{stage receipt}:
+
+\begin{itemize}
+\item committed steps are skipped;
+\item uncommitted derived steps are recomputed from committed snapshots, never applied as increments;
+\item re-read records collapse on \texttt{row\_\allowbreak{}id}.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\begin{adjustbox}{max width=\linewidth, max totalheight=0.78\textheight}
+\input{figures/fig-5-2.tex}
+\end{adjustbox}
+\caption[Micro-batch lifecycle across the three state stores]{Micro-batch lifecycle across the three state stores.}\label{fig:5.2}
+\end{figure}
+
+All canonical mutations run inside a persistent \textbf{write-operation state machine}, guarded by one canonical write owner per domain:
+
+\begin{itemize}
+\item \textbf{Uncertain commits.} A crash during a catalog commit leaves the operation \texttt{UNRESOLVED}. That blocks every later canonical write until reconciliation reads the snapshot receipts.
+\item \textbf{Stale owners.} A crashed writer's ownership is released only after positive proof that the old process has stopped: its pod is gone, its application has finished, and no executors are live.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\begin{adjustbox}{max width=\linewidth, max totalheight=0.78\textheight}
+\input{figures/fig-5-3.tex}
+\end{adjustbox}
+\caption[Write-operation state machine]{Write-operation state machine.}\label{fig:5.3}
+\end{figure}
+
+To rule out two concurrent writers, the bootstrap and the stream run \textbf{strictly in sequence} across a fixed watermark \texttt{W}. A create-only handoff record pins the Kafka end offsets at \texttt{W}, and the stream starts there, never from \texttt{earliest}.
+
+\begin{figure}[htbp]
+\centering
+\begin{adjustbox}{max width=\linewidth, max totalheight=0.78\textheight}
+\input{figures/fig-5-4.tex}
+\end{adjustbox}
+\caption[Serialized bootstrap-to-stream handoff]{Serialized bootstrap-to-stream handoff.}\label{fig:5.4}
+\end{figure}
+
+\section{Correctness Verification on GKE}\label{sec:5.3}
+
+The full \textbf{reference oracle} recomputes Gold from a pinned Silver snapshot and Silver from Bronze. It runs periodically, off the freshness path, because re-ingesting every batch inline would destroy freshness.
+
+\textbf{Local verification before GKE} (details in Appendix B, Table~\ref{tab:B.4}):
+
+\begin{itemize}
+\item the default unit suite (669 tests);
+\item the incremental Kafka path (28/28, including duplicate delivery and 4 hard kills);
+\item incremental versus full rebuild (42/42);
+\item bootstrap-to-stream handoff parity (27/27);
+\item bootstrap kill-and-resume (16/16);
+\item \texttt{UNRESOLVED} commit reconciliation (25/25).
+\end{itemize}
+
+The GKE results below build on that base.
+
+\textbf{2-day bootstrap: exact match.} The bootstrap processed 1,152 versions into 1,855,263 accepted Silver rows, with accounting passing for every version and no duplicate canonical keys. It then matched the oracle exactly at the watermark endpoint, the only endpoint that carries all three widths:
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=1.430\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.052\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=0.841\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=0.677\hsize\linewidth=\hsize\raggedleft\arraybackslash}X@{}}
+\caption[Oracle reconciliation of the 2-day cloud bootstrap (GKE, \mbox{2026-12-13})]{Oracle reconciliation of the 2-day cloud bootstrap (GKE, \mbox{2026-12-13}). One further endpoint also matched 0/0 before the full sweep was stopped for runtime (1,983 s per endpoint).}\label{tab:5.2}\\
+\toprule
+\bfseries Oracle Check (\mbox{2026-12-12} 00:00, 15m/1h/24h) & \bfseries Rows Each Side & \bfseries Only in Bootstrap & \bfseries Only in Oracle \\
+\midrule
+\endfirsthead
+\multicolumn{4}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Oracle Check (\mbox{2026-12-12} 00:00, 15m/1h/24h) & \bfseries Rows Each Side & \bfseries Only in Bootstrap & \bfseries Only in Oracle \\
+\midrule
+\endhead
+\midrule
+\multicolumn{4}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+\texttt{windows} & 779,541 & 0 & 0 \\
+\texttt{baselines} / \texttt{bursts} & 408,259 / 408,259 & 0 & 0 \\
+Drill-down distinct keys & 599,458 & 0 & 0 \\
+Drill-down (key, source) / (key, document) pairs & 3,739,489 / 9,576,083 & 0 & 0 \\
+\end{xltabular}
+}
+
+\textbf{9-day bootstrap: integrity checks pass.} The run covered 5,184 versions and 11,068,041,725 B. Accounting held for every version (7,640,918 rows = 7,639,644 accepted + 1,274 rejects), with no duplicate canonical keys, and all 8 Gold receipts were verified. No oracle was run, so analytical parity at 9 days is not verified.
+
+\textbf{Four live runs: one answer, four routes.} Each run bootstrapped 4 real slots (\mbox{2026-12-11} 12:00–13:00) with \texttt{W =\allowbreak{} 13:00}, then replayed 8 real slots (48 versions, 94,775 parsed records) through Kafka in fresh namespaces.
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=1.092\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.567\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.769\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.778\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.795\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Streaming correctness of the incremental path on GKE (\mbox{2026-12-14}, n = 1 per configuration)]{Streaming correctness of the incremental path on GKE (\mbox{2026-12-14}, n = 1 per configuration).}\label{tab:5.3}\\
+\toprule
+\bfseries Check & \bfseries 2 Workers, Max Rate & \bfseries 1 Worker, Max Rate & \bfseries 2 Workers, Max Rate + Worker Kill & \bfseries 2 Workers, Paced \\
+\midrule
+\endfirsthead
+\multicolumn{5}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Check & \bfseries 2 Workers, Max Rate & \bfseries 1 Worker, Max Rate & \bfseries 2 Workers, Max Rate + Worker Kill & \bfseries 2 Workers, Paced \\
+\midrule
+\endhead
+\midrule
+\multicolumn{5}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Stream start offsets = handoff record (9 partitions) & equal & equal & equal & equal \\
+Final Kafka lag; slot ledger & 0; 48 consumed + 24 historical & same & same & same \\
+Stream micro-batches (rows) & 0 / 79,534 / 15,237 & 1,817 / 92,954 & 0 / 82,534 / 12,237 & 0 / 22,906 / 47,112 / 24,753 \\
+\textbf{Accepted Silver rows} & \textbf{94,771} & \textbf{94,771} & \textbf{94,771} & \textbf{94,771} \\
+Spark input rows (summed) & 284,313 & 284,313 & \textbf{295,873} & 284,313 \\
+Final Gold row counts (clock 15:00, 0 pending) & occ 1,634,469 · evidence 1,509,450 · cells\_distinct 209,360 · cells\_event\_coords 26,193 · cells\_event\_counts 4,038 · windows 1,690,070 · baselines 1,043,250 · bursts 1,043,250 & identical & identical & identical \\
+\end{xltabular}
+}
+
+The runs took different routes to the same state: 2–4 stream batches, 1–3 Gold publications, 1 or 2 workers, two rates, with and without a fault. Their identical results show that the output \textbf{does not depend on batch boundaries, topology, input rate or the injected fault}. Two limits apply:
+
+\begin{itemize}
+\item \textbf{Content hashes.} The five quarter tables have equal content hashes. The endpoint tables' hashes differ by construction, because they include each run's publication ID, and a digest excluding that ID was not computed.
+\item \textbf{Equality is between runs}, not against an independent oracle.
+\end{itemize}
+
+\textbf{The publish/accept gap is exact.} Of 94,775 parsed rows, exactly four GKG rows were invalid UTF-8 (one in slot 13:30, three in slot 14:15). They were recorded in the publication markers and never written to Kafka. The Kafka offset deltas confirm the total independently:
+
+18,316 events + 36,743 GKG + 39,712 mentions = \textbf{94,771 messages}.
+
+This is the Tier 1 accounting contract (\S\ref{sec:3.2}) working live.
+
+\section{Fault Tolerance and Recovery Experiments}\label{sec:5.4}
+
+The coursework requires killing a stream worker or consumer under load and quantifying loss, duplicates, checkpoint and offset behavior, and recovery time. Our test reused the 2-worker, maximum-rate configuration. Once stream batch 0 had committed, it deleted the pod of Spark worker 1, which hosted one executor of each application, while batch 1 was in flight and the feeder was still publishing.
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.611\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=1.389\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Recovery timeline]{Recovery timeline. No Job failed, no other pod restarted, and no manual action was taken.}\label{tab:5.4}\\
+\toprule
+\bfseries Since Kill & \bfseries Event (GKE, \mbox{2026-12-14}) \\
+\midrule
+\endfirsthead
+\multicolumn{2}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Since Kill & \bfseries Event (GKE, \mbox{2026-12-14}) \\
+\midrule
+\endhead
+\midrule
+\multicolumn{2}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+−7 s & Stream batch 0 committed; batch 1 in flight \\
+\textbf{0} & \textbf{Worker pod deleted} \\
++1.4 s & Both applications report the lost executor \\
++16.3 s & Replacement pod Ready \\
+\textbf{+18.9 s} & New worker registered in the Spark master \\
++5 min 13 s & Batch 1 committed \textbf{once} (82,534 rows; 318 s vs. 276 s in the baseline) \\
++12 min 31 s & First Gold publication after recovery (clock 14:30) \\
+\textbf{+15 min 57 s} & \textbf{Converged:} Gold clock 15:00, 0 pending \\
+\end{xltabular}
+}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.759\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.205\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.036\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Failure-and-recovery results on GKE]{Failure-and-recovery results on GKE. The stream-driver (consumer) kill and the publisher interruption were exercised only locally, where 4 hard-kill points of the stream converged and a restart with different starting offsets is refused.}\label{tab:5.5}\\
+\toprule
+\bfseries Dimension & \bfseries Worker-Pod Kill (injected) & \bfseries Gold-Driver Crash (real incident, not injected) \\
+\midrule
+\endfirsthead
+\multicolumn{3}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Dimension & \bfseries Worker-Pod Kill (injected) & \bfseries Gold-Driver Crash (real incident, not injected) \\
+\midrule
+\endhead
+\midrule
+\multicolumn{3}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Lost records & \textbf{0}: 94,771 Silver rows, 48/48 consumed; all 8 Gold tables at the baseline's row counts & 0 visible: the frozen plan was re-executed \\
+Duplicate records & \textbf{0 in the output.} Input was re-read: 295,873 vs. 284,313 Spark input rows (\textbf{+11,560}) & None: one publication for its clock \\
+Checkpoint restoration & Not needed: the driver survived; batch IDs stayed contiguous and batch 1 committed once & Not applicable: state is the Gold head and the plan row \\
+Offset behavior & Final lag 0 on all 9 partitions; no batch skipped or committed twice & Not applicable: does not read Kafka \\
+Recovery time & Worker back at \textbf{+18.9 s}; last slot → final Gold 16 min 03 s vs. 15 min 12 s (\textbf{+51 s}) & 148 s from failure to restart, including a manual fix; 300 s from restart to publication \\
+\end{xltabular}
+}
+
+\textbf{Interpretation.} Spark absorbed the kill below the application's own recovery protocol: Kubernetes replaced the pod, the worker re-registered, and Spark re-ran the lost tasks. The 11,560 extra input rows are the visible trace of that re-execution, and the contracts of Chapter 3 kept it out of the output.
+
+The +51 s is partly workload rather than fault: this run's feeder spread its slots over 91 s instead of 84 s, and batch 1 received 3,000 more rows than in the baseline.
+
+\textbf{Hardening lessons from the cloud runs.}
+
+\begin{enumerate}
+\item \textbf{Memory is bounded by data layout, not heap size.} A cloud Silver run failed with an executor \texttt{OutOfMemoryError} while scratch use was low. Sixteen oversized reader partitions each unrolled 0.4–1.7 GB onto a 3 GiB heap.
+\begin{itemize}
+\item \emph{Fix:} reader groups of at most 16 MiB and disk-only caching cut unrolls from 55–60 to 0 and the heap peak by 570–600 MiB, with identical Silver digests. Later, 16 MiB Parquet row groups and disk-only checkpoints did the same for oracle validation.
+\item \emph{Result:} every later cloud run completed its Silver stage with 0 OOMs.
+\end{itemize}
+\item \textbf{Fail closed, then resume the exact plan.} In the first live run, both concurrent drivers matched one shared Kubernetes Service, so executors fetched broadcast blocks from the wrong driver and the Gold driver crashed.
+\begin{itemize}
+\item \emph{Fix:} only the stream keeps the Service label; every other driver advertises its pod IP.
+\item \emph{Recovery:} the restarted driver found its plan frozen but the Gold head not yet swapped. It re-executed \textbf{the same frozen plan}, with the same pinned snapshots, clock and presence object, and published with \texttt{resumed: true}. No partial Gold publication was ever visible.
+\item \emph{Fail-closed state:} the stream's unfinished Silver operation stayed fail-closed and blocked later writes until an operator intervened. All four later runs ran both drivers concurrently without a broadcast failure.
+\end{itemize}
+\end{enumerate}
+
+\section{Processing-Semantics Statement}\label{sec:5.5}
+
+We \textbf{do not claim end-to-end exactly-once processing merely because checkpointing is enabled.}
+
+\begin{itemize}
+\item \textbf{Execution is at-least-once.} Records and whole micro-batches can run more than once, as the +11,560 re-read rows show.
+\item \textbf{The observable state was effectively-once from Kafka to Gold.} Five mechanisms make re-execution harmless:
+\begin{itemize}
+\item deterministic \texttt{row\_\allowbreak{}id}s;
+\item atomic Iceberg commits;
+\item the content-verified slot ledger;
+\item stage receipts;
+\item frozen Gold plans.
+\end{itemize}
+\end{itemize}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.620\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.120\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.260\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Designed versus observed processing semantics]{Designed versus observed processing semantics. The effectively-once observation rests on one worker kill and one driver crash (n = 1 each).}\label{tab:5.6}\\
+\toprule
+\bfseries Boundary & \bfseries Designed Guarantee & \bfseries Observed on GKE \\
+\midrule
+\endfirsthead
+\multicolumn{3}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Boundary & \bfseries Designed Guarantee & \bfseries Observed on GKE \\
+\midrule
+\endhead
+\midrule
+\multicolumn{3}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Source → Kafka & At-least-once across restarts; idempotent within a session; marker after flush & No publisher failure injected. 48/48 versions published and consumed; 4 parser rejects kept in markers, so Kafka carried exactly the 94,771 accepted rows \\
+Kafka → Silver & At-least-once execution; effectively-once Silver via \texttt{row\_\allowbreak{}id}, receipts and the consumed proof & Lag 0 and identical totals in all runs. Worker kill: input re-read, output identical, batch committed once \\
+Silver → Gold & Effectively-once per endpoint via recomputation and logical-digest receipts & Gold-driver crash: frozen plan resumed, one publication, no partial head. Identical Gold row counts across 4 runs with 1–3 publications each \\
+Gold → serving & Atomic per-endpoint release gating & Not observed: release-gated serving is not built (\S\ref{sec:7.1}) \\
+\end{xltabular}
+}

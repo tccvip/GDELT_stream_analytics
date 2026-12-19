@@ -1,0 +1,162 @@
+% Generated from FINAL_REPORT_CONCISE.md; edit the Markdown or this file consistently.
+\chapter{Problem Framing, Requirements, and GDELT Empirical Profile}\label{ch:1}
+
+\section{Business Question and Interpretive Boundaries}\label{sec:1.1}
+
+Media analysts need to tell a \textbf{genuine surge in attention} apart from routine fluctuation in publication volume. The coursework asks how a distributed streaming platform can find emerging events and shifts in news attention with low latency and correct recovery. Our operational question is: \textbf{``Which topics increased most strongly in the latest window relative to historical behavior?''}
+
+Two boundaries frame every result:
+
+\begin{itemize}
+\item \textbf{Attention is not severity.} Syndication, machine translation and extraction artifacts can all create spurious bursts.
+\item \textbf{There are no ground-truth event labels.} We therefore evaluate the \emph{numerical correctness} of each metric against an independent reference oracle, not detection precision or recall.
+\end{itemize}
+
+\section{Four-Axis Requirements Framework}\label{sec:1.2}
+
+The assignment suggests a reference stack but does not mandate it. We fixed four requirement axes first and judged every technology choice against them.
+
+\begin{figure}[htbp]
+\centering
+\begin{adjustbox}{max width=\linewidth, max totalheight=0.78\textheight}
+\input{figures/fig-1-1.tex}
+\end{adjustbox}
+\caption[The four requirement axes and their architectural consequences]{The four requirement axes and their architectural consequences.}\label{fig:1.1}
+\end{figure}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.695\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.173\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.131\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Requirement axes and their design consequences]{Requirement axes and their design consequences.}\label{tab:1.1}\\
+\toprule
+\bfseries Axis & \bfseries Requirement & \bfseries Design Consequence \\
+\midrule
+\endfirsthead
+\multicolumn{3}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Axis & \bfseries Requirement & \bfseries Design Consequence \\
+\midrule
+\endhead
+\midrule
+\multicolumn{3}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+\textbf{1. Freshness} & Source-ready-to-dashboard latency, p95 ≤ 120 s, per window width. This is a project objective; the coursework sets no numeric SLA & 120 s is 7.5× shorter than GDELT's 15-minute slot interval, so per-update work must scale with new slots, not accumulated history \\
+\textbf{2. 28-day baseline} & Compare endpoint \texttt{T} with same-width windows at \texttt{T − k·24h}, \texttt{k =\allowbreak{} 1…28}. Ranking needs ≥ 7 valid prior windows, \texttt{x ≥ 10} and excess ≥ 5. No future leakage & A full 24 h baseline needs 29 days of data, about 39.6 GB compressed (estimated). History must live in durable object storage, not in broker retention \\
+\textbf{3. Exact sliding queries} & Half-open windows \texttt{[T − W,\allowbreak{} T)}, \texttt{W ∈ \{15 min,\allowbreak{} 1 h,\allowbreak{} 24 h\}}, sliding every 15 minutes; \textbf{exact} distinct counts & Distinct counts are not additive over time (\S\ref{sec:4.2}). Per-quarter membership must be stored and affected windows recomputed; approximate sketches were rejected \\
+\textbf{4. Reproducible recovery} & Bronze keeps source bytes verbatim. Killing a worker or consumer must be quantified for loss, duplicates, checkpoints, offsets and recovery time. No exactly-once claim from checkpointing alone. Late data enters as corrections & Deterministic identities, commit receipts, durable checkpoints and a periodic reference oracle \\
+\end{xltabular}
+}
+
+\textbf{Governing principle.} Correctness is never traded for speed. An optimization is accepted only with all three of:
+
+\begin{enumerate}
+\item oracle equivalence;
+\item a map of where any displaced guarantee now lives;
+\item before/after measurements on identical real data.
+\end{enumerate}
+
+\section{GDELT 2.0 Profile and Empirical Anomalies}\label{sec:1.3}
+
+The coursework requires Events; Mentions and the Global Knowledge Graph (GKG) are optional. We use all three, because the theme, burst and media-attention metrics depend on GKG and Mentions.
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.659\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.224\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.616\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=1.660\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.841\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[GDELT 2.0 datasets]{GDELT 2.0 datasets. Each has an English (main) and a machine-translated (translingual) feed. The six feeds each publish one ZIP-compressed TSV every 15 minutes, which together form one \textbf{slot}.}\label{tab:1.2}\\
+\toprule
+\bfseries Dataset & \bfseries Content & \bfseries Columns & \bfseries Canonical Key & \bfseries Event Time \\
+\midrule
+\endfirsthead
+\multicolumn{5}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Dataset & \bfseries Content & \bfseries Columns & \bfseries Canonical Key & \bfseries Event Time \\
+\midrule
+\endhead
+\midrule
+\multicolumn{5}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Events & Machine-extracted events (actors, actions, locations) & 61 & \texttt{GLOBALEVENTID} & \texttt{DATEADDED} \\
+Mentions & Event-to-article links & 16 & Fingerprint of all typed fields & Mention timestamp \\
+GKG 2.1 & Document themes, persons, organizations, locations & 27 & \texttt{(GKGRECORDID,\allowbreak{} collection,\allowbreak{} DocumentIdentifier)} & \texttt{V2.\allowbreak{}1DATE} \\
+\end{xltabular}
+}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=1.298\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.682\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=1.247\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=0.773\hsize\linewidth=\hsize\raggedleft\arraybackslash}X@{}}
+\caption[Measured compressed volume of the two-day cloud window (\mbox{2026-12-10} → 12-12 UTC): 14.21 MB per slot]{Measured compressed volume of the two-day cloud window (\mbox{2026-12-10} → 12-12 UTC): 14.21 MB per slot.}\label{tab:1.3}\\
+\toprule
+\bfseries Feed & \bfseries Files & \bfseries Compressed MB & \bfseries Share \\
+\midrule
+\endfirsthead
+\multicolumn{4}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Feed & \bfseries Files & \bfseries Compressed MB & \bfseries Share \\
+\midrule
+\endhead
+\midrule
+\multicolumn{4}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Events main / translingual & 192 / 192 & 14.5 / 11.4 & 0.53\% / 0.42\% \\
+Mentions main / translingual & 192 / 192 & 19.4 / 15.1 & 0.71\% / 0.55\% \\
+GKG main / translingual & 192 / 192 & 903.8 / 1,764.4 & 33.12\% / 64.66\% \\
+\textbf{Total (2 days, 192 slots)} & \textbf{1,152} & \textbf{2,728.66 (2,728,659,131 B)} & \textbf{100\%} \\
+\end{xltabular}
+}
+
+\textbf{GKG dominates.} GKG holds about 97.8\% of compressed bytes, and its translingual feed alone is 1.95× the main feed. Uncompressed, the two days measure 8.749 GB (3.21×). Each GKG document also emits many labels, so (label, document) pairs far outnumber documents.
+
+\textbf{Three empirical anomalies shaped our data contracts.} They come from a 32-slot audit:
+
+\begin{itemize}
+\item \textbf{Silent ID collisions.} Translingual \texttt{GKGRECORDID} serial numbers reset after about 2,870 records, producing \textbf{4,341 reused IDs}. Keyed on that ID alone, 8.3\% of GKG documents would silently vanish. This motivated the composite GKG key (\S\ref{sec:3.4}).
+\item \textbf{Malformed rows.} Translingual GKG contained 44 \texttt{INVALID\_\allowbreak{}UTF8} and 90 \texttt{INVALID\_\allowbreak{}COLUMN\_\allowbreak{}COUNT} rows in 8 of 32 files. A pipeline that skips such lines cannot tell a rejected row from a lost one. This motivated exact source-row accounting (\S\ref{sec:3.2}).
+\item \textbf{Clean keys elsewhere.} Events had 0 key collisions in 61,274 records; Mentions had only exact duplicates (6 of 130,621). The identity problem is specific to GKG.
+\end{itemize}
+
+\section{Workload Sizing and Scope}\label{sec:1.4}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=1.593\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.718\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=0.673\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=1.015\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Compressed volume targets mapped to slots and days, at the measured two-day density of 14.21 MB per slot]{Compressed volume targets mapped to slots and days, at the measured two-day density of 14.21 MB per slot. Measured uncompressed sizes: 8.749 GB (2 days) and 35.545 GB (9 days), a 3.21× expansion (Table~\ref{tab:3.6}).}\label{tab:1.4}\\
+\toprule
+\bfseries Compressed Volume & \bfseries Slots & \bfseries GDELT Days & \bfseries Status \\
+\midrule
+\endfirsthead
+\multicolumn{4}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Compressed Volume & \bfseries Slots & \bfseries GDELT Days & \bfseries Status \\
+\midrule
+\endhead
+\midrule
+\multicolumn{4}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+2.73 GB (oracle-verified cloud set) & 192 & 2 & Measured \\
+11.07 GB (largest processed corpus, 9-day bootstrap) & 864 & 9 & Measured \\
+20 GB & ≈ 1,407 & ≈ 14.7 & Estimated \\
+≈ 39.6 GB (full 28-day baseline for 24 h windows) & 2,784 & 29 & Estimated \\
+100 GB & ≈ 7,037 & ≈ 73.3 & Estimated \\
+\end{xltabular}
+}
+
+The coursework asks for about 20–100 GB processed where feasible, and our requirements ask for compressed and expanded input to be reported separately. Our largest processed corpus, the 9-day bootstrap, measures differently on the two bases:
+
+\begin{itemize}
+\item \textbf{Compressed ZIP archives:} 11.07 GB, which is 55\% of the 20 GB lower bound.
+\item \textbf{Uncompressed TSV:} 35.55 GB (3.21× expansion), all of which Spark decompressed and parsed row by row. On this expanded basis the processed workload lies within the 20–100 GB range.
+\end{itemize}
+
+We do not claim to have reached 20 GB compressed. The 9-day run passed every integrity check but has no oracle comparison. Measured constraints, not preference, kept the compressed corpus at this size:
+
+\begin{itemize}
+\item \textbf{Scratch.} Early 2-day attempts were evicted at \texttt{8 Gi} and again at \texttt{20 Gi}, and the 9-day run reached about 14 GiB of \texttt{20 Gi} scratch with both CPUs saturated.
+\item \textbf{Quota.} The GKE trial quota allows two \texttt{e2-\allowbreak{}standard-\allowbreak{}4} nodes, or 4 executor cores in total.
+\item \textbf{Compute.} Processing 20–100 GB in 120 s would need an estimated 140–700 vCPU.
+\end{itemize}
+
+Volume was never inflated by duplicating files or shifting timestamps.

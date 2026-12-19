@@ -1,0 +1,21 @@
+\begin{tikzpicture}
+\tikzset{cell/.style={box=2.5cm, font=\scriptsize, minimum height=7mm}}
+\node[cell] (Q0) at (0,0) {[T−24h, T−23h45m)};
+\node[font=\scriptsize, text=slate] (DOTS) at (3.1,0) {… 92 cells …};
+\node[cell] (Q93) at (6.2,0) {[T−1h, T−45m)};
+\node[cell] (Q94) at (9.2,0) {[T−45m, T−30m)};
+\node[cell] (Q95) at (12.2,0) {[T−30m, T−15m)};
+\node[cell] (Q96) at (15.2,0) {[T−15m, T)};
+\draw[link, draw=gray!60] (Q0) -- (DOTS) -- (Q93) -- (Q94) -- (Q95) -- (Q96);
+\node[grptitle, anchor=south west] (T) at ($(Q0.north west)+(0,0.12)$) {Quarter-hour cells (UTC)};
+\begin{scope}[on background layer]
+\node[grp, fit=(T)(Q0)(Q96)] {};
+\end{scope}
+\node[box=3.0cm, fill=storefill] (W24) at (0,-3.0) {\textbf{24h window} [T−24h, T)\\96 cells};
+\node[box=3.0cm, fill=storefill] (W60) at (10.7,-3.0) {\textbf{1h window} [T−1h, T)\\4 cells};
+\node[box=3.0cm, fill=storefill] (W15) at (15.2,-3.0) {\textbf{15m window} [T−15m, T)\\1 cell};
+\draw[arr] (Q96) -- (W15);
+\foreach \q in {Q93, Q94, Q95, Q96} \draw[arr] (\q.south) -- (W60.north);
+\draw[arr] (Q0) -- (W24);
+\draw[arr] (Q96.east) -- ++(1.4,0) |- ($(W24.south)+(0,-0.7)$) -- (W24.south);
+\end{tikzpicture}

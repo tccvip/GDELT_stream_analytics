@@ -1,0 +1,7 @@
+\begin{tikzpicture}
+\node[box=3.6cm, fill=storefill] (Q) at (0,0) {\textbf{All 5 quarter tables}\\always 96 quarters/day};
+\node[box=4.4cm] (NAT) at (6.4,1.2) {\textbf{Bootstrap: natural cadence}\\15m ×96 · 1h ×24 · 24h ×1\\= 121 endpoints/day};
+\node[box=4.4cm] (FULL) at (6.4,-1.2) {\textbf{Live: full cadence}\\15m + 1h + 24h every 15 min\\= 288 endpoints/day};
+\draw[arr] (Q.east) -- (NAT.west);
+\draw[arr] (Q.east) -- (FULL.west);
+\end{tikzpicture}

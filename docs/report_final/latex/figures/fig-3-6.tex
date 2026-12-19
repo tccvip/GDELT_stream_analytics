@@ -1,0 +1,13 @@
+\begin{tikzpicture}
+\node[store=3.4cm] (BR) at (0,0) {\textbf{Bronze}\\GCS: create-only ZIPs + manifests\\immutable raw evidence};
+\node[store=3.6cm] (SI) at (5.8,0) {\textbf{Silver}\\Iceberg (Parquet, merge-on-read)\\thin observations · quarantine\\canonical events · mentions · gkg};
+\node[store=3.6cm] (GO) at (11.6,0) {\textbf{Gold}\\Iceberg (Parquet)\\quarter cells · occ · evidence\\sparse windows · baselines · bursts};
+\node[store=3.6cm, dashed] (SV) at (17.4,0) {\textbf{Serving (Designed)}\\ClickHouse per-endpoint revisions\\releases · released views};
+\node[box=5.0cm] (CT) at (8.7,-4.4) {\textbf{Control plane}\\PostgreSQL: catalog · slot ledger\\operations · single canonical owner};
+\draw[arr] (BR) -- node[elabel, above, text width=1.8cm] {normalize \&\\account} (SI);
+\draw[arr] (SI) -- node[elabel, above, text width=1.8cm] {quarter cells \& gap assembly} (GO);
+\draw[arr] (GO) -- node[elabel, above, text width=1.8cm] {revision export \& release row} (SV);
+\draw[darr] (CT) -- node[elabel, text width=2.6cm] {atomic snapshots · ledger · receipts} (SI);
+\draw[darr] (CT) -- node[elabel, text width=2.4cm] {generations · logical digests} (GO);
+\draw[darr] (CT.west) -| node[elabel, pos=0.3, below, text width=3.2cm] {source manifests · slot states} (BR.south);
+\end{tikzpicture}

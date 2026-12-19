@@ -1,0 +1,32 @@
+% Values (seconds) from Table 6.2 Kafka->Gold lag: first and last replayed slot (grouped bars).
+\begin{tikzpicture}
+\begin{axis}[
+  ybar=2pt, bar width=26pt,
+  width=14cm, height=7.2cm,
+  ymin=0, ymax=1300, ytick={0,200,400,600,800,1000,1200},
+  ylabel={Kafka publish $\rightarrow$ Gold latency (s)},
+  symbolic x coords={r2max,r1max,r2kill,r2paced},
+  xtick=data,
+  xticklabels={{2 workers,\\max rate},{1 worker,\\max rate},{2 workers,\\max rate + kill},{2 workers,\\paced}},
+  xticklabel style={align=center, font=\footnotesize},
+  yticklabel style={font=\footnotesize},
+  ylabel style={font=\footnotesize},
+  enlarge x limits=0.18,
+  ymajorgrids, grid style={gray!20},
+  axis lines*=left,
+  legend style={font=\footnotesize, draw=none, fill=none, at={(0.5,1.02)}, anchor=south, legend columns=3, /tikz/every even column/.append style={column sep=10pt}},
+  legend cell align=left,
+]
+\addplot[area legend, fill=accent!45, draw=accent,
+  nodes near coords, every node near coord/.append style={font=\scriptsize, color=accent}]
+  coordinates {(r2max,794) (r1max,1162) (r2kill,848) (r2paced,665)};
+\addlegendentry{First slot}
+\addplot[area legend, fill=slate!55, draw=slate,
+  nodes near coords, every node near coord/.append style={font=\scriptsize, color=slate}]
+  coordinates {(r2max,912) (r1max,1092) (r2kill,963) (r2paced,697)};
+\addlegendentry{Last slot}
+\addlegendimage{line legend, dashed, thick, color=green!45!black}
+\addlegendentry{120 s objective (whole path)}
+\draw[dashed, thick, color=green!45!black] ({rel axis cs:0,0}|-{axis cs:r2max,120}) -- ({rel axis cs:1,0}|-{axis cs:r2max,120});
+\end{axis}
+\end{tikzpicture}

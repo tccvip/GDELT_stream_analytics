@@ -1,0 +1,31 @@
+\begin{tikzpicture}
+\node[actor=2.90cm] (ING) at (0.00,0) {Ingestion};
+\node[actor=2.90cm] (BR) at (3.70,0) {GCS Bronze};
+\node[actor=2.90cm] (BS) at (7.40,0) {Historical bootstrap\\(Spark batch)};
+\node[actor=2.90cm] (PG) at (11.90,0) {PostgreSQL\\slot ledger};
+\node[actor=2.90cm] (K) at (15.60,0) {Kafka};
+\node[actor=2.90cm] (SS) at (19.30,0) {Structured Streaming\\+ Gold driver};
+\begin{scope}[on background layer]
+\draw[life] (ING.south) -- (0.00,-12.94);
+\draw[life] (BR.south) -- (3.70,-12.94);
+\draw[life] (BS.south) -- (7.40,-12.94);
+\draw[life] (PG.south) -- (11.90,-12.94);
+\draw[life] (K.south) -- (15.60,-12.94);
+\draw[life] (SS.south) -- (19.30,-12.94);
+\end{scope}
+\node[note=6.20cm, anchor=north] at (9.65,-1.00) {Fix watermark W; streaming is stopped};
+\node[frametag] at (-1.10,-1.87) {par};
+\node[framecond] at (-0.31,-1.87) {[Bootstrap over [start, W)]};
+\draw[msg] (7.40,-3.34) -- node[mlabel=3.30cm] {\textbf{1}\enspace Read frozen Bronze inventory (< W)} (3.70,-3.34);
+\draw[msg] (7.40,-5.11) -- node[mlabel=4.10cm] {\textbf{2}\enspace Commit Silver \& Gold (natural cadence)\\mark slots < W HISTORICAL\_COMMITTED} (11.90,-5.11);
+\draw[frame, dashed] (-1.10,-5.41) -- (13.00,-5.41);
+\node[frametag] at (-1.10,-5.41) {and};
+\node[framecond] at (-0.31,-5.41) {[Ingestion continues for slots ≥ W]};
+\draw[msg] (0.00,-6.88) -- node[mlabel=3.30cm] {\textbf{3}\enspace Acquire slots ≥ W into Bronze only} (3.70,-6.88);
+\draw[frame] (-1.10,-1.87) rectangle (13.00,-7.28);
+\draw[msg] (7.40,-8.40) -- node[mlabel=4.10cm] {\textbf{4}\enspace Release canonical owner after validation} (11.90,-8.40);
+\draw[msg] (11.90,-8.90) -- ++(0.45,0) -- ++(0,-0.4) -- ++(-0.45,0);
+\node[selflabel=2.90cm] at (12.45,-9.10) {\textbf{5}\enspace Create handoff record: W + per-partition Kafka end offsets};
+\draw[msg] (0.00,-10.67) -- node[mlabel=15.20cm] {\textbf{6}\enspace Publish slots ≥ W in slot order + markers} (15.60,-10.67);
+\draw[msg] (19.30,-12.44) -- node[mlabel=3.30cm] {\textbf{7}\enspace Start from the handoff offsets (never earliest); full cadence from W} (15.60,-12.44);
+\end{tikzpicture}

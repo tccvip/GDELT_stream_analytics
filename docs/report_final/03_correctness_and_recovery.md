@@ -1,6 +1,6 @@
 # Chapter 5. Streaming Semantics, Correctness & Recovery
 
-> **Status:** Draft 1 (English, 2026-12-13), aligned with `00_outline_and_conventions.md` (Revision 2).
+> **Status:** Draft 3 (English, 2026-12-14: GKE incremental-path evidence for h-run2, h3, h4-fault and h6-paced), aligned with `00_outline_and_conventions.md` (Revision 2).
 > **Evaluation rubric mapping (`problem.md` §9):** This chapter carries **30%** of the coursework grade, divided into two separately assessed parts: **Part A — Streaming processing correctness (20%, §5.1–5.9)** and **Part B — Fault tolerance and recovery analysis (10%, §5.10–5.15)**.
 > **Conventions:** Value-type labels: **[M]** directly measured · **[D]** derived · **[E]** estimate · **[H]** hypothesis · **[NM]** not measured · **[TBD]** pending experiment. Main results use only evidence dated **2026-12-12 or later** (including 2026-12-13 verification records cited with explicit date and path). All timestamps are UTC; windows are half-open `[T − W, T)`.
 
@@ -226,20 +226,55 @@ On 2026-12-13, cloud bootstrap **attempt f** (`m6_2d_20261213f`, image `bprime-m
 
 *Table 5.5. Cloud bootstrap (attempt f) oracle reconciliation at the two-day watermark on GKE (2026-12-13). An additional per-end oracle check at `2026-12-10 01:30 UTC` (15m width: `14,872` windows, `9,915` baselines/bursts) also showed `0/0` differences before the owner stopped the 32-end sweep due to runtime (`1,983 s` per end). Source: `docs/verification/m6_bootstrap_qualification.md` §14 (2026-12-13).*
 
-| Scenario E Check | Scope | Expected | Measured Result |
-|---|---|---|---|
-| Incremental streaming Silver vs. full batch Silver rebuild | Identical real/synthetic corpus | `0/0` row differences across all 5 Silver tables | `[TBD]` |
-| Incremental streaming Gold vs. full batch Gold oracle | Identical endpoints (`15m`, `1h`, `24h`) | `0/0` integer/string/eligibility differences; doubles within tolerance | `[TBD]` |
+On 2026-12-13, cloud bootstrap **attempt g** (`m6_9d_20261213g`, same image and commit `da5315e` as attempt f, natural cadence, lean) completed over **nine days** (2026-12-03 00:00 → 2026-12-12 00:00 UTC; 864 slots, 5,184 source versions, 11,068,041,725 B compressed) in 9,704 s on GKE. Its integrity checks passed: Silver accounting for `5,184 / 5,184` versions (`7,640,918` rows = `7,639,644` accepted + `1,274` parser/type rejects), `0` duplicate canonical keys in events/mentions/gkg, all 8 Gold receipts verified, and Gold unchanged since its receipts [M] (`.local-data/m6-cloud-g/run/gdelt-m6g-bootstrap.log`, `M6_POST`). **The oracle was not run** (`reconcile_oracle = false` in the spec), so analytical parity at the 9-day scale is **not verified** [NM]; only attempt f carries a cloud oracle result (Table 5.5).
 
-*Table 5.6. Incremental-vs-full-rebuild equivalence (Scenario E, pending). Source: `docs/report/project_report.md` §5.2.*
-
-| GKE Streaming Correctness Check | Scope | Measured Result |
+| Scenario E / Handoff Check (local, 2026-12-14) | Scope | Measured Result [M] (local) |
 |---|---|---|
-| Kafka end-to-end delivery & `CONSUMED` ledger proof on GKE | Live / replayed slots on GKE | `[TBD]` |
-| Spark checkpoint & offset monotonicity across restarts on GKE | Driver restart under load | `[TBD]` |
-| Late-slot correction propagation on GKE (`Q*` → dependent baselines) | Injected late slot | `[TBD]` |
+| Incremental Silver vs. full rebuild (run5c, scenario E) | 10-slot synthetic fixture, Kafka + Structured Streaming | observations `443/443`, events `114/114`, mentions `230/230`, gkg `96/96`, typed-reject quarantine `1/1`: **`0/0`** rows only on either side; parser-reject identity sets equal (ADR-004 §6 transport difference handled explicitly) |
+| Incremental Gold vs. reference `Gold.compute` (run5c) | Same fixture, `m05-v1` and `m05-v2` | windows / baselines / bursts `833 / 90 / 90`: **`0` mismatches** under both policies |
+| Changed quarters `Q*` per batch vs. independent full-snapshot diff (run5c) | 18 batches | **`0` mismatches** |
+| Full incremental suite A–F (run5c; regression run5d on the handoff code) | Scenarios A, B, C, D, E, F | **`42/42`** (run5c, 854 s); **`42/42`** again on the changed code (run5d, 777 s) |
+| Bootstrap-to-stream handoff harness (run2) | Natural bootstrap over `[00:00, W = 02:00)` + stream after `W`, vs. one reference bootstrap over `[00:00, 03:00)` with `full_cadence_from = W` | **`27/27`**: Silver observations `540`, events `138`, mentions `278`, gkg `121`, `0` rows only on either side; all 8 Gold tables `0` rows only on either side with `generation_id` excluded (occ `1,407` … windows `2,357`); stream never reads pre-`W` offsets; publishing a post-`W` source before the handoff record is refused (`HandoffRequired`) |
 
-*Table 5.7. Streaming correctness verification on GKE (pending). Source: `docs/report/project_report.md` §5.2.*
+*Table 5.6. Incremental-vs-full-rebuild equivalence (scenario E) and bootstrap-to-stream handoff parity, local qualification (2026-12-14). Scope: synthetic fixtures; the Gold comparison in scenario E uses the reference `Gold.compute`, the handoff harness compares Gold-core heads. Source: `docs/verification/m3_local_incremental_qualification.md` (run5c); `docs/verification/m6_local_handoff_qualification.md` (run2, run5d).*
+
+The first GKE executions of the incremental path (2026-12-14, Chapter 7 §7.10) replayed **8 real slots** (2026-12-11 13:00–15:00 UTC, `48` source versions, `94,775` parsed records, `148.6 MB` compressed) through Kafka after a 4-slot bootstrap with `W = 13:00`. Four complete runs exist. All of them use the same code, input and handoff procedure, each in fresh namespaces: **h-run2** (2 workers, maximum feeder rate), **h3** (1 worker, maximum rate), **h4-fault** (2 workers, maximum rate, worker pod killed; §5.14) and **h6-paced** (2 workers, 1 slot/min).
+
+| GKE Streaming Correctness Check (2026-12-14) | h-run2 [M] | h3 [M] | h4-fault [M] | h6-paced [M] | Assessment |
+|---|---|---|---|---|---|
+| Stream `starting_offsets` = offsets in the run's `handoff:<ledger>` record (9 partitions) | equal | equal | equal | equal | Pass (all) |
+| Final Kafka lag (9 partitions) | `0` | `0` | `0` | `0` | Pass (all) |
+| Slot ledger | `48 CONSUMED`, `24 HISTORICAL_COMMITTED`, `0` other | same | same | same | Pass (all) |
+| Stream micro-batches (rows) | 3: `0` / `79,534` / `15,237` | 2: `1,817` / `92,954` | 3: `0` / `82,534` / `12,237` | 4: `0` / `22,906` / `47,112` / `24,753` | Different decompositions |
+| **Accepted Silver rows** | **`94,771`** | **`94,771`** | **`94,771`** | **`94,771`** | Identical; `0` quarantined in the live batches |
+| Kafka messages between handoff and final end offsets | `18,316` events + `36,743` gkg + `39,712` mentions = **`94,771`** [D] | — | — | — | Equals accepted rows |
+| Spark `numInputRows`, summed over batches | `284,313` | `284,313` | **`295,873`** | `284,313` | Fault-free runs read exactly `3 ×` the messages [D]; h4 read `11,560` more (§5.14) |
+| Final Gold head (clock `15:00`, `0` pending): row counts in all 8 tables | occ `1,634,469`; evidence `1,509,450`; cells_distinct `209,360`; cells_event_coords `26,193`; cells_event_counts `4,038`; windows `1,690,070`; baselines / bursts `1,043,250` | identical | identical | identical | Pass (all) |
+| Gold content hashes (multiset SHA-256) | — | equal to h-run2 for occ, evidence, cells_distinct, cells_event_coords, cells_event_counts | same | same | Expected: windows/baselines/bursts hashes include the per-run `generation_id` by design (`storage/gold.py`, `multiset_lanes`; `m6_local_handoff_qualification.md` group G). Digests without `generation_id` were **not** computed for the GKE runs [NM] |
+| Bootstrap (same 4 slots; run1 also) | Silver `44,052` accepted + `28` `INVALID_UTF8`; all validation checks pass | same | same | same | Identical counts and quarter/evidence/occ hashes in all five bootstraps |
+| Worker-pod kill during a batch | — | — | no loss, no duplicate output (§5.14) | — | Pass (n = 1) |
+| Checkpoint & offset behavior across a stream-driver restart | Not run on GKE [NM] | | | | Local only (Table 5.9; `offsets1`) |
+| Late-slot correction propagation on GKE | Not run [NM] | | | | Local only (scenario C: out-of-order and delayed sources, run5c) |
+
+*Table 5.7. Streaming correctness of the incremental path on GKE (2026-12-14). Source: `.local-data/m6-cloud-h/run/99-all-runs-summary.md`; per-run `M6H_HANDOFF`, `M6H_STREAM_CONFIG`, `M6H_STREAM_STATUS`, `M6H_FEEDER` and `M6_POST` records and `70-gold-manifest-1500.json` in `run/run2/`, `run/h3/`, `run/h4/`, `run/h6/`.*
+
+**The publish/accept gap (`94,775` vs. `94,771`) is explained.** The feeder's `records` value is the publication
+markers' `expected_records`, which counts every parsed row. Four gkg rows were rejected by the parser as
+`INVALID_UTF8`: slot `20261211133000` row 2699, and slot `20261211141500` rows 2881, 2919 and 3049 (marker counts
+`total 3403, accepted 3400, rejected 3`). They are recorded in `m04.slot_ledger.marker.rejected` and were never
+written to Kafka. Per dataset, events `18,316 = 18,316`, mentions `39,712 = 39,712`, and gkg `36,747` parsed → `36,743`
+accepted (`99-all-runs-summary.md`). The Kafka offset deltas confirm this independently: the topics carried
+exactly `94,771` messages after the handoff [D, from `M6H_HANDOFF` and the last `M6H_FEEDER.end_offsets`]. This is the
+documented ADR-004 §6 rule (the transport path keeps parser rejects in the markers and never quarantines them), and
+it is the same rejection class as the bootstrap's 28 `INVALID_UTF8` rows. **No record was lost.**
+
+The four runs reached the same final Gold state through four different batch and publication decompositions:
+2–4 stream batches and 1–3 Gold publications (clocks `13:30`/`14:30`/`15:00` in h6; `14:30`/`15:00` in h-run2 and h4;
+`15:00` alone in h3). They did so with 1 or 2 workers, at two input rates, and with and without a worker failure.
+Identical row counts in all eight tables, and identical content hashes for the five tables whose hash excludes
+`generation_id`, are evidence that the result is **independent of batch boundaries, topology, rate and the injected
+fault** [M]. The evidence has limits: 8 slots and one handoff per run, n = 1 per configuration, and **no oracle** on
+the GKE stream output. Equality is between incremental runs, not against an independent reference.
 
 | Thin-Silver Qualification Gate (ADR-010 / ADR-011) | Status (2026-12-13) | Evidence |
 |---|---|---|
@@ -313,6 +348,54 @@ flowchart LR
 
 *Table 5.9. Recovery evidence dated 2026-12-12. Source: `docs/report/project_report.md` §9.2.*
 
+### 5.12.1 Gold Driver Crash Recovery on GKE (run1, 2026-12-14)
+
+The first GKE run of the live path (run1) produced a real, unplanned Gold driver crash. It is reported as an
+**observed incident**, not as a controlled fault-injection experiment. Its cause was a deployment defect, not a kill.
+
+| Time (UTC) | Event [M] |
+|---|---|
+| `02:52:51` | Stream Job and Gold driver Job start; both pods carry the `gdelt.io/spark-driver` label selected by the shared `spark-driver` Service |
+| `02:53:46` | Replay feeder starts (8 slots) |
+| `02:57:56` | Stream batch 1 committed (`19,746` rows); batch 2 planned at `02:57:58` |
+| `02:58:43`–`02:58:48` | Executor tasks fail with `INTERNAL_ERROR_BROADCAST` (broadcast blocks fetched from the wrong driver through the shared Service). Gold driver: `Task 1 in stage 0.0 failed 4 times`; Job `BackoffLimitExceeded` |
+| — | Fix: only the stream Job keeps the Service label; every other driver advertises its pod IP (`spark.driver.host = POD_IP`) (`run1/driver.py.bak` vs. `failed-1-driver.py.bak`; `run1/job.py.bak`) |
+| `03:01:16` | Restarted Gold driver pod starts (process `started_at 03:01:46`) |
+| `03:06:16` | First tick: `state PUBLISHED`, **`resumed: true`**, `recovered: false`, clock `13:15`, 1 changed quarter, 1 pending, `tick_s 270.2` |
+| `03:19:00` | Driver stopped gracefully (Job `Complete`) |
+
+*Table 5.9a. Gold driver crash and recovery on GKE (run1). Source: `.local-data/m6-cloud-h/run/run1/` (`failed-1-gdelt-m6h-driver.log`, `failed-1-gdelt-m6h-driver.job.json`, `gdelt-m6h-driver.log`, `gdelt-m6h-driver.job.json`, `61-stop-watcher.log`, `62-stop-watcher.log`, `*.start.txt`).*
+
+`resumed: true` has a precise meaning in the code (`processing/streaming/gold_driver.py`, `tick`). A plan in state
+`PLANNED` existed **and** its `head_publication` equaled the current Gold head. The crashed process had therefore
+frozen its plan but had not swapped the Gold head. The restart re-executed **the same frozen plan**, with the same
+pinned snapshot vector, clock and presence object, and published it. No partial Gold publication became visible.
+Measured times: failure to restarted pod `03:01:16 − 02:58:48 = 148 s` (including manual diagnosis and the fix);
+restarted pod to first publication `300 s` [D]. Locally, the same resume path is qualified with injected kills both
+before and after the head swap (handoff harness group D, 27/27; Table 5.6).
+
+**What run1 does *not* show.** The stream was not recovered inside run1. Its batch-2 Silver operation stayed `RUNNING`
+with two of its table receipts (`observations`, `quarantine`). The system kept this state **fail-closed**: in h-run2 the
+next bootstrap was refused until an operator acted (Table 5.10). The operator **retired** the operation with a manual
+control-database update. This was not the qualified reconciliation path: `reconcile-operation` is qualified only for
+`silver-operation-v1` records, not for `bprime-silver` records (`docs/verification/m3_local_incremental_qualification.md`,
+Open item 2). Retirement was safe here because the operation belonged to run1's abandoned namespace
+(`m6s_4s_20261214h`), which h-run2 does not read. It is not a general recovery procedure.
+
+### 5.12.2 Owner and Operation Guards Under Operator Recovery (h-run2, 2026-12-14)
+
+The h-run2 bootstrap exercised the canonical-writer guards on GKE. Three attempts were refused before any Silver
+commit, with exactly the errors the design prescribes (Fig. 5.7, steps 2–4). The stale `canonical` owner left by
+run1 was refused twice ("not confirmed stopped") and released twice by the guarded procedure. run1's unfinished
+operation was refused once ("reconcile it first") and retired. Attempt 4 then **resumed from the durable stage
+`PREPARED`**, so the prepare stage was not repeated, and completed in `392.9 s` between the attempt's `started_at` and `finished_at` (`03:34:38` →
+`03:41:11`; stage timers: Spark startup `19.1 s`, Silver `215.6 s`, Gold `169.2 s`, validation `7.8 s`) [M]. The stage timers sum to
+more than the attempt's start-to-finish interval, so they are not disjoint sub-intervals of it. The same holds in every
+bootstrap record read for this draft and was not investigated. Its Silver and Gold receipts and row counts are
+identical to the independent run1, h3, h4 and h6 bootstraps of the same 4 slots (Table 5.7). Each refused attempt spent
+`58.6–61.3 s` in `bronze_to_silver` before the guard refused the commit. The guards therefore fire at commit time,
+not at process start. This cost is measured [M], and it is the price of the current placement of the check.
+
 ## 5.13 Observed Cloud Incidents and Fail-Closed Behavior
 
 During cloud bootstrap hardening on GKE (`2026-12-12` and `2026-12-13`), several genuine resource failures occurred. **These are reported strictly as observed operational incidents—not controlled fault-injection experiments.** Their analytical value is confirming **fail-closed behavior**: across worker evictions, executor heap OOMs, and operator kills, no partial Silver or Gold state was ever committed or exposed.
@@ -325,19 +408,53 @@ During cloud bootstrap hardening on GKE (`2026-12-12` and `2026-12-13`), several
 | **Attempt e** (`bprime-m6-20261213c`) | 2026-12-13 | Silver `COMPLETE` (`1,172 s`) and Gold `ACCEPTED` (`4,600 s`, `123.8 M` window rows), then validation hit executor heap OOM twice (wide `evidence` Parquet row group, then memory-first `localCheckpoint` in oracle) | Zero evictions (`scratch` peak `8.5 / 20 GiB`). Resolved via natural cadence (ADR-012), `16 MiB` `evidence` Parquet row groups, `DISK_ONLY` oracle checkpoints, and exploded-row drill-down comparison | `docs/verification/m6_bootstrap_qualification.md` §13 |
 | **Attempt f** (`bprime-m6-20261213d`) | 2026-12-13 | **Clean completion** in `6,305 s` (`0` OOMs, `0` evictions, `0` worker restarts; peak scratch `5.5 / 20 GiB`, worker anon memory `≤ 4.3 GiB`) | All integrity checks and watermark oracle passed (`0/0` differences, Table 5.5); cloud-qualified on the two-day dataset | `docs/verification/m6_bootstrap_qualification.md` §14 |
 
-*Table 5.10. Cloud bootstrap incident, diagnosis, and fail-closed recovery log on GKE (2026-12-12 and 2026-12-13). Source: `docs/report/project_report.md` §10; `docs/verification/m6_bootstrap_qualification.md` §12–14 (2026-12-13).*
+| **run1** (live path, `m6h-stream-20261214`) | 2026-12-14 | Two concurrent Spark drivers (stream and Gold driver) both carried the label of the shared `spark-driver` Service. At `02:58:43Z` executors failed with `INTERNAL_ERROR_BROADCAST: Failed to get broadcast_187_piece0`; the Gold driver Job reached its backoff limit (`02:58:48Z`). The stream stopped making progress after batch 1 (last status `02:57:57Z`, Kafka lag non-zero) | Gold driver: restarted with the fix and **resumed its frozen plan** (§5.12.1). Stream: its batch-2 Silver operation `61389794…` stayed `RUNNING` with receipts for `observations` and `quarantine` only; no further canonical work could start (fail-closed); run1 was abandoned and the operation retired by the operator before run2 | `.local-data/m6-cloud-h/run/run1/` (`failed-1-gdelt-m6h-driver.log`, `stream-status-final.json`, `operation-61389794-before-retire.json`) |
+| **h-run2** (bootstrap `m6_4s_20261214h2`) | 2026-12-14 | Bootstrap attempts 1–3 **refused** by guards: "Previous owner not confirmed stopped; inspect and release-owner explicitly" (attempts 1, 3) and "Another canonical operation is unfinished; reconcile it first" (attempt 2) | Two manual `canonical` owner releases (`03:27:42Z`, `03:33:59Z`) and one manual retirement of run1's operation (`03:31:33Z`). Attempt 4 resumed from stage `PREPARED` and completed (`COMPLETE`, all validation checks pass) | `.local-data/m6-cloud-h/run/run2/` (`40`–`46-*`, `gdelt-m6h-bootstrap.log`) |
+
+*Table 5.10. Cloud bootstrap and live-path incident, diagnosis, and fail-closed recovery log on GKE (2026-12-12 to 2026-12-14). Source: `docs/report/project_report.md` §10; `docs/verification/m6_bootstrap_qualification.md` §12–14 (2026-12-13).*
 
 ## 5.14 Coursework Failure-and-Recovery Experiment
 
-The mandatory coursework failure-and-recovery experiment (`problem.md` §6.4) requires terminating a running stream worker/consumer and the streaming driver on GKE under active Kafka load and quantifying all five recovery dimensions. Because the incremental streaming path (M3/M4) has not yet been deployed on GKE, Table 5.11 remains `[TBD]`:
+The mandatory coursework failure-and-recovery experiment (`problem.md` §6.4) requires terminating a running stream worker/consumer under active Kafka load and quantifying all five recovery dimensions. **h4-fault** (`.local-data/m6-cloud-h/fault.sh`) used the h-run2 configuration (2 workers, maximum feeder rate, fresh namespaces). It waited until stream batch 0 was committed, so that batch 1 was in flight while the feeder was still publishing. It then deleted pod `spark-workers-1`, which hosts one executor of each Spark application:
+
+| Time (UTC) | Since Kill | Event [M] | Source |
+|---|---:|---|---|
+| `04:44:52` | `−97.6 s` | Feeder publishes the first slot | feeder log |
+| `04:46:22.5` | `−7.1 s` | Stream batch 0 committed (`0` rows) | `m04.stream_batches` |
+| **`04:46:29.567`** | **`0`** | **`kubectl delete pod spark-workers-1`** (2 workers ALIVE, 4 cores granted before) | `h4/65-fault.log` |
+| `04:46:31` | `+1.4 s` | Both applications: `Lost executor 0 on 10.116.1.127: Command exited with code 143`, while stream stage 92 had 2 tasks running | stream and Gold driver logs |
+| `04:46:45.841` | `+16.3 s` | Replacement pod Ready (pod `restartCount 0`) | `65-fault.log` |
+| `04:46:48.474` | `+18.9 s` | New worker `10.116.1.132` ALIVE in the Spark master; old `10.116.1.127` DEAD | `65-fault.log` (master `/json/`) |
+| `04:46:53.939` | `+24.4 s` | Master reports 4 cores granted across both applications (may include allocations not yet released) | `65-fault.log` |
+| `04:51:42.9` | `+5 min 13 s` | Batch 1 committed (`82,534` rows, `318 s` processing vs. `276 s` in h-run2) | `m04.stream_batches` |
+| `04:55:01.9` | `+8 min 32 s` | Batch 2 committed (`12,237` rows); Silver complete | `m04.stream_batches` |
+| `04:59:00.9` | `+12 min 31 s` | Gold publication, clock `14:30` (1 pending; tick `437.8 s`) | `M6H_DRIVER_TICKS` |
+| **`05:02:26.5`** | **`+15 min 57 s`** | **Convergence:** Gold clock `15:00`, `0` pending (tick `205.7 s`) | `M6H_DRIVER_TICKS` |
+
+*Table 5.11a. h4-fault recovery timeline (2026-12-14). No Job failed, no pod other than the deleted worker restarted, and no manual action was taken. Source: `.local-data/m6-cloud-h/run/h4/` (`65-fault.log`, `gdelt-m6h-stream.log`, `gdelt-m6h-driver.log`); `run/99-all-runs-summary.md` (h4-fault timeline, from `m04.stream_batches` and pod metadata).*
 
 | Injected Failure on GKE (`problem.md` §6.4) | Lost Records | Duplicate Records | Checkpoint Restoration | Offset Behavior | Recovery Time |
 |---|---|---|---|---|---|
-| Kill a Spark stream worker / executor pod (active Kafka load) | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
-| Kill the Spark Structured Streaming driver pod (`SIGKILL`) | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
-| Interrupt Kafka publisher mid-version | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
+| **Delete Spark worker pod `spark-workers-1` while stream batch 1 is in flight (h4-fault)** | **`0`**: `94,771` accepted Silver rows and `48/48 CONSUMED`, as in h-run2; all 8 Gold tables have the same row counts as h-run2, and the 5 generation-free tables the same content hashes [M] | **`0` in the output** (same counts and hashes) [M]. The **input** was read more than once: `numInputRows` `295,873` vs. `284,313` in every fault-free run (`+11,560`) [M], consistent with Spark re-running the lost tasks and recomputing their Kafka partitions [H] | **Not needed:** the stream driver survived, so the query never restarted from its checkpoint. Batch ids stayed contiguous (`0, 1, 2`) and batch 1 committed **once**, after Spark retried its lost tasks [M] | Final lag `0` on all 9 partitions; batches ran to the end offsets; no batch was skipped or committed twice [M] | Worker capacity: pod Ready `+16.3 s`, Spark re-registration **`+18.9 s`** [M]. Data: batch 1 `+42 s` slower than h-run2; last slot → final Gold `16 min 03 s` vs. `15 min 12 s` (`+51 s`) [D] |
+| Gold driver process failure (run1 incident, **not injected**) | `0` visible: frozen plan re-executed, no partial publication (§5.12.1) [D] | None observed: one publication for clock `13:15` [M] | Not applicable (the Gold driver has no Spark checkpoint; its state is the Gold head manifest and the `PLANNED` plan row) | Not applicable (does not read Kafka) | `148 s` failure → restart (manual fix included); `300 s` restart → publication [D] |
+| Kill the Spark Structured Streaming driver pod (`SIGKILL`) | Not run on GKE [NM]; local: 4 hard-kill points converged (Table 5.9) | Not run on GKE [NM] | Not run on GKE [NM] | Not run on GKE [NM]; local: restart with other starting offsets refused (`Incompatible checkpoint reuse`) | Not run on GKE [NM] |
+| Interrupt Kafka publisher mid-version | Not run on GKE [NM] | Not run on GKE [NM] | — | — | Not run on GKE [NM] |
 
-*Table 5.11. Mandatory `problem.md` §6.4 failure-and-recovery experiment results on GKE (pending). Source: `problem.md` §6.4; `docs/report/project_report.md` §9.1.*
+*Table 5.11. `problem.md` §6.4 failure-and-recovery results on GKE (2026-12-14). Source: Table 5.11a; Table 5.7; `.local-data/m6-cloud-h/run/run1/`; `docs/verification/m6_local_handoff_qualification.md` (Risk #3, `offsets1`).*
+
+**Analysis.** The worker kill was absorbed **inside Spark**, below the application's recovery protocol. Kubernetes
+replaced the StatefulSet pod in `16.3 s` and the worker re-registered in `18.9 s`. Spark then rescheduled the two lost
+tasks of batch 1. The extra `11,560` input rows are the observable trace of that re-execution: Kafka data was read
+again, but `foreachBatch` committed batch 1 only once, so no duplicate reached Silver or Gold. The data-level cost was
+small: batch 1 took `+42 s` and the end-to-end result arrived `+51 s` later than in h-run2. That figure is
+**confounded**: h4's feeder spread its 8 slots over `91 s` instead of `84 s`, and batch 1 received `3,000` more rows
+than in h-run2. Part of the `+42 s` is therefore workload, not fault [H]. The experiment did **not** exercise the
+application-level protocol (`UNRESOLVED` operations, owner release, checkpoint restart), because neither driver died.
+That path is covered on GKE only by the run1 incident (§5.12.1) and otherwise locally (Table 5.9). The experiment ran
+once, so recovery-time variance is unknown. Target hypothesis H5 (correct catch-up `≤ 300 s` after compute-worker
+termination at $r_{\text{ref}}$, Table 7.3) is **consistent with** this run: worker capacity was restored in `18.9 s`,
+the end-to-end delay was `+51 s` against an unfaulted run, and the output was correct [D]. It was measured under
+maximum-rate load rather than at $r_{\text{ref}}$, however, so H5 is not formally tested.
 
 ## 5.15 Processing-Semantics Statement
 
@@ -345,13 +462,13 @@ In strict adherence to `problem.md` §6.4 and ADR-008 (*Consequences*), **this r
 
 - **Execution semantics are at-least-once:** Across publisher restarts, uncertain Kafka acknowledgments, and driver crashes inside `foreachBatch`, source records and entire micro-batches can be delivered and executed more than once.
 - **Target outcome semantics are effectively-once observable analytical results:** Through deterministic identities (`row_id`, `business_key`), stage-level Iceberg snapshot receipts, idempotent recomputation from committed snapshots, `UNRESOLVED` blocking, and release-gated ClickHouse views, every released endpoint is designed to equal the exact result of processing each source record once.
-- **Evidentiary boundary:** Locally, this property is supported by `M3/M4 run4` (`28/28`), `M6 synthetic` (`16/16`), and `UNRESOLVED` reconciliation (`25/25`) `[M]`. On GKE, it is demonstrated for Iceberg storage operations (`X1`) and the two-day historical bootstrap (`attempt f`), but remains **unverified for the live Kafka streaming path** until the GKE failure-and-recovery experiment (§5.14) and Scenario E (§5.9) execute.
+- **Evidentiary boundary:** Locally, this property is supported by `M3/M4 run4` (`28/28`), `M6 synthetic` (`16/16`), and `UNRESOLVED` reconciliation (`25/25`) `[M]`. On GKE, it is demonstrated for Iceberg storage operations (`X1`), the two-day historical bootstrap (`attempt f`), the Gold driver's plan resume (run1, §5.12.1), and fault-free incremental runs with identical results across topologies (Table 5.7). Scenario E passes locally (Table 5.6). Under a worker-pod kill on GKE (h4-fault, §5.14), output was unchanged while Kafka input was re-read (`+11,560` rows), which is the at-least-once execution / effectively-once output pattern this section describes [M]. A **stream-driver** kill and a publisher interruption have not been run on GKE, so the claim is not established for those failure modes.
 
 | Pipeline Boundary | Designed Guarantee | Observed Semantics on GKE (Post-FR Experiment) |
 |---|---|---|
-| Source → Kafka publication | At-least-once across restarts; idempotent producer within session; `PUBLISHED` marker after flush | `[TBD]` |
-| Kafka → Silver analytical state | At-least-once `foreachBatch` execution; effectively-once Silver via `row_id` dedup, receipts, and `CONSUMED` proof | `[TBD]` |
-| Silver → Gold visibility | Effectively-once per endpoint via per-quarter overwrite, recomputation, and `logical_digest` receipts | `[TBD]` |
-| Gold → ClickHouse / Grafana serving | Atomic per-endpoint release gating (`releases` + `released_*` views); partial inserts invisible | `[TBD]` |
+| Source → Kafka publication | At-least-once across restarts; idempotent producer within session; `PUBLISHED` marker after flush | No publisher failure injected. Without faults: `48/48` versions published and later `CONSUMED`; `94,775` parsed records; `4` gkg `INVALID_UTF8` parser rejects kept in ledger markers, so Kafka carried exactly the `94,771` accepted rows (Table 5.7) |
+| Kafka → Silver analytical state | At-least-once `foreachBatch` execution; effectively-once Silver via `row_id` dedup, receipts, and `CONSUMED` proof | Without faults: lag `0`, `48 CONSUMED`, same Kafka input totals in 1- and 2-worker runs. Under failure: run1 left an operation `RUNNING` with partial receipts and blocked later writes (fail-closed). Worker kill (h4): input re-read (`+11,560` rows), output identical, batch 1 committed once |
+| Silver → Gold visibility | Effectively-once per endpoint via per-quarter overwrite, recomputation, and `logical_digest` receipts | Gold driver crash: frozen plan resumed, one publication, no partial head (run1). Identical final Gold heads across 4 runs with 1–3 publications each, including h4-fault |
+| Gold → ClickHouse / Grafana serving | Atomic per-endpoint release gating (`releases` + `released_*` views); partial inserts invisible | Not run: `m05-v3` serving of driver publications is not implemented [NM] |
 
-*Table 5.12. Classification of designed vs. observed processing semantics per pipeline boundary (pending §5.14 on GKE). Source: `problem.md` §6.4; ADR-008 Consequences; `docs/architecture/data_flow.md` §7.1.*
+*Table 5.12. Classification of designed vs. observed processing semantics per pipeline boundary (GKE, 2026-12-14). Source: `problem.md` §6.4; ADR-008 Consequences; `docs/architecture/data_flow.md` §7.1.*

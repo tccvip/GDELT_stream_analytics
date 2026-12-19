@@ -1,0 +1,18 @@
+\begin{tikzpicture}
+\node[store=3.0cm] (GOLD) at (0,0) {\textbf{Iceberg Gold on GCS}\\pinned snapshot};
+\node[box=3.0cm] (PUB) at (4.0,0) {\textbf{Serving publisher}\\insert per-endpoint revision};
+\node[store=3.2cm] (REV) at (8.1,0) {\textbf{ClickHouse revision tables}\\unpublished until verified};
+\node[dec=2.8cm] (CHK) at (12.4,0) {Row count equals\\Gold snapshot?};
+\node[store=3.2cm] (REL) at (16.9,0) {\textbf{releases table}\\atomic visibility pointer};
+\node[box=3.6cm] (VIEW) at (16.9,-2.6) {\textbf{released\_* views}\\latest valid release per (scope, T, W)};
+\node[box=3.6cm] (GR) at (16.9,-5.0) {\textbf{Grafana dashboards}\\read-only, no Gold logic};
+\node[box=3.4cm, fill=white] (GC) at (12.4,-3.6) {\textbf{Off-path cleanup}\\orphaned / superseded revisions};
+\draw[arr] (GOLD) -- (PUB);
+\draw[arr] (PUB) -- (REV);
+\draw[arr] (REV) -- (CHK);
+\draw[arr] (CHK) -- node[elabel, above] {Yes} (REL);
+\draw[arr] (REL) -- (VIEW);
+\draw[arr] (VIEW) -- (GR);
+\draw[arr] (CHK) -- node[elabel, left, text width=2.0cm] {No (crash /\\mismatch)} (GC);
+\draw[darr] (REV.south) |- node[elabel, pos=0.25, left] {orphans} (GC.west);
+\end{tikzpicture}

@@ -1,0 +1,30 @@
+% Generated from FINAL_REPORT_CONCISE.md; edit the Markdown or this file consistently.
+\chapter{Rubric Evidence Matrix}\label{app:A}
+
+{\footnotesize\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.866\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.186\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.993\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.955\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Rubric evidence matrix]{Rubric evidence matrix.}\label{tab:A.1}\\
+\toprule
+\bfseries Criterion (\texttt{problem.\allowbreak{}md} §9 Weight) & \bfseries Strongest Evidence & \bfseries Status & \bfseries Remaining Gaps \\
+\midrule
+\endfirsthead
+\multicolumn{4}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Criterion (\texttt{problem.\allowbreak{}md} §9 Weight) & \bfseries Strongest Evidence & \bfseries Status & \bfseries Remaining Gaps \\
+\midrule
+\endhead
+\midrule
+\multicolumn{4}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+\textbf{Architecture \& streaming design (15\%)}: Ch. 1–2 & Iceberg on GCS 8/8; 2-day bootstrap oracle 0/0; bootstrap → handoff → stream → Gold driver executed on GKE in 4 runs & Cloud qualified (storage, 2-day bootstrap); live path executed on GKE & Release-gated serving; freshness objective \\
+\textbf{Ingestion pipeline (15\%)}: Ch. 3 & 1,152 / 1,152 files registered with provenance; 48/48 versions published and consumed in each of 4 GKE runs; 4 parser rejects accounted for exactly & Acquisition cloud qualified; replay publication executed on GKE & Live polling; gap recovery; per-tier publish rates \\
+\textbf{Storage \& data model (10\%)}: Ch. 3 & Four-tier contracts; Iceberg on GCS 8/8 (commit p95 1.03 s); layer sizes for 2 and 9 days (Silver 0.34×, Gold 0.28× of compressed Bronze); thin index −73.8\% bytes (local) & Cloud qualified (2-day); thin layout tested locally & Amplification sweep; thin layout on the cloud \\
+\textbf{Analytics (10\%)}: Ch. 4 & Exact gap-algorithm counting; window-scoped quality matched its prediction exactly (local); 2-day oracle 779,541 windows 0/0 (GKE); first ranked bursts on 9 days (Table~\ref{tab:4.4}) & Cloud qualified (numerical parity, 2 days) & No oracle on 9 days; floor-driven scores \\
+\textbf{Streaming processing correctness (20\%)}: Ch. 5 & Local: incremental vs. rebuild 42/42, handoff 27/27. GKE: 4 runs, 94,771 rows each, 48/48 consumed, lag 0, identical Gold row counts; 4-record gap explained & Bootstrap cloud qualified; streaming locally qualified and executed on GKE with cross-run equality & Oracle on the GKE stream; late-slot correction on GKE \\
+\textbf{Fault tolerance \& recovery (10\%)}: Ch. 5 & Worker-pod kill: 0 lost, 0 duplicate outputs, +11,560 re-read rows, batch committed once, re-registration 18.9 s, +51 s end to end; Gold-driver plan resumed after a real crash & Worker failure tested on GKE (n = 1); application recovery locally qualified & Stream-driver and publisher kills on GKE \\
+\textbf{Throughput \& scalability (15\%)}: Ch. 6 & RQ1: keeps up at 15×, 7.2× real time at maximum. RQ2 (local, Gold only): ≈ 74 s shared cost. RQ3: S(2) = 1.17, E(2) = 58\%, f\_s ≈ 0.71; Silver 3.92× time for 4.06× input & Measured on GKE (n = 1 live; 3 bootstrap repetitions); E02 local & Freshness not met; 30-min tier; E02 on GKE; 4/8 workers \\
+\textbf{Dashboard, report \& presentation (5\%)}: Ch. 7 & One-off 9-day projection in Grafana (Fig.~\ref{fig:7.2}); this report & Partial & Release-gated serving and dashboard; burst during live replay \\
+\end{xltabular}
+}

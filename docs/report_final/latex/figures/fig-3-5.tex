@@ -1,0 +1,21 @@
+\begin{tikzpicture}
+\node[box=4.6cm] (D) at (0,0) {New batch observations (Δ)\\anti-joined on row\_id};
+\node[box=4.6cm] (K) at (0,-1.6) {Touched keys $K_{\Delta}$\\keys(Δ) ∪ GKG reuse closure};
+\node[box=4.6cm] (I) at (0,-3.1) {Scan thin observation index};
+\node[dec=3.4cm] (SP) at (0,-4.8) {Multi-occurrence\\or dispute / reuse?};
+\node[box=3.6cm] (F) at (-4.4,-6.9) {Single-occurrence key:\\pass through from Δ};
+\node[box=3.6cm] (J) at (4.4,-6.9) {Multi-occurrence key:\\broadcast join};
+\node[dec=3.2cm] (B) at (4.4,-8.9) {Newly DISPUTED or\\repeated hash?};
+\node[box=4.0cm] (FE) at (9.4,-10.8) {Targeted Bronze re-derivation\\(fail closed on mismatch)};
+\node[box=5.0cm, fill=storefill] (M) at (0,-12.6) {Iceberg MERGE on business\_key\\emit changed quarters Q*};
+\draw[arr] (D) -- (K);
+\draw[arr] (K) -- (I);
+\draw[arr] (I) -- (SP);
+\draw[arr] (SP.west) -| node[elabel, pos=0.25, above] {No (majority)} (F.north);
+\draw[arr] (SP.east) -| node[elabel, pos=0.25, above] {Yes (rare)} (J.north);
+\draw[arr] (F.south) |- (M.west);
+\draw[arr] (J) -- (B);
+\draw[arr] (B.south) |- node[elabel, pos=0.3, left] {No} ($(M.east)+(0,0.25)$);
+\draw[arr] (B.east) -| node[elabel, pos=0.25, above] {Yes} (FE.north);
+\draw[arr] (FE.south) |- ($(M.east)+(0,-0.25)$);
+\end{tikzpicture}

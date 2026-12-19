@@ -1,0 +1,27 @@
+\begin{tikzpicture}
+\node[actor=3.40cm] (WR) at (0.00,0) {Serialized writer\\(bootstrap or stream)};
+\node[actor=3.40cm] (PG) at (6.40,0) {PostgreSQL\\(operations \& catalog)};
+\node[actor=3.40cm] (ICE) at (12.80,0) {Iceberg table on GCS};
+\begin{scope}[on background layer]
+\draw[life] (WR.south) -- (0.00,-11.89);
+\draw[life] (PG.south) -- (6.40,-11.89);
+\draw[life] (ICE.south) -- (12.80,-11.89);
+\end{scope}
+\draw[msg] (0.00,-1.47) -- node[mlabel=6.00cm] {\textbf{1}\enspace Look up receipt for (operation, step)} (6.40,-1.47);
+\node[frametag] at (-1.10,-1.82) {alt};
+\node[framecond] at (-0.31,-1.82) {[Receipt exists]};
+\draw[rmsg] (6.40,-3.29) -- node[mlabel=6.00cm] {\textbf{2}\enspace Committed snapshot + logical digest (skip step)} (0.00,-3.29);
+\draw[frame, dashed] (-1.10,-3.59) -- (13.90,-3.59);
+\node[framecond] at (-1.05,-3.59) {[Not committed]};
+\draw[msg] (0.00,-4.76) -- node[mlabel=12.40cm] {\textbf{3}\enspace Write Parquet data/delete files + manifest} (12.80,-4.76);
+\draw[msg] (0.00,-6.53) -- node[mlabel=6.00cm] {\textbf{4}\enspace Atomic compare-and-swap of metadata pointer\\(snapshot properties: operation, step, digest)} (6.40,-6.53);
+\node[frametag] at (-0.85,-6.88) {alt};
+\node[framecond] at (-0.06,-6.88) {[Swap succeeds]};
+\draw[rmsg] (6.40,-8.05) -- node[mlabel=6.00cm] {\textbf{5}\enspace New snapshot pinned} (0.00,-8.05);
+\draw[msg] (0.00,-8.92) -- node[mlabel=6.00cm] {\textbf{6}\enspace Persist commit receipt} (6.40,-8.92);
+\draw[frame, dashed] (-0.85,-9.22) -- (7.25,-9.22);
+\node[framecond] at (-0.80,-9.22) {[Outcome uncertain (network / crash)]};
+\draw[rmsg] (6.40,-10.69) -- node[mlabel=6.00cm] {\textbf{7}\enspace Operation stays UNRESOLVED until reconciled} (0.00,-10.69);
+\draw[frame] (-0.85,-6.88) rectangle (7.25,-11.09);
+\draw[frame] (-1.10,-1.82) rectangle (13.90,-11.44);
+\end{tikzpicture}

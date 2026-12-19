@@ -1,0 +1,54 @@
+\begin{tikzpicture}
+\node[box=7.4cm] (SRC) at (0,0) {\textbf{GDELT 2.0}\\lastupdate*.txt (poll) · masterfilelist* (gap recovery)\\6 feeds × 15-min slots};
+\node[box=7.4cm] (ING) at (0,-1.9) {\textbf{Ingestion Service}\\download · SHA-256 verify · manifest registration};
+\node[store=7.4cm] (BR) at (0,-3.8) {\textbf{Bronze --- GCS}\\create-only (if\_generation\_match=0)\\Workload Identity · raw ZIPs + manifests};
+\node[store=3.8cm] (LED) at (8.0,-1.9) {\textbf{PostgreSQL}\\Iceberg JDBC catalog\\slot ledger · operations\\write ownership};
+\draw[arr] (SRC) -- (ING);
+\draw[arr] (ING) -- (BR);
+\draw[darr] (ING) -- node[elabel, above] {slot state} (LED);
+% (1) historical bootstrap path
+\node[box=3.6cm] (B1) at (-4.6,-7.5) {Frozen Bronze inventory\\{}[start, W)};
+\node[box=3.6cm] (B2) at (-4.6,-9.2) {Spark batch};
+\draw[arr] (B1) -- (B2);
+\node[grptitle, anchor=south, text width=4.9cm] (T1) at ($(B1.north)+(0,0.1)$) {(1) Historical Bootstrap\\Path --- bypasses Kafka};
+% (2) incremental path
+\node[box=4.8cm] (K) at (4.0,-7.7) {\textbf{Kafka}\\events · mentions · gkg\\idempotent producer, acks=all\\PUBLISHED marker};
+\node[box=4.8cm] (SS) at (4.0,-9.8) {\textbf{Spark Structured Streaming}\\Silver · foreachBatch · durable checkpoint};
+\node[box=4.8cm] (GD) at (4.0,-11.5) {\textbf{Gold driver}\\frozen, resumable plans};
+\draw[arr] (K) -- (SS);
+\draw[arr] (SS) -- (GD);
+\node[grptitle, anchor=south, text width=4.9cm] (T2) at ($(K.north)+(0,0.1)$) {(2) Incremental Streaming /\\Replay Path};
+% shared codebase
+\node[box=6.4cm] (N) at (0,-14.0) {Normalization + source-row accounting};
+\node[box=6.4cm] (C) at (0,-15.3) {Key-scoped canonicalization};
+\node[box=6.4cm] (G) at (0,-16.7) {Quarter-hour cells · gap distinct counting\\endpoint assembly · baseline · burst};
+\draw[arr] (N) -- (C);
+\draw[arr] (C) -- (G);
+\node[grptitle, anchor=south west] (T3) at ($(N.north west)+(0,0.1)$) {Shared Transformation Codebase};
+\begin{scope}[on background layer]
+\node[grp, fit=(T1)(B1)(B2)] (P1) {};
+\node[grp, fit=(T2)(K)(SS)(GD)] (P2) {};
+\node[grp, fit=(T3)(N)(G)] (CORE) {};
+\end{scope}
+% Bronze feeds both paths from a common branch point
+\coordinate (BUS) at ($(BR.south)+(0,-0.45)$);
+\draw[link] (BR.south) -- (BUS);
+\draw[arr] (BUS) -| (P1.north);
+\draw[arr] (BUS) -| node[elabel, pos=0.25, above, fill=none] {replay / new slots} (P2.north);
+\draw[arr] (B2.south) |- (CORE.west);
+\draw[arr] (GD.south) |- (CORE.east);
+\draw[arr] (SS.west) -| (CORE.north);
+% writer, lake, oracle, serving
+\node[box=6.6cm, fill=decfill, double, double distance=1.2pt] (W) at (0,-18.8) {\textbf{Serialized Canonical Writer}\\single writer per domain\\bootstrap completes before live stream};
+\draw[arr] (CORE.south) -- (W);
+\node[store=7.2cm] (ICE) at (0,-21.0) {\textbf{Iceberg on GCS}\\Silver: thin observation index + canonical tables\\Gold: quarter cells, windows, sparse baselines/bursts\\commit receipts};
+\draw[arr] (W) -- (ICE);
+\draw[darr] (W.east) -| node[elabel, pos=0.25, above] {receipts, CONSUMED} (LED.south);
+\node[box=3.2cm, fill=white] (ORA) at (-7.2,-21.0) {\textbf{Periodic Reference}\\\textbf{Oracle}\\outside freshness path\\re-derives from Bronze};
+\draw[darr] (BR.west) -| ($(ORA.north)+(-0.4,0)$);
+\draw[darr] (ICE) -- (ORA);
+\node[store=3.8cm] (CH) at (7.2,-21.0) {\textbf{ClickHouse}\\per-endpoint revisions\\releases};
+\node[box=3.8cm] (GR) at (7.2,-22.9) {\textbf{Grafana}\\reads released views only};
+\draw[arr] (ICE) -- (CH);
+\draw[arr] (CH) -- (GR);
+\end{tikzpicture}

@@ -1,0 +1,15 @@
+\begin{tikzpicture}[node distance=6mm and 20mm]
+\node[box=5.4cm] (F) {\textbf{Axis 1 --- Freshness}\\Source-ready to dashboard SLO\\p95 ≤ 120 s};
+\node[box=5.4cm, below=of F] (H) {\textbf{Axis 2 --- Historical Baseline}\\28-day same-time baseline\\support ≥ 7};
+\node[box=5.4cm, below=of H] (Q) {\textbf{Axis 3 --- Query Pattern}\\Sliding 15m / 1h / 24h, 15m step\\burst ranking};
+\node[box=5.4cm, below=of Q] (R) {\textbf{Axis 4 --- Recovery \& Reprocessing}\\Immutable Bronze, replay,\\no observable loss or duplication};
+\node[box=4.8cm, fill=white, right=of F] (C1) {Per-update work proportional to new slots, not accumulated history};
+\node[box=4.8cm, fill=white, right=of H] (C2) {History read from durable object storage, not Kafka retention};
+\node[box=4.8cm, fill=white, right=of Q] (C3) {Exact distinct counting, per-endpoint outputs};
+\node[box=4.8cm, fill=white, right=of R] (C4) {Deterministic identities, commit receipts, durable checkpoints, periodic oracle};
+\foreach \a/\b in {F/C1, H/C2, Q/C3, R/C4} \draw[arr] (\a) -- (\b);
+\node[grptitle, anchor=south west] (T) at ($(F.north west)+(0,0.15)$) {Requirements Framework (Four Axes)};
+\begin{scope}[on background layer]
+\node[grp, fit=(T)(F)(R)] {};
+\end{scope}
+\end{tikzpicture}

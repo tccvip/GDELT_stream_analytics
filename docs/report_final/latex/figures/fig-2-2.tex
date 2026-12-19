@@ -1,0 +1,36 @@
+\begin{tikzpicture}
+% node 1
+\node[box=4.4cm] (SM) at (0,0) {\textbf{Spark Master}};
+\node[store=4.4cm] (PG) at (0,-1.6) {\textbf{PostgreSQL}\\Iceberg JDBC catalog\\slot ledger · operations};
+\node[box=4.4cm] (W0) at (0,-3.9) {\textbf{Spark Worker 0}\\2 cores · 4 GiB Spark memory\\8 GiB container limit\\scratch emptyDir limit 20 Gi};
+\node[grptitle, anchor=south west, text width=4.6cm] (T1) at ($(SM.north west)+(0,0.12)$) {Node 1 (e2-standard-4:\\3.92 vCPU, 13.0 GiB allocatable)};
+% node 2
+\node[box=4.4cm] (SVC) at (8.0,0) {Kafka · ClickHouse · Grafana};
+\node[box=4.4cm] (DRV) at (8.0,-1.6) {\textbf{Driver Jobs}\\bootstrap · stream\\Gold driver};
+\node[box=4.4cm] (W1) at (8.0,-3.9) {\textbf{Spark Worker 1}\\2 cores · 4 GiB Spark memory\\8 GiB container limit\\scratch emptyDir limit 20 Gi};
+\node[grptitle, anchor=south west, text width=4.6cm] (T2) at ($(SVC.north west)+(0,0.12)$) {Node 2 (e2-standard-4:\\3.92 vCPU, 13.0 GiB allocatable)};
+\begin{scope}[on background layer]
+\node[grp, fill=white, fit=(T1)(SM)(W0)(PG)] (N1) {};
+\node[grp, fill=white, fit=(T2)(SVC)(W1)(DRV)] (N2) {};
+\end{scope}
+\node[grptitle, anchor=south west] (TG) at ($(N1.north west)+(0,0.12)$) {GKE Cluster (us-central1-a) · Namespace gdelt-a9};
+\begin{scope}[on background layer]
+\node[grp, fill=none, inner sep=9pt, fit=(TG)(N1)(N2)] (GKE) {};
+\end{scope}
+\draw[<->, thick, dashed, draw=slate] (W0.east) -- node[elabel, above, fill=none] {pod anti-affinity} (W1.west);
+\draw[arr] ($(DRV.west)+(0,-0.2)$) -- ($(PG.east)+(0,-0.2)$);
+\draw[arr] ($(DRV.west)+(0,0.25)$) -- ++(-1.6,0) |- (SM.east);
+% GCS and IAM
+\node[store=4.4cm] (BR) at (0,-8.0) {\textbf{Bronze bucket}\\writer: gdelt-bronze-writer\\reader: gdelt-bronze-reader};
+\node[store=4.4cm] (LK) at (8.0,-8.0) {\textbf{Lake warehouse}\\Iceberg Silver \& Gold};
+\node[grptitle, anchor=north west] (TC) at ($(BR.south west)+(0,-0.12)$) {GCS \& IAM (Workload Identity)};
+\begin{scope}[on background layer]
+\node[grp, fit=(TC)(BR)(LK)] {};
+\end{scope}
+\node[box=2.2cm] (ING) at (-5.0,-8.0) {\textbf{Ingestion Job}};
+\draw[arr] (ING) -- (BR);
+\draw[arr] (W0.south) -- (BR.north);
+\draw[arr] (W1.south) -- (LK.north);
+\draw[arr] ($(W0.south)+(1.2,0)$) -- ($(LK.north)+(-1.2,0)$);
+\draw[arr] ($(W1.south)+(-1.2,0)$) -- ($(BR.north)+(1.2,0)$);
+\end{tikzpicture}

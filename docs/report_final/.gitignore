@@ -1,0 +1,12 @@
+# LaTeX build files (the compiled PDFs are tracked)
+*.aux
+*.fdb_latexmk
+*.fls
+*.lof
+*.lot
+*.nav
+*.out
+*.snm
+*.synctex.gz
+*.toc
+*.vrb

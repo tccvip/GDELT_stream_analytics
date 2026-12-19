@@ -1,0 +1,163 @@
+% Generated from FINAL_REPORT_CONCISE.md; edit the Markdown or this file consistently.
+\chapter{Reproducibility, Run Identifiers, and Local Verification}\label{app:B}
+
+\textbf{Repository:} \url{https://github.com/tccvip/GDELT_stream_analytics}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.908\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.638\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.087\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.368\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Evidence packages]{Evidence packages.}\label{tab:B.1}\\
+\toprule
+\bfseries Evidence Package & \bfseries Date & \bfseries Primary Record & \bfseries Code Revision / Image \\
+\midrule
+\endfirsthead
+\multicolumn{4}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Evidence Package & \bfseries Date & \bfseries Primary Record & \bfseries Code Revision / Image \\
+\midrule
+\endhead
+\midrule
+\multicolumn{4}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Cloud acquisition, freeze, first 2-day attempts & \mbox{2026-12-12} & \texttt{docs/\allowbreak{}report/\allowbreak{}project\_\allowbreak{}report.\allowbreak{}md} \S\ref{sec:3.2}, §7, §10; \texttt{.\allowbreak{}local-\allowbreak{}data/\allowbreak{}m6-\allowbreak{}cloud-\allowbreak{}20261212/\allowbreak{}} & Commit \texttt{6265935}; \texttt{sha256:1574a0d4…60e4} \\
+Iceberg-on-GCS qualification & \mbox{2026-12-12} & \texttt{docs/\allowbreak{}verification/\allowbreak{}x1\_\allowbreak{}gcs\_\allowbreak{}qualification.\allowbreak{}md} & Commit \texttt{1c60b65} \\
+Analytical core checks, gap-cell oracle, replay profiling & \mbox{2026-12-12} & \texttt{docs/\allowbreak{}verification/\allowbreak{}m1\_\allowbreak{}qualification.\allowbreak{}md}, \texttt{x3\_\allowbreak{}local\_\allowbreak{}qualification.\allowbreak{}md}, \texttt{e2e\_\allowbreak{}performance\_\allowbreak{}assessment.\allowbreak{}md} & Commit \texttt{16b4ae4} \\
+Bulk Silver prototype and legacy amplification & \mbox{2026-12-12} & \texttt{docs/\allowbreak{}verification/\allowbreak{}bulk\_\allowbreak{}silver\_\allowbreak{}assessment.\allowbreak{}md} §6 & Local prototype \\
+Local incremental path (28/28; later 42/42) & \mbox{2026-12-12} / 14 & \texttt{docs/\allowbreak{}verification/\allowbreak{}m3\_\allowbreak{}local\_\allowbreak{}incremental\_\allowbreak{}qualification.\allowbreak{}md} & Commit \texttt{6265935} (28/28) \\
+Local handoff harness (27/27) & \mbox{2026-12-14} & \texttt{docs/\allowbreak{}verification/\allowbreak{}m6\_\allowbreak{}local\_\allowbreak{}handoff\_\allowbreak{}qualification.\allowbreak{}md} & Commit \texttt{42566af} \\
+Thin Silver index and GKG retention & \mbox{2026-12-13} & \texttt{docs/\allowbreak{}verification/\allowbreak{}silver\_\allowbreak{}thin\_\allowbreak{}index.\allowbreak{}md} & Branch \texttt{silver-\allowbreak{}thin-\allowbreak{}index} \\
+Cloud bootstrap attempts d, e, f (2-day oracle-verified = f) & \mbox{2026-12-13} & \texttt{docs/\allowbreak{}verification/\allowbreak{}m6\_\allowbreak{}bootstrap\_\allowbreak{}qualification.\allowbreak{}md} §12–14; \texttt{.\allowbreak{}local-\allowbreak{}data/\allowbreak{}m6-\allowbreak{}cloud-\allowbreak{}\{d,\allowbreak{}e,\allowbreak{}f\}/\allowbreak{}run/\allowbreak{}} & Commit \texttt{da5315e}; \texttt{sha256:b2730b4e…8965} \\
+9-day cloud bootstrap (attempt g) & \mbox{2026-12-13} & \texttt{.\allowbreak{}local-\allowbreak{}data/\allowbreak{}m6-\allowbreak{}cloud-\allowbreak{}g/\allowbreak{}run/\allowbreak{}gdelt-\allowbreak{}m6g-\allowbreak{}bootstrap.\allowbreak{}log}, \texttt{jobs/\allowbreak{}freeze.\allowbreak{}result.\allowbreak{}json}, \texttt{run/\allowbreak{}observer.\allowbreak{}log} & Commit \texttt{da5315e}; \texttt{sha256:b2730b4e…8965} \\
+GKE live campaign & \mbox{2026-12-14} & \texttt{.\allowbreak{}local-\allowbreak{}data/\allowbreak{}m6-\allowbreak{}cloud-\allowbreak{}h/\allowbreak{}run/\allowbreak{}99-\allowbreak{}all-\allowbreak{}runs-\allowbreak{}summary.\allowbreak{}md}; \texttt{run/\allowbreak{}run1/\allowbreak{}}, \texttt{run2/\allowbreak{}}, \texttt{h3/\allowbreak{}}, \texttt{h4/\allowbreak{}}, \texttt{h6/\allowbreak{}}; \texttt{run/\allowbreak{}samples*.\allowbreak{}jsonl} & Commit \texttt{79c988c}; \texttt{sha256:d803a24f…5f26}; artifact \texttt{fe7528e8…} \\
+Physical layer sizes; Top-10 bursts; local E02 & \mbox{2026-12-14} & \texttt{.\allowbreak{}local-\allowbreak{}data/\allowbreak{}m6-\allowbreak{}cloud-\allowbreak{}h/\allowbreak{}run/\allowbreak{}layer-\allowbreak{}sizes-\allowbreak{}summary.\allowbreak{}md}; \texttt{table-\allowbreak{}6-\allowbreak{}8-\allowbreak{}top10-\allowbreak{}bursts.\allowbreak{}md}; \texttt{e02-\allowbreak{}window-\allowbreak{}size-\allowbreak{}local.\allowbreak{}md} & Read-only queries; E02 on commit \texttt{79c988c} plus the width selector (\texttt{BPRIME\_\allowbreak{}GOLD\_\allowbreak{}WIDTHS}) \\
+\end{xltabular}
+}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.828\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.529\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.643\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Run identifiers]{Run identifiers. Bootstrap selection for the \mbox{2026-12-14} runs: \texttt{m6\_\allowbreak{}4s\_\allowbreak{}20261211h}; replay selection: \texttt{m6\_\allowbreak{}8r\_\allowbreak{}20261211h}.}\label{tab:B.2}\\
+\toprule
+\bfseries Name in This Report & \bfseries Raw Run ID & \bfseries Key Identifiers \\
+\midrule
+\endfirsthead
+\multicolumn{3}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Name in This Report & \bfseries Raw Run ID & \bfseries Key Identifiers \\
+\midrule
+\endhead
+\midrule
+\multicolumn{3}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+First / second 2-day attempts & attempts 1, 2 & bootstrap \texttt{m6\_\allowbreak{}2d\_\allowbreak{}20261212a} \\
+2-day oracle-verified bootstrap & attempt f & bootstrap \texttt{m6\_\allowbreak{}2d\_\allowbreak{}20261213f}; namespaces \texttt{m6s\_\allowbreak{}2d\_\allowbreak{}20261213f} / \texttt{m6g\_\allowbreak{}2d\_\allowbreak{}20261213f}; batch \texttt{bpb\_\allowbreak{}fd3cf08b0596dddbefa250d7} \\
+9-day cloud bootstrap & attempt g & bootstrap \texttt{m6\_\allowbreak{}9d\_\allowbreak{}20261213g}; namespaces \texttt{m6s\_\allowbreak{}9d\_\allowbreak{}20261213g} / \texttt{m6g\_\allowbreak{}9d\_\allowbreak{}20261213g}; batch \texttt{bpb\_\allowbreak{}f8511ef2a1d7420166186506} \\
+Gold-driver crash incident (first live run) & \texttt{run1} & stream \texttt{m6h-\allowbreak{}stream-\allowbreak{}20261214} \\
+2 workers, max rate (baseline) & \texttt{h-\allowbreak{}run2} & bootstrap \texttt{m6\_\allowbreak{}4s\_\allowbreak{}20261214h2}; ledger \texttt{m6h2-\allowbreak{}ledger-\allowbreak{}20261214} \\
+1 worker, max rate & \texttt{h3} & bootstrap \texttt{m6\_\allowbreak{}4s\_\allowbreak{}20261214h3} \\
+2 workers, max rate + worker kill & \texttt{h4-\allowbreak{}fault} & bootstrap \texttt{m6\_\allowbreak{}4s\_\allowbreak{}20261214h4}; fault log \texttt{65-\allowbreak{}fault.\allowbreak{}log} \\
+Single-width run on GKE & \texttt{h5-\allowbreak{}15m} & Not run; local substitute in \texttt{.\allowbreak{}local-\allowbreak{}data/\allowbreak{}m6-\allowbreak{}cloud-\allowbreak{}h/\allowbreak{}run/\allowbreak{}e02/\allowbreak{}} \\
+2 workers, paced & \texttt{h6-\allowbreak{}paced} & bootstrap \texttt{m6\_\allowbreak{}4s\_\allowbreak{}20261214h6} \\
+9-day demo projection & — & ClickHouse scope \texttt{demo\_\allowbreak{}m6g\_\allowbreak{}9d\_\allowbreak{}20261213g} \\
+\end{xltabular}
+}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=1.238\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.762\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Internal identifiers]{Internal identifiers.}\label{tab:B.3}\\
+\toprule
+\bfseries Plain-English Term in This Report & \bfseries Internal Identifier \\
+\midrule
+\endfirsthead
+\multicolumn{2}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Plain-English Term in This Report & \bfseries Internal Identifier \\
+\midrule
+\endhead
+\midrule
+\multicolumn{2}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Continuous slot-incremental Spark architecture & \texttt{B′} (ADR-008) \\
+Incremental streaming path; historical bootstrap and handoff & \texttt{M3/\allowbreak{}M4}; \texttt{M6} \\
+Silver identity policy; composite GKG key & \texttt{m04-\allowbreak{}v2}; \texttt{gkg-\allowbreak{}v2} \\
+Global quality / window-scoped quality policy / sparse output contract & \texttt{m05-\allowbreak{}v1} / \texttt{m05-\allowbreak{}v2} / \texttt{m05-\allowbreak{}v3} \\
+Lean Gold persistence & ADR-009 \texttt{O1} \\
+Changed quarter-hour set & \texttt{Q*} \\
+\end{xltabular}
+}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=1.004\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.784\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.213\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Local verification summary]{Local verification summary.}\label{tab:B.4}\\
+\toprule
+\bfseries Local Suite & \bfseries Scope & \bfseries Result \\
+\midrule
+\endfirsthead
+\multicolumn{3}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Local Suite & \bfseries Scope & \bfseries Result \\
+\midrule
+\endhead
+\midrule
+\multicolumn{3}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Default unit suite & Pinned JDK & 669 tests OK \\
+Incremental Kafka path & Synthetic fixtures, Kafka + streaming & 28/28: out-of-order slots, late markers, duplicate delivery added 0 rows, 4 hard kills converged \\
+Incremental vs. full rebuild & 10-slot fixture, scenarios A–F & 42/42 (repeated on the handoff code). Silver 0/0 on every table; Gold windows / baselines / bursts 833 / 90 / 90 with 0 mismatches; changed quarters 18/18 \\
+Bootstrap-to-stream handoff & Bootstrap to \texttt{W} + stream vs. one reference bootstrap & 27/27: Silver and all 8 Gold tables equal; stream never reads pre-\texttt{W} offsets; publishing before the handoff record is refused \\
+Historical bootstrap, synthetic & 104 slots, 4 kill points & 16/16; oracle 0/0 at all 104 endpoints \\
+Historical bootstrap, real & 8 real slots & Oracle at one endpoint: 118,051 window rows, 0/0 \\
+\texttt{UNRESOLVED} reconciliation & Real object-store kill, lost receipt & 25/25; Silver equals a clean build \\
+Analytical core vs. served legacy publication & Real data & windows 211,116 · baselines 251,160 · bursts 251,160, all 0/0 \\
+Gap-cell replay vs. reference & 32 real slots & 18 of 32 endpoints compared (1,006,161 window rows for 1–16), exact; a perturbed denominator was detected \\
+Thin-layout bootstrap & 8 real slots & 208.0 s vs. 231.1 s; all Gold digests and Silver row counts identical \\
+Lean Gold persistence & 32 endpoints & 170.2 s → 128.45 s mean (−24.5\%; speedup 1.33); oracle 0/0 \\
+\end{xltabular}
+}
+
+\textbf{Reproducing a GKE live run.}
+
+\begin{enumerate}
+\item Each run uses fresh identifiers from an env file (\texttt{.\allowbreak{}local-\allowbreak{}data/\allowbreak{}m6-\allowbreak{}cloud-\allowbreak{}h/\allowbreak{}h2.\allowbreak{}env}, \texttt{h3.\allowbreak{}env}, \texttt{h4.\allowbreak{}env}, \texttt{h6.\allowbreak{}env}).
+\item \texttt{.\allowbreak{}local-\allowbreak{}data/\allowbreak{}m6-\allowbreak{}cloud-\allowbreak{}h/\allowbreak{}run.\allowbreak{}sh} drives \texttt{freeze → bootstrap → handoff → live → feed → collect}.
+\item \texttt{gate.\allowbreak{}sh} confirms that both applications hold executors before the feeder starts.
+\item \texttt{stop-\allowbreak{}when-\allowbreak{}done.\allowbreak{}sh} stops both live pods once Gold reaches clock 15:00 with 0 pending.
+\item In the termination test, \texttt{fault.\allowbreak{}sh} deletes the worker pod once stream batch 0 has committed.
+\end{enumerate}
+
+Operational commands are in \texttt{docs/\allowbreak{}operations/\allowbreak{}runbook\_\allowbreak{}experiments\_\allowbreak{}and\_\allowbreak{}demo.\allowbreak{}md}.
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.660\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.194\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.146\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Architecture decision records]{Architecture decision records.}\label{tab:B.5}\\
+\toprule
+\bfseries Decision Record & \bfseries Decision & \bfseries Status (\mbox{2026-12-14}) \\
+\midrule
+\endfirsthead
+\multicolumn{3}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Decision Record & \bfseries Decision & \bfseries Status (\mbox{2026-12-14}) \\
+\midrule
+\endhead
+\midrule
+\multicolumn{3}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+ADR-001 & Hybrid Spark batch + Structured Streaming; shared logic & Accepted; refined by ADR-008 \\
+ADR-002 / ADR-005 & Append-only Bronze on SeaweedFS → create-only Bronze on GCS with Workload Identity & ADR-005 accepted; supersedes ADR-002 for new deployments \\
+ADR-003 & GKE + Spark Standalone with frozen epochs & Superseded as processing model by ADR-008 \\
+ADR-004 & Source-row accounting; composite GKG key; verification V1–V7 & Accepted \\
+ADR-006 / ADR-007 & Incremental Gold (legacy) / window-scoped quality & ADR-006 largely superseded; ADR-007 accepted \\
+ADR-008 & Continuous slot-incremental Spark & Accepted target \\
+ADR-009 & Accuracy first; performance only by removing redundant work; lean Gold persistence & Accepted \\
+ADR-010 / ADR-011 & Thin Silver index / canonical GKG keeps 14 of 27 positions & Accepted; implemented, not qualified (local tests only) \\
+ADR-012 & Natural output cadence for the bootstrap & Accepted; implemented, not qualified; exercised by the 2-day and 9-day bootstraps (effect confounded with other changes) \\
+\end{xltabular}
+}

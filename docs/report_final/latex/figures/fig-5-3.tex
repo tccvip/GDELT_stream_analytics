@@ -1,0 +1,19 @@
+\begin{tikzpicture}
+\node[startdot] (start) at (0,0) {};
+\node[state] (PEN) at (4.6,0) {PENDING};
+\node[state] (RUN) at (9.4,0) {RUNNING};
+\node[state] (COM) at (15.8,0) {COMPLETE};
+\node[state] (UNR) at (9.4,-3.4) {UNRESOLVED};
+\node[state] (FAI) at (15.8,-3.4) {FAILED};
+\node[enddot] (end1) at (15.8,1.3) {};
+\node[enddot] (end2) at (17.6,-3.4) {};
+\draw[arr] (start) -- node[elabel, above, fill=none] {Operation created,\\canonical owner acquired} (PEN);
+\draw[arr] (PEN) -- node[elabel, above, fill=none] {First step begins} (RUN);
+\draw[arr] (RUN) -- node[elabel, above, fill=none] {All steps committed\\with verified receipts} (COM);
+\draw[arr] (RUN.south east) -- node[elabel] {Clean error before\\any uncertain commit} (FAI.north west);
+\draw[arr] (RUN) -- node[elabel, left, fill=none, align=right] {Crash or timeout during\\a catalog commit\\(blocks all later canonical work)} (UNR);
+\draw[arr] (UNR) -- node[elabel, below, fill=none] {Reconciliation proves\\it did not happen} (FAI);
+\draw[arr] (UNR.south) -- ++(0,-1.0) -| node[elabel, pos=0.25, below, fill=none] {Reconciliation proves the commit happened, then resumes} (18.6,-2.0) |- (COM.east);
+\draw[arr] (COM) -- (end1);
+\draw[arr] (FAI) -- (end2);
+\end{tikzpicture}

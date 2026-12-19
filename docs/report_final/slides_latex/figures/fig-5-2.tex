@@ -1,0 +1,21 @@
+\begin{tikzpicture}
+\node[actor=3.20cm] (K) at (0.00,0) {Kafka (offsets)};
+\node[actor=3.20cm] (CK) at (4.20,0) {Spark checkpoint\\(offsets/, commits/)};
+\node[actor=3.20cm] (FB) at (8.40,0) {foreachBatch\\(batchId)};
+\node[actor=3.20cm] (ICE) at (12.60,0) {Iceberg on GCS\\(atomic snapshots)};
+\node[actor=3.20cm] (PG) at (16.80,0) {PostgreSQL\\(ledger \& receipts)};
+\begin{scope}[on background layer]
+\draw[life] (K.south) -- (0.00,-10.28);
+\draw[life] (CK.south) -- (4.20,-10.28);
+\draw[life] (FB.south) -- (8.40,-10.28);
+\draw[life] (ICE.south) -- (12.60,-10.28);
+\draw[life] (PG.south) -- (16.80,-10.28);
+\end{scope}
+\draw[msg] (0.00,-1.77) -- node[mlabel=3.80cm] {\textbf{1}\enspace Record batch offset range in offsets/n} (4.20,-1.77);
+\draw[msg] (4.20,-2.94) -- node[mlabel=3.80cm] {\textbf{2}\enspace Invoke foreachBatch(batchId)} (8.40,-2.94);
+\draw[msg] (8.40,-4.41) -- node[mlabel=3.80cm] {\textbf{3}\enspace Step 1: dedup-append observations \& quarantine (check receipt)} (12.60,-4.41);
+\draw[msg] (8.40,-5.58) -- node[mlabel=3.80cm] {\textbf{4}\enspace Step 2: key-scoped canonical MERGE (check receipt)} (12.60,-5.58);
+\draw[msg] (8.40,-6.75) -- node[mlabel=8.00cm] {\textbf{5}\enspace Step 3: one transaction --- ledger CONSUMED, changed quarters Q*} (16.80,-6.75);
+\draw[msg] (8.40,-8.22) -- node[mlabel=3.80cm] {\textbf{6}\enspace Return → write commits/n (a crash before here replays batchId)} (4.20,-8.22);
+\node[note=5.90cm, anchor=north] at (14.70,-8.62) {Gold driver (separate process): freeze plan → recompute quarters \& endpoints → swap Gold head};
+\end{tikzpicture}

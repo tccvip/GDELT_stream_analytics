@@ -1,0 +1,27 @@
+% Values from Table 6.5: S(2) per phase (bootstrap bars use the 3-run mean); ideal linear scaling = 2.0.
+\begin{tikzpicture}
+\begin{axis}[
+  width=14cm, height=7.0cm,
+  ymin=0, ymax=2.2, ytick={0,0.5,1,1.5,2},
+  ylabel={Speedup $S(2) = T_1/T_2$},
+  symbolic x coords={bs,bg,ls,lg,ee},
+  xtick=data,
+  xticklabels={{Bootstrap\\Silver},{Bootstrap\\Gold},{Live\\Silver},{Live Gold\\ticks},{End to\\end}},
+  xticklabel style={align=center, font=\footnotesize},
+  yticklabel style={font=\footnotesize},
+  ylabel style={font=\footnotesize},
+  enlarge x limits=0.14,
+  ymajorgrids, grid style={gray!20},
+  axis lines*=left,
+  legend style={font=\footnotesize, draw=none, fill=none, at={(0.5,1.02)}, anchor=south, legend columns=2},
+  legend cell align=left,
+]
+\addplot[ybar, area legend, bar width=26pt, fill=slate!55, draw=slate,
+  nodes near coords={\pgfmathprintnumber[fixed,precision=2,fixed zerofill]{\pgfplotspointmeta}},
+  every node near coord/.append style={font=\scriptsize, color=slate}]
+  coordinates {(bs,1.19) (bg,1.16) (ls,1.03) (lg,0.93) (ee,1.17)};
+\addlegendentry{Measured $S(2)$}
+\addplot[dashed, thick, color=accent] coordinates {(bs,2.0) (ee,2.0)};
+\addlegendentry{Ideal linear scaling (2.0)}
+\end{axis}
+\end{tikzpicture}

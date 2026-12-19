@@ -1,0 +1,343 @@
+% Generated from FINAL_REPORT_CONCISE.md; edit the Markdown or this file consistently.
+\chapter{Experimental Evaluation and Bottleneck Analysis}\label{ch:6}
+
+\section{Research Questions, Protocol, and the GKE Live Campaign}\label{sec:6.1}
+
+The evaluation asks three questions:
+
+\begin{itemize}
+\item \textbf{RQ1 (throughput vs. freshness):} can the live path keep up with GDELT, and how fresh are its results?
+\item \textbf{RQ2 (window cost):} what does each window width cost?
+\item \textbf{RQ3 (scaling):} how does the system scale with more workers and with more data?
+\end{itemize}
+
+The protocol pins a checksum-verified real corpus, with no duplicated files and no shifted timestamps. It records worker-seconds, resources and Kafka lag for every run, and applies a correctness gate to each. The plan asked for ≥ 5 min warm-up, ≥ 30 min load and 3 repetitions; deviations are stated with each result.
+
+Definitions used throughout:
+
+\begin{itemize}
+\item speedup $S(N) = T_1/T_N$;
+\item efficiency $E(N) = S(N)/N$;
+\item cost $N \cdot T_N$ worker-seconds;
+\item ``keeping up'' means no persistent upward trend in Kafka lag.
+\end{itemize}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.412\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.013\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.130\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.445\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Research questions and experiments]{Research questions and experiments.}\label{tab:6.1}\\
+\toprule
+\bfseries RQ & \bfseries Experiment & \bfseries Independent Variable & \bfseries Executed \\
+\midrule
+\endfirsthead
+\multicolumn{4}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries RQ & \bfseries Experiment & \bfseries Independent Variable & \bfseries Executed \\
+\midrule
+\endhead
+\midrule
+\multicolumn{4}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+RQ1 & \textbf{E01} Throughput & Offered replay rate & GKE: 15× and ≈ 75× the real rate (n = 1 each) \\
+RQ2 & \textbf{E02} Window size & Width set & Local, Gold stage only: 4 configurations × 3 repetitions \\
+RQ3 & \textbf{E03} Scale-out & Independent worker nodes & GKE: 1 vs. 2 workers \\
+RQ3 & \textbf{E04} Data volume & Genuine corpus span & GKE: 2-day vs. 9-day bootstrap \\
+— & \textbf{FR} Failure & Killed component & GKE: worker-pod kill, n = 1 (\S\ref{sec:5.4}) \\
+\end{xltabular}
+}
+
+\textbf{Common setup (GKE, \mbox{2026-12-14}).}
+
+\begin{itemize}
+\item \textbf{Code:} one image for every run.
+\item \textbf{Bootstrap and handoff:} a bootstrap of 4 real slots, then a handoff at \texttt{W =\allowbreak{} 13:00}.
+\item \textbf{Replay:} a feeder publishes 8 real slots from Bronze (13:00–15:00: 48 versions, 94,775 records, 148,610,081 B compressed) at a set pace.
+\item \textbf{Stream:} a 5 s trigger with at most 200,000 offsets per trigger.
+\item \textbf{Gold driver:} full cadence from \texttt{W}.
+\item \textbf{Stop rule:} both live applications stop once Gold reaches clock 15:00 with nothing pending.
+\end{itemize}
+
+Table~\ref{tab:6.2} is the primary record; later sections cite it rather than repeat it.
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=1.267\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.064\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.820\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.918\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.931\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[The four GKE live runs (\mbox{2026-12-14}, n = 1 each), measured on GKE; rates and throughputs derived]{The four GKE live runs (\mbox{2026-12-14}, n = 1 each), measured on GKE; rates and throughputs derived.}\label{tab:6.2}\\
+\toprule
+\bfseries Measure & \bfseries 2 Workers, Max Rate (baseline) & \bfseries 1 Worker, Max Rate & \bfseries 2 Workers, Max Rate + Worker Kill & \bfseries 2 Workers, Paced \\
+\midrule
+\endfirsthead
+\multicolumn{5}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Measure & \bfseries 2 Workers, Max Rate (baseline) & \bfseries 1 Worker, Max Rate & \bfseries 2 Workers, Max Rate + Worker Kill & \bfseries 2 Workers, Paced \\
+\midrule
+\endhead
+\midrule
+\multicolumn{5}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Topology & 2 workers × 2 cores per app & 1 worker × 1 core per app & 2 workers × 2 cores per app; worker pod killed & 2 workers × 2 cores per app \\
+Feeder: 8 slot starts in & 1 min 24 s (≈ 75× real rate) & 1 min 10 s (≈ 90×) & 1 min 31 s & 7 min 00 s (15×) \\
+Bootstrap wall time & 414.7 s & 483.3 s & 406.2 s & 426.5 s \\
+Bootstrap Silver / Gold stage & 215.6 s / 169.2 s & 250.8 s / 197.6 s & 203.7 s / 166.0 s & 212.8 s / 175.8 s \\
+Stream batches: rows (processing s) & 0 (87) · 79,534 (276) · 15,237 (192) & 1,817 (168) · 92,954 (389) & 0 (96) · 82,534 (318) · 12,237 (198) & 0 (95) · 22,906 (216) · 47,112 (240) · 24,753 (197) \\
+Sum of batch processing time & 554 s & 557 s & 612 s & 749 s \\
+Silver throughput (94,771 rows ÷ first publish → last commit) & 172 rows/s & 168 rows/s & 156 rows/s & 126 rows/s \\
+Gold publications: clock (tick s, pending after) & 14:30 (435, 1) · 15:00 (202, 0) & 15:00 (591, 0) & 14:30 (438, 1) · 15:00 (206, 0) & 13:30 (342, 0) · 14:30 (268, 0) · 15:00 (184, 0) \\
+Kafka→Silver lag: first / last slot & 5 min 58 s / 7 min 47 s & 2 min 54 s / 8 min 15 s & 6 min 50 s / 8 min 38 s & 5 min 14 s / 5 min 34 s \\
+Kafka→Gold lag: first / last slot & 13 min 14 s / 15 min 12 s & 19 min 22 s / 18 min 12 s & 14 min 08 s / 16 min 03 s & \textbf{11 min 05 s / 11 min 37 s} \\
+Peak worker RAM / scratch & 4.5 / 2.6 GiB & 4.4 / 3.7 GiB & 4.6 / 3.7 GiB & 4.8 / 4.3 GiB \\
+Peak RAM: stream / Gold driver / Kafka & 1.4 / 2.2 / 1.5 GiB & 1.3 / 2.8 / 1.6 GiB & 1.5 / 2.4 / 1.8 GiB & 1.6 / 2.3 / 1.9 GiB \\
+Silver rows; ledger; final lag & 94,771; 48/48; 0 & same & same & same \\
+\end{xltabular}
+}
+
+How to read the table:
+
+\begin{itemize}
+\item \textbf{Kafka→Silver lag:} first slot published → first non-empty batch commit; last slot → final commit.
+\item \textbf{Kafka→Gold lag:} first slot published → first Gold publication; last slot → final Gold publication.
+\item \textbf{Peaks:} maxima over 30 s kubelet samples.
+\item \textbf{Stability:} no run had an OOM, a pod restart or a Job failure.
+\end{itemize}
+
+\section{RQ1: Input Throughput versus Freshness (E01)}\label{sec:6.2}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.843\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.176\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.245\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.737\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Input throughput on GKE (n = 1 each)]{Input throughput on GKE (n = 1 each). ``Real time'' means 2 h of GDELT time (7,200 s) ÷ processing time.}\label{tab:6.3}\\
+\toprule
+\bfseries Rate Tier & \bfseries Silver Processing & \bfseries Gold Publication & \bfseries End State \\
+\midrule
+\endfirsthead
+\multicolumn{4}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Rate Tier & \bfseries Silver Processing & \bfseries Gold Publication & \bfseries End State \\
+\midrule
+\endhead
+\midrule
+\multicolumn{4}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+\textbf{15×} real rate (1 slot/min, paced) & 4 batches; first publish → last Silver commit 754 s ⇒ 126 rows/s & 3 publications, each with 0 pending; first publish → final Gold 1,117 s & Lag 0; 48/48 consumed \\
+\textbf{≈ 75×} real rate (maximum) & 3 batches; first publish → last Silver commit 551.3 s ⇒ 172 rows/s, 13.1× real time & 2 publications; first publish → final Gold 995.8 s ⇒ \textbf{7.2× real time} & Lag 0; 48/48 consumed \\
+\end{xltabular}
+}
+
+\textbf{Throughput: ample.}
+
+\begin{itemize}
+\item \textbf{At 15×,} per-slot latency barely grew over the load, batches grew to absorb the input, and lag ended at 0: the system \textbf{kept up with 15× the real GDELT rate}. The load lasted 7 minutes rather than the planned 30, so no lag slope could be fitted.
+\item \textbf{At maximum rate} the run is a drain test: two hours of news became a published Gold head in 16.6 minutes.
+\item \textbf{Knee.} Both tiers drained to zero lag, so the throughput knee lies above 75× for this workload.
+\end{itemize}
+
+\textbf{Freshness: not met.} The objective is source-ready-to-dashboard latency, p95 ≤ 120 s, from file publication (\texttt{t0}) to the first dashboard query that returns the released endpoint (\texttt{t8}). The runs measure the part of that path that exists today, Kafka → Silver → Gold. Even the best case, the paced run, takes 11–12 minutes to Gold, about 5.5–5.8× the budget for the \emph{whole} path.
+
+\begin{figure}[htbp]
+\centering
+\begin{adjustbox}{max width=\linewidth, max totalheight=0.78\textheight}
+\input{figures/fig-6-1.tex}
+\end{adjustbox}
+\caption[Kafka-publication-to-Gold latency for the first and last replayed slot of each run (n = 1)]{Kafka-publication-to-Gold latency for the first and last replayed slot of each run (n = 1). The 120 s objective for the whole path lies far below every bar.}\label{fig:6.1}
+\end{figure}
+
+\textbf{Why freshness misses when throughput does not.} Pacing the input helped (13–15 minutes down to 11–12), but each slot still pays at least one micro-batch and one Gold tick:
+
+\begin{itemize}
+\item an empty batch costs 87–96 s;
+\item the cheapest tick costs 184 s.
+\end{itemize}
+
+Even at the real rate, that is roughly 95 s + 184 s ≈ 4.7 minutes from Kafka to Gold (estimated). The limit is a fixed per-step cost, not capacity (\S\ref{sec:6.4}).
+
+\section{RQ2 and RQ3: Window Width, Scale-Out, and Data Volume}\label{sec:6.3}
+
+\subsection*{Window width (E02, local Gold stage)}
+
+The deployed image could not select widths, so the GKE single-width run was not performed. An opt-in width selector (default unchanged; invalid values refused) was then added, and E02 was run \textbf{locally on the Gold stage}:
+
+\begin{itemize}
+\item \textbf{Input:} one frozen real Silver snapshot (\mbox{2026-12-11} 12:00–13:30 UTC; 7 quarters, about 67k canonical rows), read by every run.
+\item \textbf{Runs:} 4 width sets × 3 repetitions, each a fresh process with an isolated warehouse.
+\item \textbf{Outcome:} all 12 runs were accepted. Each width's output is digest-identical to the same width inside the all-widths run.
+\end{itemize}
+
+{\footnotesize\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.782\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.477\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=0.909\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=1.054\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=0.707\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=1.070\hsize\linewidth=\hsize\raggedleft\arraybackslash}X@{}}
+\caption[Window-size experiment, measured locally on the Gold stage only (n = 3)]{Window-size experiment, measured locally on the Gold stage only (n = 3). MB = 10⁶ B.}\label{tab:6.4}\\
+\toprule
+\bfseries Width Set & \bfseries Gold Wall Time, Median [Range] & \bfseries Windows & \bfseries Baselines / Bursts & \bfseries Peak RSS & \bfseries On Disk: Outputs / All Gold \\
+\midrule
+\endfirsthead
+\multicolumn{6}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Width Set & \bfseries Gold Wall Time, Median [Range] & \bfseries Windows & \bfseries Baselines / Bursts & \bfseries Peak RSS & \bfseries On Disk: Outputs / All Gold \\
+\midrule
+\endhead
+\midrule
+\multicolumn{6}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+15m only & 80.7 s [79.6–80.8] & 115,827 & 77,617 & 3.03 GiB & 2.28 / 18.29 MB \\
+1h only & 90.1 s [89.4–92.1] & 324,953 & 204,337 & 3.05 GiB & 3.44 / 19.46 MB \\
+24h only & 93.3 s [92.8–93.9] & 395,089 & 244,859 & 2.98 GiB & 3.87 / 19.88 MB \\
+All three & 115.6 s [110.0–155.5] & 835,869 & 526,813 & 3.16 GiB & 9.47 / 25.49 MB \\
+\end{xltabular}
+}
+
+\textbf{Takeaway: windows are cheap; the shared machinery is not.} A linear fit to the medians attributes about \textbf{74 s to width-independent work}, which covers extraction, quarter cells and receipted commits. Each width adds only 6.5–19.1 s (estimated from medians, not profiled). Its marginal cost follows its output rows, since longer windows hold more distinct labels, and memory hardly moves.
+
+The same pattern appears on GKE: one 8-quarter full-cadence tick took 591.0 s and averaged 194,469 window rows per endpoint, against 33,579 at natural cadence.
+
+Caveats:
+
+\begin{itemize}
+\item the local input has no prior history;
+\item the local catalog avoids GCS round trips;
+\item the all-widths range includes one 155.5 s outlier.
+\end{itemize}
+
+\subsection*{Scale-out (E03, GKE)}
+
+\begin{plainterms}
+\textbf{In plain terms (Amdahl's law):} two cooks do not halve dinner time if both must wait for the same single oven. Here, the ``oven'' is work that runs once per batch no matter how many executors exist: catalog commits, ledger transactions and driver coordination. If a fraction $f_s$ of the work is serial, $N$ workers give at most $S(N) \le 1/(f_s + (1 - f_s)/N)$.
+\end{plainterms}
+
+E03 compares genuinely independent nodes; in the 1-worker run the Spark master showed exactly one live worker.
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=1.325\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.022\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=1.282\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=0.758\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=0.614\hsize\linewidth=\hsize\raggedleft\arraybackslash}X@{}}
+\caption[Scale-out across independent GKE nodes (live phase n = 1; the 2-worker bootstrap ran three times, within ±3\% of its mean)]{Scale-out across independent GKE nodes (live phase n = 1; the 2-worker bootstrap ran three times, within ±3\% of its mean).}\label{tab:6.5}\\
+\toprule
+\bfseries Phase (same 4 + 8 real slots) & \bfseries N = 1 & \bfseries N = 2 & \bfseries S(2) = T₁/T₂ & \bfseries E(2) = S/2 \\
+\midrule
+\endfirsthead
+\multicolumn{5}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Phase (same 4 + 8 real slots) & \bfseries N = 1 & \bfseries N = 2 & \bfseries S(2) = T₁/T₂ & \bfseries E(2) = S/2 \\
+\midrule
+\endhead
+\midrule
+\multicolumn{5}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Executor cores (stream + Gold driver) & 1 + 1 & 2 + 2 & — & — \\
+Bootstrap Silver & 250.8 s & 215.6 s (mean of 3 two-worker bootstraps: 210.7 s) & 1.16 (vs. mean 1.19) & 58\% (60\%) \\
+Bootstrap Gold & 197.6 s & 169.2 s (mean of 3: 170.3 s) & 1.17 (vs. mean 1.16) & 58\% (58\%) \\
+Live Silver: first publish → last commit & 565.1 s & 551.3 s & 1.03 & 51\% \\
+Live Gold: sum of driver ticks & 591.0 s (1 tick, 8 quarters) & 636.8 s (2 ticks) & 0.93 & — \\
+\textbf{End to end: first publish → final Gold} & \textbf{1,161.8 s} & \textbf{995.8 s} & \textbf{1.17} & \textbf{58\%} \\
+Worker-seconds (end to end) & 1,161.8 & 1,991.5 & — & — \\
+\end{xltabular}
+}
+
+\begin{figure}[htbp]
+\centering
+\begin{adjustbox}{max width=\linewidth, max totalheight=0.78\textheight}
+\input{figures/fig-6-2.tex}
+\end{adjustbox}
+\caption[Speedup per phase from 1 to 2 workers (bootstrap bars use the 3-run mean) against ideal linear scaling]{Speedup per phase from 1 to 2 workers (bootstrap bars use the 3-run mean) against ideal linear scaling.}\label{fig:6.2}
+\end{figure}
+
+Doubling the workers cut end-to-end time by 14\% while costing 71\% more worker-seconds. Solving Amdahl's law for the apparent serial fraction gives $f_s = 2/S - 1 \approx$ \textbf{0.71} end to end, and ≈ 0.95 for live Silver. This is an upper bound, since it also absorbs run-to-run variance. Three observations explain it:
+
+\begin{enumerate}
+\item \textbf{Live Silver is dominated by per-batch fixed cost.} Total batch time is almost unchanged between 1 and 2 workers. We hypothesize that each batch's driver-side sequence of per-table commits, receipt checks and ledger updates does not shrink with more executors.
+\item \textbf{Gold time tracks the number of ticks more than the number of cores.} The single 8-quarter tick on 1 worker (591.0 s) beat the total Gold time of every 2-worker run (636.8–793.8 s). Fewer, larger ticks save more than a second worker does.
+\item \textbf{The bootstrap scales best} (S = 1.16–1.19), because its stages over 24 files are larger and more parallel.
+\end{enumerate}
+
+Sub-linear scaling here reflects the fixed costs of a small incremental workload, not an engine that cannot scale. Live-phase variance is unknown.
+
+\subsection*{Data volume (E04, GKE)}
+
+The same bootstrap code ran on two genuine spans; the 9-day span contains the 2-day one.
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=1.128\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.994\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=1.086\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=0.793\hsize\linewidth=\hsize\raggedleft\arraybackslash}X@{}}
+\caption[Data-volume scaling of the historical bootstrap on GKE (same image for both runs)]{Data-volume scaling of the historical bootstrap on GKE (same image for both runs).}\label{tab:6.6}\\
+\toprule
+\bfseries Item & \bfseries 2-Day Bootstrap & \bfseries 9-Day Bootstrap & \bfseries Ratio 9-Day / 2-Day \\
+\midrule
+\endfirsthead
+\multicolumn{4}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Item & \bfseries 2-Day Bootstrap & \bfseries 9-Day Bootstrap & \bfseries Ratio 9-Day / 2-Day \\
+\midrule
+\endhead
+\midrule
+\multicolumn{4}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Slots / source versions & 192 / 1,152 & 864 / 5,184 & 4.5× / 4.5× \\
+Compressed input (ZIP) & 2,728,659,131 B & 11,068,041,725 B & \textbf{4.06×} \\
+Uncompressed input (TSV, Table~\ref{tab:3.6}) & 8.749 GB & 35.545 GB & 4.06× \\
+Silver accepted rows & 1,855,263 & 7,639,644 & 4.12× \\
+Prepare & 104 s & 744.4 s & 7.16× \\
+Bronze → Silver & 1,206 s & 4,731.3 s & \textbf{3.92×} \\
+Silver throughput (4 executor cores) & 2.26 MB/s & 2.34 MB/s & 1.03× \\
+Silver → Gold & 1,351 s & 3,829.2 s & \textbf{2.83×} \\
+Gold window rows (natural cadence) & 7.2 M & 29,659,834 & 4.12× \\
+Validation & 3,615 s (\textbf{with} oracle) & 398.9 s (\textbf{no} oracle) & not comparable \\
+Total wall time & 6,305 s & 9,703.8 s & 1.54× \\
+Worker scratch peak (\texttt{20 Gi} limit) & 5.5 GiB & ≈ 11 / 14 GiB (workers 0 / 1) & ≈ 2.5× \\
+Silver / Gold bytes on GCS (Table~\ref{tab:3.6}) & 0.915 / 0.754 GB & 3.727 / 3.057 GB & 4.07× / 4.05× \\
+\end{xltabular}
+}
+
+\textbf{What scales how.}
+
+\begin{itemize}
+\item \textbf{Input on both bases.} The 9-day run processed 11.07 GB of compressed archives, which expand to 35.55 GB of TSV. The expanded volume lies within the coursework's 20–100 GB range; the compressed volume does not.
+\item \textbf{Silver scales linearly}, in both time and bytes, at a steady per-core throughput.
+\item \textbf{Gold scales sub-linearly}, which we hypothesize comes from amortized per-day fixed costs.
+\item \textbf{Prepare scales super-linearly} (7.16× time for 4.5× versions). It is a candidate bottleneck at 20–100 GB and was not profiled.
+\item \textbf{Headroom is thin.} Scratch reached about 14 GiB of \texttt{20 Gi} with both CPUs saturated, so a 2× larger span on two workers would likely exceed it.
+\end{itemize}
+
+\section{Root-Cause Bottleneck Synthesis}\label{sec:6.4}
+
+\textbf{Four data bottlenecks were found and removed, each at exact parity:}
+
+\begin{enumerate}
+\item \textbf{Silver shuffle and scratch evictions.}
+\begin{itemize}
+\item \emph{Observe:} a 96-slot legacy Silver build shuffled 82.87 GB and spilled 39.29 GB, with 5 evictions.
+\item \emph{Intervene:} narrow-key canonicalization, the thin index and selective GKG retention.
+\item \emph{Verify:} bulk shuffle fell 90.0\% with 0 row differences (local; Table~\ref{tab:3.4}).
+\end{itemize}
+\item \textbf{Executor heap OOM.}
+\begin{itemize}
+\item \emph{Observe:} executors ran out of heap while scratch use stayed low.
+\item \emph{Intervene:} 16 MiB reader groups, row groups and disk-only caching.
+\item \emph{Verify:} every later cloud run completed its Silver stage with 0 OOMs (\S\ref{sec:5.4}, lesson 1).
+\end{itemize}
+\item \textbf{Full-cadence output explosion.}
+\begin{itemize}
+\item \emph{Observe:} emitting every width at every quarter on 2 days produced 123.8 M window rows in 4,600 s and two oracle OOMs.
+\item \emph{Intervene:} natural bootstrap cadence, together with the memory fixes.
+\item \emph{Verify:} window rows fell 94.2\% (to 7.2 M), Gold time fell 70.6\% (to 1,351 s), and the oracle passed 0/0. The changes shipped together, so no single one can claim the credit.
+\end{itemize}
+\item \textbf{Redundant Gold persistence.}
+\begin{itemize}
+\item \emph{Observe:} local replay Gold with full persistence took 168.8–171.6 s.
+\item \emph{Intervene:} lean persistence for a first publication.
+\item \emph{Verify:} −24.5\% runtime (speedup 1.33) at exact oracle parity, measured locally.
+\end{itemize}
+\end{enumerate}
+
+\textbf{The remaining bottleneck is coordination, not data.}
+
+\begin{itemize}
+\item \emph{Observe:} empty micro-batches cost 87–96 s and Gold ticks 184.4–437.8 s.
+\item \emph{Intervene:} three per-tick scans that grew with history were bounded to the new work: ledger reads, receipt lookups and Bronze source reads. A publication now spends 1.6–2.7 s on receipt lookups; no before/after timing on identical input exists.
+\item \emph{Diagnose:} what is left is hypothesized to be planning, per-table receipted commits and ledger transactions, which more executors do not shrink. That cost alone explains both the freshness gap (RQ1) and the weak scale-out (RQ3). It has not yet been profiled step by step, and it is the next optimization target, under the same parity rule.
+\end{itemize}
+
+\textbf{Large replays are out of reach on this cluster.} Replaying 20–100 GB in 120 s would need an estimated 140–700 vCPU for Silver alone.

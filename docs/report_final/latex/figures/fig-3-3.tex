@@ -1,0 +1,14 @@
+\begin{tikzpicture}
+\node[startdot] (start) at (0,-0.2) {};
+\node[state] (MIS) at (4.2,1.6) {MISSING};
+\node[state] (ACQ) at (4.2,-1.8) {ACQUIRED};
+\node[state] (HC) at (11.0,0.6) {HISTORICAL\_COMMITTED};
+\node[state] (PUB) at (11.8,-3.4) {PUBLISHED};
+\node[state] (CON) at (19.2,-3.4) {CONSUMED};
+\draw[arr] (start) -- node[elabel, sloped, above] {Upstream slot absent} (MIS);
+\draw[arr] (start) -- node[elabel, sloped, below] {Bronze object +\\manifest registered} (ACQ);
+\draw[arr] (MIS) -- node[elabel, right, pos=0.25] {Late slot recovered} (ACQ);
+\draw[arr] (ACQ) -- node[elabel, sloped, above, pos=0.58] {Bootstrap batch commit\\(slot < W)} (HC);
+\draw[arr] (ACQ) -- node[elabel, sloped, below] {Kafka flush + completion marker\\(slot ≥ W or replay)} (PUB);
+\draw[arr] (PUB) -- node[elabel, above] {Landed row\_ids = expected records\\AND committed offsets ≥ last offset\\AND Bronze digest verified} (CON);
+\end{tikzpicture}

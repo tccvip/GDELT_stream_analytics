@@ -1,6 +1,10 @@
 # IT4931 Final Report — Detailed Outline and Presentation Conventions
 
-> **Status:** OUTLINE, revision 2 (2026-12-13), awaiting owner review. No chapter text is final.
+> **Status:** OUTLINE, revision 3 (2026-12-14), awaiting owner review. No chapter text is final.
+> **Revision 3 changes:** inventory rows for Tables 5.6, 5.7, 5.11, 5.12, 7.4–7.8 and Figs. 7.3–7.4 updated to the
+> 2026-12-14 GKE evidence (runs h-run2, h3, h4-fault, h6-paced; 9-day attempt g). New tables added in the chapters:
+> 2.1a (Step-3 fixes), 5.9a (run1 Gold driver recovery), 5.11a (h4-fault timeline), 7.2a (campaign setup),
+> 7.4a (publish→Silver/Gold latency), 7.13 (run inventory). The §4.9 summary counts are not recomputed.
 > **Project:** Global News Event Stream Analytics with GDELT.
 > **Scope of this file:** the 8-chapter structure and its mapping to the `problem.md` §9 weights; reporting
 > conventions; the internal-identifier glossary; the inventory of figures and tables with evidence status; open
@@ -508,15 +512,15 @@ Badges as defined in §1.7. "Source" names the authority. Evidence paths go in t
 | Table 5.3 | Table | Verification capabilities V1–V7 after the ADR-010 amendment | ⬜ | ADR-004 D3; ADR-010 §6 |
 | Table 5.4 | Table | Correctness evidence 2026-12-12: incremental path 28/28; bootstrap synthetic 16/16; bootstrap real 8 slots at one endpoint; reconciliation 25/25; default test suite 629 run | ✅ [M] (local) | Interim report §5.2 |
 | Table 5.5 | Table | Cloud bootstrap (attempt f) oracle at the watermark, widths 15/60/1440: windows 779,541 and baselines/bursts 408,259 rows each, 0/0 differences; evidence drill-down | ✅ [M] (GKE) ⚑ | `m6_bootstrap_qualification.md` §14 |
-| Table 5.6 | Table | Incremental vs full rebuild (scenario E) | 🔲 [TBD] | — |
-| Table 5.7 | Table | Streaming correctness on GKE (Kafka, checkpoint, offsets) | 🔲 [TBD] | — |
+| Table 5.6 | Table | Incremental vs full rebuild (scenario E) and handoff parity | ✅ [M] (local, 2026-12-14) | `m3_local_incremental_qualification.md` (run5c); `m6_local_handoff_qualification.md` |
+| Table 5.7 | Table | Streaming correctness on GKE: 4 runs (h-run2, h3, h4-fault, h6-paced) | ✅ [M] (GKE, 2026-12-14; no oracle) | `.local-data/m6-cloud-h/run/99-all-runs-summary.md`; run folders |
 | Table 5.8 | Table | Thin-Silver layout qualification: local bootstrap on the new layout (Gold digests identical) done; B′ Kafka harness and reference oracle pending | 🟡 ⚑ | `silver_thin_index.md` §5b, §8; ADR-010 §Qualification |
 | Fig. 5.6 | Mermaid `sequenceDiagram` | Fault-injection points: executor, driver, publisher, serving | ⬜ | `experiment_plan.md` legacy Exp. 4 |
 | Fig. 5.7 | Mermaid `flowchart` | Recovery procedure: detect → prove termination → release ownership → reconcile UNRESOLVED → resume | ⬜ | Interim report §10 |
 | Table 5.9 | Table | Failure evidence 2026-12-12 (local kills, X1 on GKE, eviction incidents) | ✅ [M] | Interim report §9.2 |
 | Table 5.10 | Table | Cloud bootstrap incident and recovery log: attempts 1–2 step by step; attempts d–f (Silver OOM fix, oracle OOM, clean completion) | ✅ [M] (1–2); ⚑ (d–f) | Interim report §10; `m6_bootstrap_qualification.md` §12–14 |
-| Table 5.11 | Table | FR experiment on GKE: kill stream worker/consumer and driver; loss, duplication, checkpoint, offsets, recovery time | 🔲 [TBD] | `problem.md` §6.4 |
-| Table 5.12 | Table | Observed processing semantics per boundary | 🔲 [TBD] | — |
+| Table 5.11 | Table | FR experiment on GKE: worker-pod kill (h4-fault) done; stream-driver and publisher kills not run | ✅ [M] (worker kill, n = 1) / [NM] (driver, publisher) | `run/h4/65-fault.log`; `99-all-runs-summary.md` |
+| Table 5.12 | Table | Observed processing semantics per boundary | ✅ (serving row [NM]) | Tables 5.7, 5.11 |
 
 ### Chapter 6
 
@@ -540,16 +544,16 @@ Badges as defined in §1.7. "Source" names the authority. Evidence paths go in t
 |---|---|---|---|---|
 | Fig. 7.1 | Mermaid `sequenceDiagram` | Latency timestamps t0–t8 along the pipeline | ⬜ | `experiment_plan.md` §B′ |
 | Fig. 7.2 | Mermaid `flowchart` | Experiment phase clock: warm-up → measured load → producer stop → drain → verification | ⬜ | E01 |
-| Fig. 7.3 | Chart (`xychart-beta` or plot) | Rate and Kafka lag over time; saturation knee | 🔲 [TBD] | — |
-| Fig. 7.4 | Chart (`xychart-beta` or plot) | Speedup and efficiency vs worker count | 🔲 [TBD] | — |
+| Fig. 7.3 | Chart (`xychart-beta`) | Publish-to-Gold latency per GKE run (first/last slot) | ✅ [M] | Table 7.4a |
+| Fig. 7.4 | Chart (`xychart-beta`) | Speedup S(2) per phase vs ideal | ✅ [D] | Table 7.7 |
 | Table 7.1 | Table | Experiment design E01–E04 and FR: variables, metrics, workload, repetitions | ⬜ | E01–E04; `experiment_plan.md` |
 | Table 7.2 | Table | Metric definitions (offered, accepted, processing rate, Kafka lag, …) | ⬜ | `experiment_plan.md` |
 | Table 7.3 | Table | Target hypotheses H1–H7 (not results) | 🟡 [H] | `experiment_plan.md` |
-| Table 7.4 | Table | Latency t8 − t0, p50/p95/p99 per width | 🔲 [TBD] | — |
-| Table 7.5 | Table | E01 by offered rate: requested/achieved/acknowledged/committed rate, lag slope, p95, resources, drain, bottleneck | 🔲 [TBD] | E01 §Output |
-| Table 7.6 | Table | E02 width × mode × cache: time, CPU/RSS, shuffle/spill, row counts | 🔲 [TBD] (independent-width cells NOT_READY) | E02 |
-| Table 7.7 | Table | E03: 1 vs 2 workers on independent nodes; 4/8 workers NOT_RUN | 🔲 [TBD] | E03 |
-| Table 7.8 | Table | E04: 1×/2×/5×/10× genuine volume | 🔲 [TBD] | E04 |
+| Table 7.4 | Table | Latency t8 − t0 per width: not measurable (no t0/t1/t7/t8 instrumentation); measured publish→Silver/Gold segment in Table 7.4a | [NM] + ✅ (7.4a) | `99-all-runs-summary.md` |
+| Table 7.5 | Table | E01: paced 15× (h6) and max ≈ 75× (h-run2); 1× NOT_RUN | ✅ [M]/[D] (n = 1) | `99-all-runs-summary.md`; `run/run2/`, `run/h6/` |
+| Table 7.6 | Table | E02: isolated widths NOT_RUN (`h5-15m` skipped, widths hard-coded); combined-width row counts from manifests | 🟡 [M] (combined only) | `storage/gold.py:18`; Gold manifests |
+| Table 7.7 | Table | E03: 1 vs 2 workers (h3 vs h-run2), 3 bootstrap repetitions; 4/8 workers NOT_RUN | ✅ [M]/[D] | `run/h3/`, `run/run2/`, `run/h4/`, `run/h6/` |
+| Table 7.8 | Table | E04: 2-day (attempt f) vs 9-day (attempt g) bootstrap; 2×/5×/10× tiers not run | ✅ [M]/[D] (g: no oracle) | `m6_bootstrap_qualification.md` §14; `.local-data/m6-cloud-g/` |
 | Table 7.9 | Table | Pre-experiment measurements 2026-12-12 (96-slot GKE Silver build, Silver bulk prototype, replay Silver/Gold) | ✅ [M] (mostly local) + [E] | Interim report §8.2 |
 | Table 7.10 | Table | ADR-009 O1 full vs lean Gold persistence: 168.8–171.6 s → 128.0–128.9 s (local, two runs) | ✅ [M] (local) | ADR-009; interim report §8.2 |
 | Table 7.11 | Table | Cloud bootstrap resource observations: attempts 1–2 (evictions, `/work` peak) [M]; attempts e–f stage times and memory/scratch peaks ⚑ | ✅ [M] ⚑ | Interim report §8.3, §10; `m6_bootstrap_qualification.md` §13–14 |

@@ -1,0 +1,393 @@
+% Defense slides for "Global News Event Stream Analytics with GDELT" (IT4931).
+% Source of every number: FINAL_REPORT.md (2026-12-14). Items marked "post-report" come from the
+% 2026-12-14 demo artifacts (Table 6.8 query, Grafana demo load) produced after the report cut-off.
+% Compile: pdflatex -interaction=nonstopmode -halt-on-error slides.tex   (run twice)
+% Fig. 8.2: save the Grafana screenshot as figures/fig-8-2-grafana.png next to this file.
+\documentclass[aspectratio=169,10pt]{beamer}
+\usetheme{Madrid}
+\usecolortheme{default}
+\setbeamertemplate{navigation symbols}{}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+
+\newcommand{\ns}[1]{\texttt{#1}}
+\newcommand{\ev}[1]{{\scriptsize\textcolor{gray}{[#1]}}}
+% Shrink-only fit: scale a box down to #1 when wider, never enlarge it.
+\newcommand{\fitbox}[2]{\resizebox{\ifdim\width>#1 #1\else\width\fi}{!}{#2}}
+
+\title[GDELT Stream Analytics]{Global News Event Stream Analytics with GDELT}
+\subtitle{IT4931 --- Big Data Storage and Processing: Final Project Defense}
+\author[Team]{Member 1 (Student ID) \and Member 2 (Student ID) \and Member 3 (Student ID)}
+\institute[]{Fill in names and IDs from the report's Team Contributions table}
+\date{2026-12-14}
+
+\begin{document}
+
+% ---------------------------------------------------------------- 1
+\begin{frame}
+  \titlepage
+\end{frame}
+
+% ---------------------------------------------------------------- 2
+\begin{frame}{Problem Statement and Burst-Detection Goal}
+  \textbf{Question:} which topics increased most strongly in the latest window relative to historical behavior?
+  \begin{itemize}
+    \item Input: GDELT 2.0 Events, Mentions and GKG, one slot every 15 minutes
+    \item Exact distinct counts over 15-min, 1-h and 24-h sliding windows
+    \item Baseline: same-time windows at $T - k\cdot 24\text{h}$, $k = 1,\dots,28$, support $\ge 7$
+    \item Attention is not severity; no ground truth, so we test numerical correctness
+  \end{itemize}
+  \vspace{0.5em}
+  \[
+    \text{Excess} = x - N\mu, \qquad
+    \text{Burst score} = \frac{p - \mu}{\max(s, \sigma_{\text{floor}})}, \qquad p = x / N
+  \]
+  \centering\scriptsize Ranked by descending burst score, then excess; requires $x \ge 10$ and excess $\ge 5$ (Table 6.3).
+\end{frame}
+
+% ---------------------------------------------------------------- 3
+\begin{frame}{System Architecture: Continuous Slot-Incremental Spark (ADR-008)}
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tikzpicture}[
+      node distance=6mm and 7mm,
+      box/.style={draw, rounded corners, align=center, minimum height=10mm, text width=21mm, font=\small, fill=blue!6},
+      store/.style={box, fill=orange!12},
+      arr/.style={-{Stealth}, thick}]
+    \node[box]   (src)  {GDELT 2.0\\6 feeds, 15-min};
+    \node[box]   (ing)  [right=of src]  {Ingestion\\SHA-256 verify};
+    \node[store] (br)   [right=of ing]  {Bronze (GCS)\\create-only};
+    \node[box]   (kaf)  [right=of br]   {Kafka\\+ slot ledger};
+    \node[box]   (ss)   [right=of kaf]  {Spark Structured\\Streaming};
+    \node[store] (sil)  [right=of ss]   {Iceberg\\Silver};
+    \node[box]   (gd)   [below=of sil]  {Gold driver\\(Spark)};
+    \node[store] (gold) [left=of gd]    {Iceberg\\Gold};
+    \node[box]   (ch)   [left=of gold]  {ClickHouse\\serving};
+    \node[box]   (gr)   [left=of ch]    {Grafana\\dashboard};
+    \node[box]   (bs)   [above=of kaf]  {Spark batch\\bootstrap};
+    \node[store, text width=30mm] (pg) [left=of gr] {PostgreSQL: Iceberg catalog, ledger, operations};
+    \draw[arr] (src) -- (ing);  \draw[arr] (ing) -- (br);  \draw[arr] (br) -- (kaf);
+    \draw[arr] (kaf) -- (ss);   \draw[arr] (ss) -- (sil);  \draw[arr] (sil) -- (gd);
+    \draw[arr] (gd) -- (gold);  \draw[arr] (gold) -- (ch); \draw[arr] (ch) -- (gr);
+    \draw[arr, dashed] (br) |- (bs);
+    \draw[arr, dashed] (bs) -| node[pos=0.25, above=4pt, font=\scriptsize, align=center] {historical path, bypasses Kafka;\\ writes Silver and Gold} (sil);
+  \end{tikzpicture}}
+  \vspace{0.6em}
+  \begin{itemize}
+    \item One transformation codebase for the historical bootstrap and the live path
+    \item Serialized single writer: bootstrap finishes before the stream starts
+    \item ClickHouse and Grafana are a projection; Iceberg Gold is the source of truth
+  \end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------- 4
+\begin{frame}{B$'$ Incremental Design and Correctness Guarantees}
+  \begin{itemize}
+    \item \textbf{Handoff at watermark $W$:} create-only record of per-partition Kafka end offsets
+    \item \textbf{Slot ledger:} slots before $W$ \ns{HISTORICAL\_COMMITTED}; live slots \ns{CONSUMED}
+    \item \textbf{Stage receipts:} committed steps are skipped on retry, never re-applied
+    \item \textbf{Frozen Gold plan:} a crashed driver re-executes the same pinned plan
+    \item \textbf{Lean persistence:} $-24.5\%$ runtime ($S = 1.33$) at exact 0/0 parity \ev{D, local}
+  \end{itemize}
+  \vspace{0.4em}
+  \begin{block}{Design rule}
+    Correctness is a hard constraint; any uncertain state halts the pipeline (fail-closed).
+  \end{block}
+\end{frame}
+
+% ---------------------------------------------------------------- 5
+\begin{frame}{Cloud Deployment and Infrastructure Constraints}
+  \begin{itemize}
+    \item GKE \ns{us-central1-a}, namespace \ns{gdelt-a9}; 2 $\times$ \ns{e2-standard-4} nodes
+    \item 2 anti-affine Spark workers: 2 cores, 4 GiB Spark memory, 20 Gi scratch each
+    \item Stream and Gold driver run concurrently: \ns{spark.cores.max} = 2 per app
+    \item Shared \ns{spark-driver} Service caused a crash; fix: drivers advertise pod IP
+    \item Trial quota: 2 nodes, 4 executor cores; 4 or 8 workers \ns{NOT\_RUN}
+  \end{itemize}
+  \vspace{0.4em}
+  \centering\scriptsize
+  \fitbox{0.8\textwidth}{%
+  \begin{tabular}{lll}
+    \toprule
+    Item & Value & Type \\
+    \midrule
+    Node allocatable & 3.92 vCPU, 13.0 GiB & [M] \\
+    Live executors & 1 core, 1.5 GiB each; 2 per app (2 workers) or 1 (1 worker) & [M] \\
+    Image / commit & \ns{sha256:d803a24f...5f26}, \ns{79c988c} & [M] \\
+    \bottomrule
+  \end{tabular}}
+\end{frame}
+
+% ---------------------------------------------------------------- 6
+\begin{frame}{Bulk Volume Evaluation: 9-Day Cloud Bootstrap (\ns{m6g\_9d\_20261213g})}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \scriptsize\textbf{E04: same code, two genuine spans (GKE)}\par\smallskip
+      \fitbox{\linewidth}{%
+      \begin{tabular}{lrr}
+        \toprule
+        Item & 2-day & 9-day \\
+        \midrule
+        Compressed input & 2.73 GB & 11.07 GB \\
+        Uncompressed input & 8.749 GB & 35.545 GB \\
+        Silver on GCS (5 tables) & 0.915 GB & 3.727 GB \\
+        Gold on GCS (8 tables) & 0.754 GB & 3.057 GB \\
+        Silver rows & 1,855,263 & 7,639,644 \\
+        Bronze $\rightarrow$ Silver & 1,206 s & 4,731.3 s \\
+        Silver $\rightarrow$ Gold & 1,351 s & 3,829.2 s \\
+        Gold window rows & 7.2 M & 29,659,834 \\
+        Total wall time & 6,305 s & 9,703.8 s \\
+        Oracle & 0/0 & not run \\
+        \bottomrule
+      \end{tabular}}
+      \par\smallskip
+      Silver scales linearly: $4.06\times$ input, $3.92\times$ time \ev{D}\\
+      Bytes vs.\ compressed input: Silver $0.34\times$, Gold $0.28\times$ (outputs $0.05\times$) \ev{M, Table 4.8}
+    \end{column}
+    \begin{column}{0.50\textwidth}
+      \scriptsize\textbf{Top-5 RANKED bursts, width 15 min, 2026-12-11} \ev{Table 6.8, post-cut-off query}\par\smallskip
+      \fitbox{\linewidth}{%
+      \begin{tabular}{rllrrr}
+        \toprule
+        \# & Label (kind) & End & Count & Score & Sources \\
+        \midrule
+        1 & schibsted (org.) & 06:30 & 87 & 297.44 & 1 \\
+        2 & don mclean (person) & 02:30 & 50 & 220.56 & 43 \\
+        3 & don mclean (person) & 02:15 & 47 & 215.60 & 41 \\
+        4 & buddy holly (person) & 02:15 & 39 & 178.90 & 34 \\
+        5 & kirt webster (person) & 02:15 & 36 & 165.14 & 30 \\
+        \bottomrule
+      \end{tabular}}
+      \par\smallskip
+      9,466 RANKED rows, all at width 15 min. Expected count is 0 for these labels, so the score is driven by the $10^{-4}$ floor.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------- 7
+\begin{frame}{Exp.~1 (E01): Incremental Throughput and Latency}
+  \centering\scriptsize
+  \fitbox{0.92\textwidth}{%
+  \begin{tabular}{lll}
+    \toprule
+    Measure (8 real slots, 94,771 rows) & 2-worker max rate (\ns{h-run2}) & Paced 1 slot/min (\ns{h6-paced}) \\
+    \midrule
+    Offered rate & $\approx 75\times$ real rate & $15\times$ real rate \\
+    Silver throughput & 172 rows/s & 126 rows/s \\
+    Gold publications (clock) & 14:30, 15:00 & 13:30, 14:30, 15:00 \\
+    Kafka $\rightarrow$ Gold lag, first / last slot & 13 min 14 s / 15 min 12 s & 11 min 05 s / 11 min 37 s \\
+    Final Kafka lag; ledger & 0; 48/48 consumed & 0; 48/48 consumed \\
+    \bottomrule
+  \end{tabular}}
+  \normalsize
+  \begin{itemize}
+    \item Kept up at $15\times$ the real GDELT rate; 2 h of news in 16.6 min at max rate
+    \item \textbf{120 s SLO not met:} best case 11--12 min, about $5.5$--$5.8\times$ the budget
+    \item Latency, not throughput, is the binding constraint (n = 1 per run)
+  \end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------- 8
+\begin{frame}{Bottleneck Root-Cause Analysis: Fixed Costs, Not Compute}
+  \begin{itemize}
+    \item An \textbf{empty} micro-batch still costs 87--96 s \ev{M}
+    \item Gold ticks cost 184.4--437.8 s on 2 workers (3--7 min) \ev{M}
+    \item Each batch and tick pays planning, per-table commits, receipts, ledger updates \ev{H}
+    \item At the real rate, still $\gtrsim 95 + 184$ s $\approx 4.7$ min per slot \ev{E}
+    \item Scan-bounding fix: receipt lookups 1.6--2.7 s per tick \ev{M}
+  \end{itemize}
+  \vspace{0.4em}
+  \begin{block}{Implication}
+    More cores do not shrink a fixed per-batch cost; the next step is profiling that sequence.
+  \end{block}
+\end{frame}
+
+% ---------------------------------------------------------------- 9
+\begin{frame}{Exp.~2 (E02): Window Width, Local Gold-Only Benchmark}
+  \centering\scriptsize
+  \fitbox{0.95\textwidth}{%
+  \begin{tabular}{lrrrrr}
+    \toprule
+    \ns{BPRIME\_GOLD\_WIDTHS} & Gold wall (s) & Windows & Baselines / bursts & Peak RSS & Outputs / all Gold \\
+    \midrule
+    \ns{15} & 80.7 [79.6--80.8] & 115,827 & 77,617 & 3.03 GiB & 2.28 / 18.29 MB \\
+    \ns{60} & 90.1 [89.4--92.1] & 324,953 & 204,337 & 3.05 GiB & 3.44 / 19.46 MB \\
+    \ns{1440} & 93.3 [92.8--93.9] & 395,089 & 244,859 & 2.98 GiB & 3.87 / 19.88 MB \\
+    \ns{15,60,1440} (all three) & 115.6 [110.0--155.5] & 835,869 & 526,813 & 3.16 GiB & 9.47 / 25.49 MB \\
+    \bottomrule
+  \end{tabular}}
+  \par\smallskip Median [range], n = 3 per configuration \ev{M, local, Table 7.8a}
+  \normalsize
+  \begin{itemize}
+    \item Same frozen real Silver: 2026-12-11 12:00--13:30 UTC, 7 quarters, $\approx$67k rows
+    \item 12/12 runs \ns{ACCEPTED}; every width's rows digest-identical to the all-widths run
+    \item Shared work dominates: $\approx$74 s shared + $\approx$6.5 / 15.9 / 19.1 s per width \ev{E, from medians}
+    \item Caveats: no prior history; local Hadoop catalog (no GCS cost); GKE \ns{h5-15m} \ns{NOT\_RUN}
+  \end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------- 9b
+\begin{frame}{Exp.~3 (E03): Scale-Out, 1 vs.\ 2 Workers}
+  \centering\scriptsize
+  \fitbox{0.85\textwidth}{%
+  \begin{tabular}{lrrr}
+    \toprule
+    Phase (same 4 + 8 real slots) & $N = 1$ & $N = 2$ & $S(2)$ \\
+    \midrule
+    Executor cores (stream + Gold driver) & 1 + 1 & 2 + 2 & --- \\
+    Bootstrap Silver & 250.8 s & 215.6 s & 1.16 \\
+    Bootstrap Gold & 197.6 s & 169.2 s & 1.17 \\
+    Live Silver (first publish $\rightarrow$ last commit) & 565.1 s & 551.3 s & 1.03 \\
+    Live Gold (sum of driver ticks) & 591.0 s & 636.8 s & 0.93 \\
+    \textbf{End to end} & \textbf{1,161.8 s} & \textbf{995.8 s} & \textbf{1.17} \\
+    \bottomrule
+  \end{tabular}}
+  \normalsize
+  \begin{itemize}
+    \item E03: $E(2) = 58\%$; sub-linear, explained by fixed per-batch and per-tick costs
+    \item Per-app core caps: 4 cores shared by 2 concurrent apps; 4/8 workers \ns{NOT\_RUN}
+  \end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------- 10
+\begin{frame}{Fault Tolerance (FR): Worker-Pod Termination (\ns{h4-fault})}
+  \centering\scriptsize
+  \fitbox{0.85\textwidth}{%
+  \begin{tabular}{rl}
+    \toprule
+    Since kill & Event (GKE, 2026-12-14) \\
+    \midrule
+    $-7$ s & Stream batch 0 committed; batch 1 in flight \\
+    \textbf{0} & \textbf{Pod \ns{spark-workers-1} deleted} \\
+    +16.3 s & Replacement pod Ready \\
+    +18.9 s & New worker registered in the Spark master \\
+    +5 min 13 s & Batch 1 committed once (82,534 rows) \\
+    +15 min 57 s & Convergence: Gold clock 15:00, 0 pending \\
+    \bottomrule
+  \end{tabular}}
+  \normalsize
+  \begin{itemize}
+    \item 0 lost records, 0 duplicate outputs; final lag 0 on all 9 partitions
+    \item \textbf{At-least-once execution:} +11,560 Kafka input rows re-read; batch 1 committed once
+    \item \textbf{Effectively-once Kafka $\rightarrow$ Gold state:} deterministic Silver \ns{row\_id}, atomic Iceberg commits, PostgreSQL slot ledger, stage receipts, frozen Gold plan
+    \item Cost: +51 s end to end vs.\ baseline (confounded by feeder timing)
+  \end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------- 11
+\begin{frame}{Fault Tolerance (FR): Parity and Driver Crash Recovery}
+  \begin{itemize}
+    \item \ns{h4-fault} vs.\ \ns{h-run2}: \ns{row\_count} equal in \textbf{all 8 Gold tables}
+    \item \ns{content\_hash}: equal for the 5 quarter tables; windows/baselines/bursts differ
+    \item Why: those hashes include each run's own \ns{generation\_id}, so they differ by construction
+    \item \ns{run1}: crashed Gold driver re-ran its frozen plan (\ns{resumed: true}); no partial head
+  \end{itemize}
+  \vspace{0.3em}
+  \centering\scriptsize
+  \fitbox{0.7\textwidth}{%
+  \begin{tabular}{lrr}
+    \toprule
+    Gold table & \ns{h-run2} & \ns{h4-fault} \\
+    \midrule
+    windows & 1,690,070 & 1,690,070 \\
+    baselines / bursts & 1,043,250 & 1,043,250 \\
+    occ / evidence & 1,634,469 / 1,509,450 & same \\
+    \bottomrule
+  \end{tabular}}
+  \par\smallskip
+  Bounds (n = 1): no oracle on GKE stream output; stream-driver and publisher kills \ns{NOT\_RUN}; serving \ns{NOT\_READY}.
+\end{frame}
+
+% ---------------------------------------------------------------- 12
+\begin{frame}{Live Demo: Grafana over Precomputed 9-Day Gold}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      \centering
+      \IfFileExists{figures/fig-8-2-grafana.png}{%
+        \includegraphics[width=0.95\linewidth, height=0.68\textheight, keepaspectratio]{figures/fig-8-2-grafana.png}%
+      }{%
+        \fbox{\parbox{0.8\linewidth}{\centering\vspace{4em}[Placeholder: Fig.~8.2 Grafana screenshot]\vspace{4em}}}%
+      }
+    \end{column}
+    \begin{column}{0.43\textwidth}
+      \small
+      \begin{itemize}
+        \item One-off copy of \ns{m6g\_9d\_20261213g} into legacy ClickHouse tables
+        \item Loaded: 41,173 windows; 28,125 baselines; 28,125 bursts
+        \item Endpoints 2026-12-11 02:15, 02:30, 06:30 \ev{post-report}
+        \item Not the release-gated serving path (still Designed)
+        \item Incremental publishes (\ns{h-run2}, \ns{h6-paced}): shown from logs and manifests
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------- 13
+\begin{frame}{Trade-offs, Limitations and Future Work}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \textbf{Kept / gained}
+      \begin{itemize}
+        \item Exact distinct counts, no sketches
+        \item Window rows 123.8 M $\rightarrow$ 7.2 M, oracle 0/0
+        \item Thin Silver: $-90.0\%$ shuffle \ev{local}
+        \item Identical results across 4 live runs
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{Open gaps $\rightarrow$ next steps}
+      \begin{itemize}
+        \item 120 s SLO: profile fixed batch/tick costs
+        \item Oracle on GKE stream and 9-day output
+        \item Stream-driver and publisher kills; $n \ge 3$
+        \item E02 on GKE (\ns{h5-15m}); release-gated serving
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \vspace{0.6em}
+  \centering\scriptsize Largest corpus 11.07 GB (55\% of the 20 GB lower bound); 2-node quota limits scale-out.
+\end{frame}
+
+% ---------------------------------------------------------------- 14
+\begin{frame}{Conclusion and Q\&A}
+  \begin{itemize}
+    \item Distributed GDELT platform on GKE, GCS, Kafka, Spark, Iceberg, PostgreSQL
+    \item 2-day bootstrap matches the oracle exactly (0/0, 15m/1h/24h)
+    \item Live path: identical results across topology, rate and a worker kill
+    \item Correctness never traded for speed; speedups only remove redundant work
+    \item Remaining: freshness (fixed costs) and release-gated serving
+  \end{itemize}
+  \vspace{1em}
+  \centering\Large Thank you --- Questions?\par
+  \normalsize\vspace{0.4em}Backup: per-run comparison (next slide)
+\end{frame}
+
+% ---------------------------------------------------------------- backup
+\appendix
+\begin{frame}{Backup: Four GKE Live Runs (Table 7.5, n = 1 each)}
+  \centering\scriptsize
+  \fitbox{\textwidth}{%
+  \begin{tabular}{lllll}
+    \toprule
+    Measure & \ns{h-run2} (2w, max) & \ns{h3} (1w, max) & \ns{h4-fault} (2w, kill) & \ns{h6-paced} (2w, 1/min) \\
+    \midrule
+    Bootstrap wall time & 414.7 s & 483.3 s & 406.2 s & 426.5 s \\
+    Sum of batch processing & 554 s & 557 s & 612 s & 749 s \\
+    Silver throughput & 172 rows/s & 168 rows/s & 156 rows/s & 126 rows/s \\
+    Kafka $\rightarrow$ Silver, first / last & 5:58 / 7:47 & 2:54 / 8:15 & 6:50 / 8:38 & 5:14 / 5:34 \\
+    Kafka $\rightarrow$ Gold, first / last & 13:14 / 15:12 & 19:22 / 18:12 & 14:08 / 16:03 & 11:05 / 11:37 \\
+    Peak worker RAM / scratch & 4.5 / 2.6 GiB & 4.4 / 3.7 GiB & 4.6 / 3.7 GiB & 4.8 / 4.3 GiB \\
+    Silver rows; ledger; final lag & 94,771; 48/48; 0 & same & same & same \\
+    \bottomrule
+  \end{tabular}}
+  \par\medskip
+  Lags in min:s. No OOM, pod restart or Job failure in any of the four runs.
+\end{frame}
+
+\end{document}

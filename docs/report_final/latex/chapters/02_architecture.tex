@@ -1,0 +1,158 @@
+% Generated from FINAL_REPORT_CONCISE.md; edit the Markdown or this file consistently.
+\chapter{System Architecture and Design Trade-offs}\label{ch:2}
+
+\section{Continuous Slot-Incremental Spark}\label{sec:2.1}
+
+Two processing paths share \textbf{one transformation codebase}, which covers normalization, key-scoped canonicalization, quarter-hour cells, the gap algorithm and endpoint assembly. Both paths write the same Silver and Gold tables:
+
+\begin{itemize}
+\item \textbf{Historical bootstrap:} Bronze on GCS → a Spark batch application → Iceberg Silver and Gold. It \textbf{bypasses Kafka}.
+\item \textbf{Live path:} Bronze → publisher → Kafka → one long-running Spark Structured Streaming application (Silver) → a separate Gold driver (Gold) → ClickHouse → Grafana.
+\end{itemize}
+
+Canonical writes are \textbf{serialized}: one writer per domain, and the bootstrap must finish before streaming starts.
+
+\begin{figure}[htbp]
+\centering
+\begin{adjustbox}{max width=\linewidth, max totalheight=0.78\textheight}
+\input{figures/fig-2-1.tex}
+\end{adjustbox}
+\caption[End-to-end architecture]{End-to-end architecture. Solid lines are data flow; dashed lines are control and verification flow.}\label{fig:2.1}
+\end{figure}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.757\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.194\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.049\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Component roles]{Component roles.}\label{tab:2.1}\\
+\toprule
+\bfseries Component & \bfseries Role & \bfseries Boundary \\
+\midrule
+\endfirsthead
+\multicolumn{3}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Component & \bfseries Role & \bfseries Boundary \\
+\midrule
+\endhead
+\midrule
+\multicolumn{3}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+GCS & Object store for Bronze, Silver and Gold & Iceberg on GCS cloud-qualified (\S\ref{sec:3.5}) \\
+Kafka & Incremental transport and replay buffer & \textbf{Not} the historical archive \\
+Spark batch + Structured Streaming & One engine for historical and live paths & No second engine \\
+Apache Iceberg & Table format: snapshots, atomic per-table commits, merge-on-read & Catalog in PostgreSQL \\
+PostgreSQL & Control plane: catalog, slot ledger, operation state machine, write ownership & Completeness evidence, not analytical truth \\
+ClickHouse & Serving projection: per-endpoint revisions, release gating & Contains no Gold logic \\
+Grafana & Analytical and operational dashboards & Reads released views; never redefines metrics \\
+\end{xltabular}
+}
+
+\textbf{As deployed on GKE}, the live path is three Kubernetes Jobs run in sequence:
+
+\begin{enumerate}
+\item \textbf{The bootstrap} over \texttt{[start,\allowbreak{} W)}.
+\item \textbf{A create-only handoff record} that pins \texttt{W} and the per-partition Kafka end offsets.
+\item \textbf{The stream and the Gold driver}, as two independent Spark applications, so a Gold failure never stops Silver ingestion. Each Gold tick either resumes an unfinished \textbf{frozen plan} or freezes a new one. A plan pins the Silver snapshots, the event-time clock and a presence object, so a retried tick recomputes exactly the same result.
+\end{enumerate}
+
+For the experiments, incremental Gold publications also used lean persistence. This is an experiment setting, recorded in every manifest, not the production default.
+
+\section{Latency–Cost–Correctness Trade-offs}\label{sec:2.2}
+
+Correctness is a hard constraint: an alternative that violates it is rejected, whatever it gains in latency or cost.
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.996\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.062\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.937\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.185\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.820\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Architectural alternatives]{Architectural alternatives. ✓ satisfies · ✗ violates · ≈ neutral · ⚠ risk.}\label{tab:2.2}\\
+\toprule
+\bfseries Candidate & \bfseries Latency & \bfseries Cost & \bfseries Correctness & \bfseries Decision \\
+\midrule
+\endfirsthead
+\multicolumn{5}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Candidate & \bfseries Latency & \bfseries Cost & \bfseries Correctness & \bfseries Decision \\
+\midrule
+\endhead
+\midrule
+\multicolumn{5}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Cumulative frozen epochs (legacy) & ✗ Work grows with history; freeze → activation 906 s & ✗ Rebuilds Silver and all Gold every epoch & ✓ & Superseded \\
+Pure Lambda & ✓ Fast speed layer possible & ✗ Two analytical codebases & ✗ Double counting or loss at the cutoff & Rejected \\
+Pure Kappa through Kafka & ✓ & ✗ ≈ 40 GB of retention just for baselines & ⚠ History tied to broker retention & Rejected for history \\
+Flink replacing Spark & ≈ No demonstrated benefit at a 15-min cadence & ✗ Full rewrite & ≈ & Rejected \\
+Dual-sink / ClickHouse hot path & ✓ Saves about one Iceberg commit & ✗ Duplicated logic & ✗ Second source of truth for corrections & Rejected \\
+Window computation in ClickHouse & ≈ & ✗ Gold logic split across engines & ✗ Outside oracle coverage & Rejected \\
+\textbf{Continuous slot-incremental Spark (chosen)} & Work ∝ new slots; objective \textbf{not met} (\S\ref{sec:6.2}) & One engine, one codebase & ✓ Deterministic identities, recomputation, periodic oracle & \textbf{Accepted} \\
+\end{xltabular}
+}
+
+\begin{itemize}
+\item \textbf{Pure Lambda fails on distinct counts.} Merging a batch layer and a speed layer needs a clean cutoff \texttt{T}. A document seen on both sides of \texttt{T} (late arrival, republished file, translingual lag) is counted twice if the layers are summed, or lost if excluded from both. A correct merge would have to work on raw membership, which is effectively a third layer. We keep Lambda's real virtue, reproducible recomputation from immutable raw data, by isolating full recomputation in a periodic oracle.
+\item \textbf{Pure Kappa confuses a buffer with an archive.} About 39.6 GB of baseline history, times the replication factor, would duplicate data already held in create-only, checksummed Bronze. Kafka retention is a setting that can truncate history. The bootstrap therefore reads Bronze directly, and Kafka throughput and offset recovery must be proven on the live path.
+\item \textbf{Flink would not touch the bottleneck.} The measured limit is per-batch commit and coordination work (\S\ref{sec:6.4}), not trigger latency; legacy Spark trigger overhead was 1–3 s. One engine for bootstrap, oracle and streaming lowers cost and correctness risk. We do not claim Spark is faster than Flink.
+\item \textbf{No Gold logic in ClickHouse.} A late slot rewrites cells, endpoints and baselines up to 28 days ahead. Mirroring that in a second engine would create a second source of truth outside oracle coverage, and dashboards must present results rather than define them.
+\end{itemize}
+
+\textbf{Legacy motivation.} The earlier frozen-epoch design rebuilt Silver and all Gold every epoch, so its per-batch Gold time grew from 45 s to 149 s as data accumulated. Its global quality rule meant one bad row anywhere invalidated every window, so bursts could never rank.
+
+\section{Evidentiary Scope and GKE Topology}\label{sec:2.3}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.774\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.126\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.100\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[What each path can prove]{What each path can prove. A bootstrap success is never used as evidence of streaming behavior.}\label{tab:2.3}\\
+\toprule
+\bfseries Dimension & \bfseries (1) Historical Bootstrap & \bfseries (2) Live Streaming via Kafka \\
+\midrule
+\endfirsthead
+\multicolumn{3}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Dimension & \bfseries (1) Historical Bootstrap & \bfseries (2) Live Streaming via Kafka \\
+\midrule
+\endhead
+\midrule
+\multicolumn{3}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Engine and input & Spark batch over a frozen Bronze inventory for \texttt{[start,\allowbreak{} W)} & Structured Streaming (Silver) + Gold driver over Kafka \\
+Gold output cadence & \textbf{Natural:} 15m every quarter, 1h at \texttt{:00}, 24h at \texttt{00:00} & \textbf{Full:} all three widths at every 15-min endpoint \\
+Can demonstrate & Batch correctness against the oracle; bulk throughput; staged recovery & Streaming correctness; offsets and checkpoints; latency; Kafka lag; worker and driver failures \\
+Cannot demonstrate & Kafka throughput, offset recovery, streaming latency, the stream-kill experiment & Bulk bootstrap throughput \\
+\end{xltabular}
+}
+
+GKE runs in \texttt{us-\allowbreak{}central1-\allowbreak{}a} with two independent \texttt{e2-\allowbreak{}standard-\allowbreak{}4} nodes. Pod anti-affinity pins one Spark worker to each node, which satisfies the independent-node condition for scale-out.
+
+\begin{figure}[htbp]
+\centering
+\begin{adjustbox}{max width=\linewidth, max totalheight=0.78\textheight}
+\input{figures/fig-2-2.tex}
+\end{adjustbox}
+\caption[GKE deployment topology]{GKE deployment topology.}\label{fig:2.2}
+\end{figure}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.662\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.338\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[GKE deployment configuration]{GKE deployment configuration.}\label{tab:2.4}\\
+\toprule
+\bfseries Item & \bfseries Configuration \\
+\midrule
+\endfirsthead
+\multicolumn{2}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Item & \bfseries Configuration \\
+\midrule
+\endhead
+\midrule
+\multicolumn{2}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Spark Standalone & 1 master and 2 anti-affine workers. Each worker has 2 cores and 4 GiB Spark memory in an 8 GiB container, with a \texttt{20 Gi} scratch limit \\
+Live applications & The stream and the Gold driver are independent applications with 1-core, 1.5 GiB executors, using 2 cores each on 2 workers or 1 core each on 1 worker \\
+Concurrent drivers & Only the stream driver is selected by the shared driver Service; every other driver advertises its pod IP (\S\ref{sec:5.4}) \\
+Images and identity & Digest-pinned images (Python 3.14.4, Java 17.0.21, PySpark 4.1.3); Workload Identity with no static keys \\
+\end{xltabular}
+}

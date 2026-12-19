@@ -1,0 +1,31 @@
+% Generated from FINAL_REPORT_CONCISE.md; edit the Markdown or this file consistently.
+\chapter*{AI Tool Usage Disclosure}
+\addcontentsline{toc}{chapter}{AI Tool Usage Disclosure}
+\markboth{AI Tool Usage Disclosure}{AI Tool Usage Disclosure}
+\label{ch:ai}
+
+The team used the AI tools below. Each row states where the tool contributed and how the team verified that contribution.
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.701\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.966\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.144\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.188\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\toprule
+\bfseries AI Tool & \bfseries Location / Artifacts & \bfseries Purpose & \bfseries Team Verification \\
+\midrule
+\endfirsthead
+\multicolumn{4}{@{}l}{\footnotesize\emph{(continued)}}\\
+\toprule
+\bfseries AI Tool & \bfseries Location / Artifacts & \bfseries Purpose & \bfseries Team Verification \\
+\midrule
+\endhead
+\midrule
+\multicolumn{4}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Claude Code (Anthropic, Claude Opus model) & This report and its LaTeX version; defense slides; operations runbook and demo guide; the opt-in window-width selector and its unit tests; the GKE live experiments and the 9-day demo data load; read-only layer-size and burst queries; the local window-size benchmark & Writing and editing assistance, code implementation, experiment execution and evidence collection, all under the team's direction and explicit approval & Reviewed all diffs, unit tests, and GKE job logs; cross-checked every reported metric against raw run artifacts in Appendix B; verified text and numerical parity during Markdown-to-LaTeX conversion \\
+Gemini (Google) & Report structure, outline review, and editorial refactoring of this report & Mock rubric grading against \texttt{problem.\allowbreak{}md} §9; identifying redundant sections and missing structural pillars (the four-tier data-contract framing, compressed vs. uncompressed volume clarity, and plain-English intuitions); drafting refactoring and LaTeX formatting prompts & Reviewed all structural recommendations, explicitly approved the 7-chapter outline and scope decisions, and verified that condensation introduced no fabricated or altered numbers \\
+OpenAI Codex & Earlier repository modules, architecture decision records (ADRs), and local verification scripts & Boilerplate generation, refactoring, and test scaffolding during earlier implementation milestones & Inspected code and ADR semantics against coursework requirements, executed local test suites, and validated cloud behavior on GKE \\
+\end{xltabular}
+}
+
+All GKE cloud runs were authorized by the team and executed on the team's own GKE project, some of them by Claude Code under the team's explicit approval, and every reported number traces to the raw run artifacts listed in Appendix B. The team has reviewed the final code and report and takes full responsibility for them.

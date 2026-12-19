@@ -1,0 +1,14 @@
+\begin{tikzpicture}
+\node[box=3.6cm, fill=decfill] (LATE) at (0,0) {\textbf{Late slot / correction}\\(via Kafka)};
+\node[box=3.6cm] (SIL) at (4.8,0) {\textbf{Silver canonical MERGE}\\emit changed quarters Q*};
+\node[box=3.6cm] (CELL) at (9.6,0) {\textbf{Gold quarter overwrite}\\occ · evidence · cells\_*};
+\node[box=3.6cm] (DIRTY) at (9.6,-2.8) {\textbf{Dirty endpoints (T, W)}\\overlapping Q*};
+\node[box=3.6cm] (BASE) at (4.8,-2.8) {\textbf{Dependent baseline endpoints}\\(T + k·24h, W), k = 1…28};
+\node[box=3.6cm, fill=storefill] (REV) at (0,-2.8) {\textbf{New Gold / serving revisions}\\(old ones superseded atomically)};
+\draw[arr] (LATE) -- (SIL);
+\draw[arr] (SIL) -- (CELL);
+\draw[arr] (CELL) -- (DIRTY);
+\draw[arr] (DIRTY) -- (BASE);
+\draw[arr] (BASE) -- (REV);
+\draw[arr] (DIRTY.south) -- ++(0,-0.7) -| (REV.south);
+\end{tikzpicture}

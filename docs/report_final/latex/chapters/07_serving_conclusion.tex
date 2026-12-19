@@ -1,0 +1,168 @@
+% Generated from FINAL_REPORT_CONCISE.md; edit the Markdown or this file consistently.
+\chapter{Serving, Trade-off Synthesis, and Conclusion}\label{ch:7}
+
+\section{Release-Gated Serving and Dashboards}\label{sec:7.1}
+
+A dashboard must never show half an update. If an export crashes after writing 60\% of an endpoint's rows, viewers see a ``trend'' that is really missing data. In the target design, ClickHouse is a \textbf{disposable query projection}, never a compute engine:
+
+\begin{enumerate}
+\item \textbf{Revision.} The publisher writes one complete revision per changed endpoint (scope, window end, width), tagged with its pinned Gold snapshot.
+\item \textbf{Release.} Only when the inserted row count equals the Gold revision does it add one pointer row to \texttt{releases}.
+\item \textbf{Visibility.} Grafana reads only \texttt{released\_\allowbreak{}*} views, so partial inserts stay invisible and are cleaned up off-path.
+\end{enumerate}
+
+Dashboard SQL contains no windowing, deduplication or burst formulas. This replaces the legacy whole-generation export, which took 112–487 s, with work proportional to the endpoints that actually changed.
+
+\begin{figure}[htbp]
+\centering
+\begin{adjustbox}{max width=\linewidth, max totalheight=0.78\textheight}
+\input{figures/fig-7-1.tex}
+\end{adjustbox}
+\caption[Release-gated serving: revisions → releases → released views → Grafana]{Release-gated serving: revisions → releases → released views → Grafana.}\label{fig:7.1}
+\end{figure}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.979\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.021\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Serving and dashboard status]{Serving and dashboard status.}\label{tab:7.1}\\
+\toprule
+\bfseries Component & \bfseries Status (\mbox{2026-12-14}) \\
+\midrule
+\endfirsthead
+\multicolumn{2}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Component & \bfseries Status (\mbox{2026-12-14}) \\
+\midrule
+\endhead
+\midrule
+\multicolumn{2}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Legacy analytical and operational dashboards & Implemented for the legacy path only \\
+Release-gated ClickHouse serving for the current output contract & \textbf{Designed}, not implemented \\
+Grafana dashboard over released views, with drill-down & \textbf{Designed} \\
+9-day demonstration & One-off static projection of the 9-day Gold into the legacy ClickHouse tables: 41,173 windows, 28,125 baselines, 28,125 bursts \\
+Emerging event appearing \emph{during} replay & Not demonstrated (needs release-gated serving) \\
+\end{xltabular}
+}
+
+\begin{figure}[htbp]
+\centering
+\IfFileExists{figures/fig-7-2-grafana-9day-demo.png}{\includegraphics[width=\linewidth,height=0.42\textheight,keepaspectratio]{figures/fig-7-2-grafana-9day-demo.png}}{\IfFileExists{figures/fig-8-2-grafana.png}{\includegraphics[width=\linewidth,height=0.42\textheight,keepaspectratio]{figures/fig-8-2-grafana.png}}{\placeholderbox{Screenshot pending: save the Grafana capture as \texttt{figures/fig-7-2-grafana-9day-demo.png}}}}
+\caption[Grafana dashboard over a \textbf{static projection} of the 9-day cloud bootstrap's Gold tables into ClickHouse (loaded once for the defense, not through release-gated serving)]{Grafana dashboard over a \textbf{static projection} of the 9-day cloud bootstrap's Gold tables into ClickHouse (loaded once for the defense, not through release-gated serving). It shows the entity rankings for the 15-minute window ending \mbox{2026-12-11} 06:30 UTC, led by the rank-1 \texttt{RANKED} burst of Table~\ref{tab:4.4} (schibsted) with its count $x$, share, support, expected count, excess, lift and burst score.}\label{fig:7.2}
+\end{figure}
+
+\section{Correctness-over-Latency Trade-off Synthesis}\label{sec:7.2}
+
+Every shortcut below would have made the system faster or simpler. Each was rejected for the contract shown. The table records what that cost and how performance was recovered without giving the contract up.
+
+{\footnotesize\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.883\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.011\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.039\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.066\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Correctness-over-latency trade-offs]{Correctness-over-latency trade-offs. Every ``recovered'' entry passed an exact-parity check.}\label{tab:7.2}\\
+\toprule
+\bfseries Rejected Speed Shortcut & \bfseries Contract Chosen Instead & \bfseries Latency / Resource Cost Paid & \bfseries Accuracy-Preserving Optimization That Recovered Performance \\
+\midrule
+\endfirsthead
+\multicolumn{4}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Rejected Speed Shortcut & \bfseries Contract Chosen Instead & \bfseries Latency / Resource Cost Paid & \bfseries Accuracy-Preserving Optimization That Recovered Performance \\
+\midrule
+\endhead
+\midrule
+\multicolumn{4}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+\textbf{Approximate distinct counts (HyperLogLog)} & Exact counts via quarter-hour membership and the gap algorithm (\S\ref{sec:4.2}) & Membership persisted: on 12 slots the quarter tables held 1,634,469 \texttt{occ} and 1,509,450 \texttt{evidence} rows; full-cadence output reached 123.8 M window rows on 2 days & Natural cadence and sparse outputs: 123.8 M → 7.2 M window rows (−94.2\%), oracle 0/0 (GKE; confounded with other changes) \\
+\textbf{Silent watermark drops of late data} & Late slots enter as corrections and re-propagate to dependent endpoints and 28-day baselines (\S\ref{sec:5.1}) & All state persisted in Iceberg; one correction can dirty endpoints up to 28 days ahead (GKE cost not measured) & Recompute only the changed quarters: matched an independent diff in 18/18 batches (local) \\
+\textbf{Hash-only equality} & The fingerprint only indexes; equality is proven on full typed values, re-derived from Bronze if needed (\S\ref{sec:3.4}) & Extra Bronze reads for disputed or repeated keys; fail-closed on any collision & Thin Silver index with Bronze as payload evidence: −73.8\% Silver bytes, −90.0\% bulk shuffle, 0 row differences (local) \\
+\textbf{Dual-sink / ClickHouse hot path} & One source of truth in Iceberg Gold; ClickHouse as a release-gated projection (\S\ref{sec:7.1}) & About one more catalog commit per publication (p95 1.03 s); serving still to be built & Per-endpoint revisions instead of whole-generation exports (legacy 112–487 s each): designed, not measured \\
+\textbf{Pure Lambda (separate batch and speed code)} & One codebase for both paths; full recomputation in a periodic oracle (\S\ref{sec:2.2}) & Oracle runtime moved off the freshness path but still paid: 3,615 s on the 2-day bootstrap; 1,983 s per endpoint for a sweep & Natural cadence; lean persistence (−24.5\% runtime, local) \\
+\textbf{Exactly-once by assertion} (trust the checkpoint, skip receipts and owner checks) & Stage receipts, \texttt{UNRESOLVED} blocking, guarded owner release, frozen Gold plans (\S\ref{sec:5.2}) & Fixed costs of 87–96 s per batch and ≥ 184 s per tick, hypothesized to be this commit work. Three unsafe bootstrap attempts on GKE were refused at commit time, each after 58.6–61.3 s & Bounded scans: receipt lookups 1.6–2.7 s per tick; 51 ledger-status calls 2.772 s in total (before/after not measured) \\
+\textbf{Concurrent bootstrap and stream writers} & Serialized single writer and a create-only handoff record (\S\ref{sec:5.2}) & The stream waits for the bootstrap (406–483 s for 4 slots) & Natural cadence shortens the bootstrap Gold stage; handoff parity 27/27 (local) \\
+\end{xltabular}
+}
+
+\textbf{Synthesis.}
+
+\begin{enumerate}
+\item \textbf{Cost lived in data shape, not in parsing or commits.} It came from GKG's byte concentration, duplicated Silver payloads, full-width shuffles and full-cadence output; catalog commits had p95 1.03 s.
+\item \textbf{Removing redundant work recovered performance every time}, at exact parity, without sketches or silent drops.
+\item \textbf{Fail-closed controls held under real cloud stress.} Evictions, heap OOMs, a shared-Service defect and refused bootstraps never produced a partial commit.
+\item \textbf{What remains is coordination.} The fixed per-batch and per-tick cost bounds both freshness and scale-out, and it is the next target.
+\end{enumerate}
+
+\section{Limitations, Conclusion, and Roadmap}\label{sec:7.3}
+
+\subsection*{Limitations}
+\begin{itemize}
+\item \textbf{Freshness.} The p95 ≤ 120 s objective is \textbf{not met}: publish-to-Gold latency is 11–12 minutes at best. Several parts of the path are not instrumented:
+\begin{itemize}
+\item file detection (\texttt{t0}, \texttt{t1}), discovery-to-Bronze latency (\texttt{t0} → \texttt{t2}) and serving (\texttt{t7}, \texttt{t8});
+\item so end-to-end percentiles and dashboard query latency cannot be reported;
+\item publisher flush and marker latency (p50/p95) is not instrumented either.
+\end{itemize}
+\item \textbf{Evidence depth on the live path.}
+\begin{itemize}
+\item \textbf{Scope:} 8 replayed slots per run, n = 1 per configuration, and 7 minutes of paced load instead of 30.
+\item \textbf{No independent reference:} no oracle on the GKE stream output or on the 9-day bootstrap.
+\item \textbf{Corrections untested:} late-slot corrections were not exercised on GKE.
+\item \textbf{Endpoint digests:} a digest of the endpoint tables that excludes the publication ID was not computed.
+\end{itemize}
+\item \textbf{Failure coverage.}
+\begin{itemize}
+\item \textbf{On GKE:} only a worker-pod kill was injected (n = 1). The stream-driver (consumer) kill and the publisher interruption were run only locally.
+\item \textbf{Reconciliation:} \texttt{UNRESOLVED} reconciliation is qualified locally, not against GCS failure modes. The streaming Silver operation has no qualified reconciliation path; the driver incident needed operator action.
+\end{itemize}
+\item \textbf{Experiment tiers not run.}
+\begin{itemize}
+\item E02 isolation on GKE (local Gold-only results only).
+\item Scale-out to 4 or 8 workers (2-node trial quota).
+\item The 1× real-rate tier (2 h of wall time per repetition) and the ≥ 30-minute E01 tiers.
+\item The 1×/2×/5×/10× storage-amplification sweep.
+\item Per-tier publish rates (records/s and MB/s), Kafka storage and compression ratio, the size of the PostgreSQL control plane, and per-width shuffle and spill on GKE.
+\end{itemize}
+\item \textbf{Scale.}
+\begin{itemize}
+\item \textbf{Oracle-verified corpus:} 2.73 GB compressed (8.75 GB uncompressed).
+\item \textbf{Largest processed corpus:} 11.07 GB compressed, which is 55\% of the 20 GB lower bound on that basis. It expands to 35.55 GB of uncompressed TSV, within the 20–100 GB range on the expanded basis. It passed integrity checks but has no oracle comparison.
+\item \textbf{Fast replay:} replaying 20–100 GB in 120 s is infeasible on this cluster.
+\end{itemize}
+\item \textbf{Unbuilt or unqualified components.}
+\begin{itemize}
+\item \textbf{Ingestion and serving:} live \texttt{lastupdate} polling, automated gap recovery, a long-running live publisher (the runs used a replay feeder), and release-gated serving with its dashboard are not built.
+\item \textbf{Storage:} the thin Silver layout and selective GKG retention are tested locally only (n = 1); neither the Kafka harness nor the oracle and cloud qualification has been run on them. Locator partitioning by key is specified but not implemented.
+\end{itemize}
+\item \textbf{Interpretation.} Attention is not severity. The ranked bursts in Table~\ref{tab:4.4} are floor-driven, include single-source labels and are not oracle-verified, so they demonstrate ranking rather than detection accuracy.
+\end{itemize}
+
+\subsection*{Conclusion}
+
+We designed, built and hardened a reproducible platform for global news analytics on GKE, GCS, Kafka, Spark, Apache Iceberg and PostgreSQL. The following are verified and fail closed:
+
+\begin{itemize}
+\item the storage foundation;
+\item create-only Bronze provenance;
+\item the exact analytical core;
+\item the 2-day historical bootstrap, with an exact oracle match across all three widths.
+\end{itemize}
+
+The live incremental path runs on GKE. It produces identical results across topology, rate and a worker failure, and it absorbs a worker kill with no loss and no duplicate output. The thesis held throughout: \textbf{data contracts came first, and every speedup came from removing redundant work at exact parity.} What remains is freshness, limited by fixed coordination cost, and the serving layer that would make results visible as they happen.
+
+\subsection*{Priority Roadmap}
+\begin{enumerate}
+\item Run the oracle on the GKE stream output and on the 9-day bootstrap.
+\item Kill the stream driver and the publisher on GKE, and repeat the worker kill (n ≥ 3).
+\item Profile and reduce the per-batch (87–96 s) and per-tick (≥ 184 s) fixed costs, then rerun E01 at the real rate for ≥ 30 minutes with \texttt{t0}–\texttt{t8} instrumentation, under the parity rule.
+\item Rebuild the image with the width selector and run the single-width E02 tiers on GKE over a span of at least 24 h.
+\item Implement release-gated serving and capture a burst appearing during live replay.
+\end{enumerate}
+
+\textbf{Stretch goals:}
+
+\begin{itemize}
+\item benchmark Flink against Spark on identical slots;
+\item contrast transactional exactly-once sinks with the effectively-once design;
+\item evaluate bounded watermarks against full correction propagation;
+\item add burst alerts evaluated against curated real-world events.
+\end{itemize}

@@ -1,6 +1,6 @@
 # Chapters 1 and 2 — Problem, Requirements, GDELT Dataset, and System Architecture
 
-> **Status:** Draft 2 (English, 2026-12-13), aligned with `00_outline_and_conventions.md` (Revision 2).
+> **Status:** Draft 4 (English, 2026-12-14: adds §2.1.1, the 2026-12-14 deployment rows, and the final GKE evidence status), aligned with `00_outline_and_conventions.md` (Revision 2).
 > **Evaluation rubric mapping (`problem.md` §9):** *Architecture and streaming design* (15% total) is split into Chapter 1 (5%, requirement and SLO framing) and Chapter 2 (10%, architecture design and rationale). Chapter 1 also supplies the dataset profile and workload sizing that support *Ingestion pipeline* (15%, Chapter 3) and *Throughput and scalability experiments* (15%, Chapter 7).
 > **Conventions:** Value-type labels: **[M]** directly measured · **[D]** derived · **[E]** estimate · **[H]** hypothesis · **[NM]** not measured. Main results use only evidence dated **2026-12-12 or later** (including 2026-12-13 verification records cited with explicit date and path). Earlier measurements are labeled *(context, pre-2026-12-12)*. All timestamps are UTC; windows are half-open `[T − W, T)`.
 
@@ -283,6 +283,51 @@ flowchart TB
 
 *Table 2.1. Component roles in the target architecture. Source: ADR-008 (*Technology decisions*); `docs/report/project_report.md` §2.1, §4.*
 
+### 2.1.1 The Incremental Path as Deployed on GKE (2026-12-14)
+
+The design in Fig. 2.1 was first executed end to end on GKE on 2026-12-14 (Chapter 7, §7.10). The deployed incremental path
+has three long-running or one-shot processes, each a separate Kubernetes Job and a separate Spark application:
+
+1. **Historical bootstrap** (Spark batch) over `[start, W)`, natural output cadence (ADR-012), `lean` Gold persistence
+   (ADR-009 O1), writing a slot ledger in which every source before `W` is `HISTORICAL_COMMITTED`.
+2. **Handoff record** (`storage.handoff.record`): a create-only control record `handoff:<ledger>` that fixes the
+   watermark `W` and the per-partition Kafka end offsets of the three topics. The stream starts from these offsets,
+   never from `earliest` (ADR-008 A17; `docs/architecture/data_flow.md` §6).
+3. **Silver stream** (Spark Structured Streaming, `foreachBatch`) and a separate **Gold driver** process. The Gold
+   driver continues the bootstrap's Gold namespace at **full cadence from `W`** (`full_cadence_from = W`; ADR-012 with
+   the cadence boundary qualified in `docs/verification/m6_local_handoff_qualification.md`). It is separate from the
+   stream so that a Gold failure never stops Silver ingestion. Each tick either **resumes** an unfinished frozen plan
+   (control row `gold-driver-plan:<namespace>`, state `PLANNED`) or freezes a new one before calling `GoldCore.run`.
+   The plan pins the Silver snapshot vector, the event-time clock and a content-addressed (SHA-256) presence object,
+   so a retried tick recomputes exactly the same coverage (`processing/streaming/gold_driver.py`, module docstring).
+
+**Lean incremental flag (experiment-only).** ADR-009 O1 accepts `lean` Gold persistence only for the first
+publication of a namespace (bulk/bootstrap); an incremental publication in `lean` is refused by default. For the GKE
+experiments of 2026-12-14 the Gold driver ran with `BPRIME_EXPERIMENT_LEAN_INCREMENTAL=1` ("ADR-009 O1 extension
+2026-12-14", `gold_driver.py` docstring), which lets incremental publications use `lean` persistence. This flag is
+an **experiment setting, not the production default**: `full` remains the audit mode. Every manifest of these runs
+records `persistence_mode: lean` (`.local-data/m6-cloud-h/run/run2/70-gold-manifest-1500.json`).
+
+**Step-3 scan-bounding fixes.** A local controlled-rate replay baseline (`processing/replay_local.py`, "as-is, before
+the hot-spot fixes") and `docs/verification/m3_local_incremental_qualification.md` (Open item 4, "Unbounded per-tick
+scans") identified three per-tick costs that grow with history rather than with the new batch. All three were fixed
+in commit `79c988c` ("bound ledger/committed_step/sources scans, add lean incremental flag and replay feeder"):
+
+| Fix | Before | After | Code |
+|---|---|---|---|
+| #1 Bounded ledger reads | Every stream status tick read **every** slot-ledger row (`Ledger.slots`) | Status reads only slots from one day before the oldest unfinished slot (`since`); terminal rows below it never change | `storage/ledger.py:77`; `processing/streaming/incremental.py:201` |
+| #2 Bounded receipt lookup | `committed_step` scanned the table's **whole** snapshot lineage through Spark SQL metadata tables | Walks parent links from the current snapshot down to the operation's `base` snapshot only (Iceberg table API, no Spark job); falls back to the full lineage only if `base` is not an ancestor | `storage/spark.py` (`committed_step`, `_ancestors_after`) |
+| #3 Bounded `sources` read | The Gold driver's reject rule read the **whole** Bronze `sources` table each tick | Reads only the registrations of the versions it maps | `processing/streaming/gold_driver.py:231, 343` |
+
+*Table 2.1a. Step-3 bottleneck fixes in the incremental path (commit `79c988c`). Source: code comments cited in the
+table; `docs/verification/m3_local_incremental_qualification.md` §Open items; `docs/verification/m6_local_handoff_qualification.md` §Limits.*
+
+No before/after timing of these three fixes on identical input is available in the evidence read for this draft;
+their effect is therefore **not quantified** here [NM]. The GKE runs record the bounded costs after the fixes: the
+stream's 51 ledger-status calls in h-run2 took 2.772 s in total (last call 0.0069 s over 12 slots), and every Gold
+driver publication (9 across run1, h-run2, h3, h4 and h6) spent 1.6–2.7 s in 31 `committed_step` calls reading 30 snapshots [M]
+(`.local-data/m6-cloud-h/run/run2/47-chain.out`, `M6H_STREAM_STATUS` and `M6H_DRIVER_TICKS`).
+
 ## 2.2 Trade-off Analysis on the Latency–Cost–Correctness Triangle
 
 Every architectural candidate is evaluated across three vertices:
@@ -479,6 +524,8 @@ flowchart TB
 | Spark Standalone | 1 master, 2 workers (one per node via anti-affinity), 2 cores / 4 GiB each (3 GiB executor heap, 8 GiB container limit); worker scratch `emptyDir` restored from 8 Gi to 20 Gi on 2026-12-12 [M] |
 | Application image (2026-12-12 baseline) | Digest-pinned `application@sha256:1574a0d4…60e4`, built from clean detached worktree at commit `6265935`; passed runtime verify, offline build probe, and F5 classpath probe (`CLASSPATH_PROBE_OK`) [M] |
 | Application image (2026-12-13 attempt f) | Digest-pinned `bprime-m6-20261213d` (`application@sha256:b2730b4e…8965`), commit `da5315e`, code fingerprint `78643188…` [M] |
+| Application image (2026-12-14, live incremental experiments) | Digest-pinned `bprime-m6-20261214e` (`application@sha256:d803a24f…5f26`), source commit `79c988c`, processing artifact `fe7528e8…`; gates build, F5 classpath probe, runtime verify and Step-2/3 module check all PASS [M] (`.local-data/m6-image-20261214e/provenance.json`). The 9-day bootstrap (attempt g, 2026-12-13) ran the attempt-f image `sha256:b2730b4e…8965` at commit `da5315e` [M] |
+| Spark applications (2026-12-14) | Stream and Gold driver each an independent Spark application, `spark.executor.cores = 1`, `spark.executor.memory = 1536m`, `spark.cores.max = 2` (2 workers) or `1` (1 worker); only the stream driver sits behind the `spark-driver` Service, other drivers advertise their pod IP (§7.10.4) [M] |
 | Storage | Bronze `gs://gdelt-a9-bronze-aed0ab65`; Lake `gs://gdelt-a9-lake-ebef9616/warehouse`; Iceberg JDBC catalog `iceberg_bprime` in PostgreSQL [M] |
 | Identities (Workload Identity) | `gdelt-driver` and `gdelt-worker` → `gdelt-bronze-reader` (Bronze read, lake `objectAdmin`); `gdelt-ingestion` → `gdelt-bronze-writer` (Bronze create-only) [M] |
 | Auxiliary services during bootstrap | Kafka, ClickHouse, and Grafana scaled to 0 replicas during cloud bootstrap attempt f to preserve cluster headroom [M] |
@@ -504,4 +551,4 @@ Table 2.8 maps each minimum requirement in `problem.md` §3 to its implementing 
 - Architectural choices are driven by four explicit requirement axes (§1.2), with correctness enforced as a hard constraint (ADR-009).
 - Continuous slot-incremental Spark uses **one engine and one transformation codebase** across both paths, **one source of truth** for Gold, and create-only Bronze on GCS as the foundation for reproducible reprocessing.
 - Pure Lambda, pure Kappa, Flink, dual-sink hot paths, and ClickHouse-side window computation were rejected because they either violate correctness constraints or increase complexity without demonstrated latency benefits.
-- **Primary evidence gap:** Although Iceberg on GCS and the two-day historical bootstrap (attempt f, 2026-12-13) are now **Cloud qualified**, the 120 s freshness SLO, Kafka throughput, multi-node scale-out, and stream-worker failure recovery all depend on running the **incremental streaming path on GKE**, which has not yet been executed (Tables 2.4 and 2.8).
+- **Evidence status (2026-12-14):** Iceberg on GCS and the two-day historical bootstrap (attempt f) are **Cloud qualified**. A 9-day, 11.07 GB bootstrap (attempt g) completed on GKE with all integrity checks but without oracle reconciliation (Chapter 7, §7.7). The **incremental streaming path has run on GKE** (bootstrap → handoff → stream + Gold driver; §2.1.1, Chapter 7 §7.10) in four configurations: 1 and 2 workers, maximum and paced rate, and with a worker-pod kill. All four produced `94,771` accepted rows and identical Gold row counts (Chapter 5, Table 5.7). Still open: no oracle on the GKE stream output; the 120 s freshness SLO is not met (`≈ 11–12 min` publish-to-Gold at 15× real rate; Chapter 7, §7.3); no stream-driver kill on GKE.

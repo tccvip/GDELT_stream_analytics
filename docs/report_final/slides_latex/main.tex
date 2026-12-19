@@ -1,0 +1,479 @@
+% IT4931 final defense deck (12 main slides + 4 backup). Source of truth: FINAL_REPORT_CONCISE.md.
+% Self-contained: compile with pdfLaTeX (latexmk -pdf main.tex, ./build.sh, make, or Overleaf).
+\documentclass[aspectratio=169,11pt]{beamer}
+
+% ---------------------------------------------------------------- encoding & fonts
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{newunicodechar}
+\usepackage{appendixnumberbeamer}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{adjustbox}
+\usepackage[most]{tcolorbox}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds,shapes.geometric,shapes.misc,calc}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+
+% ---------------------------------------------------------------- palette (matches the report)
+\definecolor{navy}{HTML}{1B365D}
+\definecolor{slate}{HTML}{4A6572}
+\definecolor{boxfill}{HTML}{EEF3F8}
+\definecolor{storefill}{HTML}{FCF1E3}
+\definecolor{decfill}{HTML}{FFF8DC}
+\definecolor{notefill}{HTML}{FFF6C8}
+\definecolor{grpfill}{HTML}{F7F7F7}
+\definecolor{accent}{HTML}{8C2D19}
+\definecolor{calloutbg}{HTML}{F2F4F6}
+\definecolor{okgreen}{HTML}{2E6B3A}
+
+\input{figures/tikzstyles.tex}
+
+% ---------------------------------------------------------------- flat theme
+\usetheme{default}
+\setbeamertemplate{navigation symbols}{}
+\setbeamercolor{normal text}{fg=black!88,bg=white}
+\setbeamercolor{structure}{fg=navy}
+\setbeamercolor{frametitle}{fg=navy,bg=white}
+\setbeamercolor{title}{fg=navy}
+\setbeamercolor{alerted text}{fg=accent}
+\setbeamerfont{frametitle}{series=\bfseries,size=\large}
+\setbeamerfont{framesubtitle}{series=\mdseries,size=\footnotesize}
+\setbeamercolor{framesubtitle}{fg=slate}
+\setbeamertemplate{itemize items}[circle]
+\setbeamertemplate{itemize subitem}{\color{slate}\textendash}
+\makeatletter
+\setbeamertemplate{frametitle}{%
+  \vspace*{0.2cm}{\usebeamerfont{frametitle}\usebeamercolor[fg]{frametitle}\insertframetitle}%
+  \ifx\insertframesubtitle\@empty\else\par{\usebeamerfont{framesubtitle}\usebeamercolor[fg]{framesubtitle}\insertframesubtitle}\fi
+  \par\vspace{0.05cm}{\color{navy}\rule{\linewidth}{0.6pt}}}
+\makeatother
+\setbeamertemplate{footline}{%
+  \leavevmode\hbox to\paperwidth{\hspace{0.5cm}{\color{slate}\tiny\insertshorttitle\ \textbar\ IT4931}\hfill{\color{slate}\tiny\slidesrc}\hspace{0.6cm}
+  {\color{slate}\tiny\insertframenumber\,/\,\inserttotalframenumber}\hspace{0.5cm}}\vspace{0.25cm}}
+\setlength{\leftmargini}{1.1em}
+
+% ---------------------------------------------------------------- slide helpers
+\newtcolorbox{callout}[1][]{enhanced,colback=calloutbg,colframe=slate!70,boxrule=0pt,leftrule=2.5pt,
+  before skip=3pt,after skip=3pt,arc=0pt,outer arc=0pt,left=6pt,right=6pt,top=3pt,bottom=3pt,fontupper=\small,#1}
+\newcommand{\kpi}[2]{\begin{tcolorbox}[enhanced,colback=boxfill,colframe=navy!60,boxrule=0.4pt,arc=2pt,
+  halign=center,valign=center,left=2pt,right=2pt,top=3pt,bottom=3pt,height=1.6cm,before skip=2pt,after skip=4pt]
+  {\large\bfseries\color{navy}#1\par}\vspace{1pt}{\scriptsize\color{black!75}#2\par}\end{tcolorbox}}
+\newcommand{\fig}[2][0.7]{\begin{adjustbox}{max width=\linewidth,max totalheight=#1\textheight,center}\input{figures/#2}\end{adjustbox}}
+\gdef\slidesrc{}
+\newcommand{\src}[1]{\gdef\slidesrc{#1}} % printed in the footline
+\newcommand{\code}[1]{\texttt{#1}}
+
+% ---------------------------------------------------------------- unicode used in the copied figures
+\newunicodechar{§}{\S}
+\newunicodechar{·}{\ensuremath{\cdot}}
+\newunicodechar{×}{\ensuremath{\times}}
+\newunicodechar{÷}{\ensuremath{\div}}
+\newunicodechar{±}{\ensuremath{\pm}}
+\newunicodechar{–}{--}
+\newunicodechar{—}{---}
+\newunicodechar{−}{\ensuremath{-}}
+\newunicodechar{…}{\ldots}
+\newunicodechar{′}{\ensuremath{'}}
+\newunicodechar{→}{\ensuremath{\rightarrow}}
+\newunicodechar{⇒}{\ensuremath{\Rightarrow}}
+\newunicodechar{≈}{\ensuremath{\approx}}
+\newunicodechar{≤}{\ensuremath{\leq}}
+\newunicodechar{≥}{\ensuremath{\geq}}
+\newunicodechar{∈}{\ensuremath{\in}}
+\newunicodechar{∩}{\ensuremath{\cap}}
+\newunicodechar{∪}{\ensuremath{\cup}}
+\newunicodechar{∅}{\ensuremath{\emptyset}}
+\newunicodechar{Δ}{\ensuremath{\Delta}}
+
+% ---------------------------------------------------------------- metadata (from ../latex/main.tex; team fields are blank there)
+\title{Global News Event Stream Analytics with GDELT}
+\subtitle{IT4931 --- Big Data Storage and Processing \textbullet\ Final Project Defense}
+\author{Tang Tran Manh Hung (20230037) \quad\textbullet\quad Mai Le Phu Quang (20230058) \quad\textbullet\quad Truong Cong Canh (20230017)}
+\date{2026-12-14}
+\hypersetup{pdftitle={Global News Event Stream Analytics with GDELT -- IT4931 Defense},colorlinks=true,urlcolor=slate,linkcolor=navy}
+\newcommand{\repourl}{\url{https://github.com/tccvip/GDELT_stream_analytics}}
+
+\begin{document}
+
+% ================================================================= PART 1 (about 3 min)
+% ---------------------------------------------------------------- 1
+\begin{frame}[plain]
+  \vspace*{0.6cm}
+  {\small\color{slate}IT4931 --- Big Data Storage and Processing \textbullet\ Final Project Defense\par}
+  \vspace{0.35cm}
+  {\color{navy}\rule{\linewidth}{0.8pt}\par}\vspace{0.25cm}
+  {\LARGE\bfseries\color{navy}Global News Event Stream Analytics with GDELT\par}
+  \vspace{0.2cm}{\color{navy}\rule{\linewidth}{0.8pt}\par}
+  \vspace{0.45cm}
+  \begin{callout}[fontupper=\normalsize]
+    \textbf{Thesis.} Data contracts first; latency optimized strictly by removing redundant work at exact (0/0) parity.
+  \end{callout}
+  \vspace{0.3cm}
+  {\small
+  \begin{tabular}{@{}>{\bfseries\color{slate}}l >{\raggedright\arraybackslash}p{11cm}@{}}
+    Team & Tang Tran Manh Hung (20230037) \textbullet\ Mai Le Phu Quang (20230058)\newline Truong Cong Canh (20230017)\\
+    Repository & \repourl\\
+    Code revision & commit \code{79c988c} (GKE live experiments)\\
+    Date & 2026-12-14\\
+  \end{tabular}}
+\end{frame}
+
+% ---------------------------------------------------------------- 2
+\begin{frame}{Problem Framing and GDELT Empirical Anomalies}
+  \framesubtitle{Which topics increased most strongly in the latest window relative to the 28-day history?}
+  \small
+  \begin{columns}[T,onlytextwidth]
+    \column{0.46\textwidth}
+    \textbf{\color{navy}Four requirement axes}\\[2pt]
+    {\footnotesize
+    \begin{tabularx}{\linewidth}{@{}>{\bfseries}l X@{}}
+      \toprule
+      Freshness & Source-ready to dashboard, p95 ≤ 120 s\\
+      28-day baseline & $T - k\cdot 24$h, $k = 1\ldots 28$; support ≥ 7\\
+      Exact queries & Sliding 15m / 1h / 24h, 15-min step; exact distinct counts\\
+      Recovery & Immutable Bronze; no observable loss or duplication\\
+      \bottomrule
+    \end{tabularx}}
+    \vspace{4pt}
+    \begin{callout}[fontupper=\footnotesize]
+      \textbf{Workload (9 days):} 11.07 GB compressed ZIP / 35.55 GB uncompressed TSV, all decompressed and parsed by Spark.
+    \end{callout}
+    \column{0.5\textwidth}
+    \textbf{\color{navy}Three anomalies that drove the design}
+    \begin{itemize}
+      \item \textbf{GKG dominates:} $\approx$\,97.8\% of compressed bytes; translingual GKG is 1.95$\times$ the main feed.
+      \item \textbf{Silent ID collisions:} translingual \code{GKGRECORDID} resets after $\approx$\,2,870 records, giving 4,341 reused IDs. Single-keyed, 8.3\% of GKG documents would vanish $\Rightarrow$ composite GKG key.
+      \item \textbf{Malformed rows:} 44 \code{INVALID\_UTF8} + 90 \code{INVALID\_COLUMN\_COUNT} rows in 8 of 32 files $\Rightarrow$ exact source-row accounting.
+    \end{itemize}
+  \end{columns}
+  \src{Report Ch.~1: Table 1.1, Table 1.3, \S1.3, \S1.4}
+\end{frame}
+
+% ---------------------------------------------------------------- 3
+\begin{frame}{Architecture and Key Design Trade-offs}
+  \framesubtitle{Two paths, one transformation codebase, one serialized writer}
+  \fig[0.46]{fig-2-1-slide.tex}
+  \vspace{-12pt}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.32\textwidth}
+    \begin{callout}[fontupper=\scriptsize]
+      \textbf{No pure Lambda.} Distinct counts are non-additive: a document on both sides of the cutoff is counted twice or lost.
+    \end{callout}
+    \column{0.32\textwidth}
+    \begin{callout}[fontupper=\scriptsize]
+      \textbf{No pure Kappa.} $\approx$\,40 GB of retention just for baselines; Kafka retention is not an archive.
+    \end{callout}
+    \column{0.32\textwidth}
+    \begin{callout}[fontupper=\scriptsize]
+      \textbf{No Flink switch.} The bottleneck is per-batch commit work, not trigger latency (legacy trigger 1--3 s).
+    \end{callout}
+  \end{columns}
+  \src{Simplified from report Fig.~2.1; Table 2.2, \S2.2}
+\end{frame}
+
+% ---------------------------------------------------------------- 4
+\begin{frame}{Four-Tier Data Contracts and Storage Foundation}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.68\textwidth}
+    {\scriptsize\setlength{\tabcolsep}{3pt}
+    \begin{tabularx}{\linewidth}{@{}>{\bfseries\raggedright\arraybackslash}p{1.95cm} >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+      \toprule
+      Tier & Contract & Evidence on GKE\\
+      \midrule
+      1.~Accounting & Every row has one disposition: \code{T = ACCEPTED + TYPED\_REJECT + PARSER\_REJECT}; \code{CONSUMED} only after a content proof & 1,152 / 1,152 and 5,184 / 5,184 versions pass\\
+      2.~Identity & Deterministic \code{row\_id} and canonical keys; a hash locates, never proves equality & 0 duplicate canonical keys; 11,560 re-read rows $\rightarrow$ 0 duplicates\\
+      3.~Temporal,\newline quality & Event time only; late data as corrections; quality per window & 2-day oracle 0/0 across all three widths\\
+      4.~Commit,\newline serving & Atomic receipted commits; \code{UNRESOLVED} blocks writers; frozen Gold plans & Iceberg on GCS 8/8; crashed Gold driver resumed its exact plan\\
+      \bottomrule
+    \end{tabularx}}
+    \column{0.29\textwidth}
+    \kpi{1,152 / 1,152}{sources registered in create-only GCS Bronze (\code{if\_generation\_match=0})}
+    \vspace{-4pt}
+    \kpi{8 / 8}{Iceberg-on-GCS checks pass}
+    \vspace{-4pt}
+    \kpi{p95 1.03 s}{per Iceberg commit (200 commits; gate p95 ≤ 2.0 s)}
+  \end{columns}
+  \src{Report Table 3.1, Table 3.2, Table 3.5}
+\end{frame}
+
+% ---------------------------------------------------------------- 5
+\begin{frame}{Accuracy-Preserving Optimizations at Exact (0/0) Parity}
+  \framesubtitle{Remove work the contracts prove redundant; never approximate}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.32\textwidth}
+    \kpi{$-$73.8\% \;/\; $-$90.0\%}{Thin Silver index: Silver bytes / bulk shuffle (local, 8 real slots)}
+    \column{0.32\textwidth}
+    \kpi{$-$77.9\%}{Selective GKG retention, 14 of 27 fields kept: canonical GKG bytes (local)}
+    \column{0.32\textwidth}
+    \kpi{123.8 M $\rightarrow$ 7.2 M}{Natural bootstrap cadence: window rows, oracle 0/0 (GKE)}
+  \end{columns}
+  \vspace{4pt}
+  \small
+  \begin{itemize}
+    \item \textbf{Hash indexes only:} \code{payload\_hash} finds candidate equal rows; equality is proven on full typed values, re-derived from Bronze; any collision fails closed.
+    \item \textbf{Bronze is the only full-payload store:} Silver keeps a 10-column identity and provenance index.
+    \item \textbf{9-day result on GKE:} Silver = 3.727 GB, i.e.\ 0.34$\times$ compressed Bronze, against 35.545 GB of uncompressed TSV.
+    \item \textbf{Also:} lean Gold persistence $-$24.5\% runtime (local).
+  \end{itemize}
+  \src{Report Table 3.4, Table 3.6, \S3.4, \S6.4}
+\end{frame}
+
+% ================================================================= PART 2 (about 3 min)
+% ---------------------------------------------------------------- 6
+\begin{frame}{Exact Windowed Analytics: the Gap Algorithm}
+  \fig[0.3]{fig-4-1.tex}
+  \vspace{-2pt}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.49\textwidth}
+    \begin{callout}[fontupper=\scriptsize]
+      \textbf{In plain terms.} Doc A mentions theme X in two quarters. Summing four 15-minute counts gives X = 3; the true hourly distinct count is 2: distinct counts are not additive. HyperLogLog would change rankings and break exact oracle parity, so it was rejected.
+    \end{callout}
+    \column{0.49\textwidth}
+    \begin{itemize}\scriptsize
+      \item \textbf{Gap algorithm:} an occurrence of $u$ in quarter $q$ counts iff \code{prev\_q(u) < T − W}: one pass over cells, no \code{COUNT(DISTINCT)} on raw rows.
+      \item \textbf{Window-scoped quality:} a defect degrades only windows it overlaps; matched the prediction exactly (145,257 of 211,116 rows, local).
+    \end{itemize}
+  \end{columns}
+  \src{Report Fig.~4.1, \S4.2, \S4.3}
+\end{frame}
+
+% ---------------------------------------------------------------- 7
+\begin{frame}{Streaming Correctness on GKE}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.49\textwidth}
+    \kpi{0 / 0}{2-day bootstrap vs.\ oracle across 779,541 window rows (15m/1h/24h)}
+    \column{0.49\textwidth}
+    \kpi{94,771}{accepted Silver rows in all 4 live runs; 48/48 consumed; lag 0}
+  \end{columns}
+  \vspace{2pt}
+  {\scriptsize\setlength{\tabcolsep}{4pt}
+  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X r r r@{}}
+    \toprule
+    \textbf{Live run (8 replayed slots)} & \textbf{Stream batches} & \textbf{Spark input rows} & \textbf{Silver rows}\\
+    \midrule
+    2 workers, max rate & 3 & 284,313 & 94,771\\
+    1 worker, max rate & 2 & 284,313 & 94,771\\
+    2 workers, max rate + worker kill & 3 & 295,873 & 94,771\\
+    2 workers, paced & 4 & 284,313 & 94,771\\
+    \bottomrule
+  \end{tabularx}}
+  \vspace{1pt}
+  {\footnotesize Identical row counts in all 8 Gold tables (e.g.\ windows 1,690,070).\par}
+  \vspace{2pt}
+  \begin{callout}[fontupper=\footnotesize]
+    \textbf{94,775 $\rightarrow$ 94,771 is exact:} 4 GKG rows were \code{INVALID\_UTF8} parser rejects, recorded in the publication markers and never sent to Kafka. Offsets confirm: 18,316 + 36,743 + 39,712 = 94,771.
+  \end{callout}
+  \src{Report Table 5.2, Table 5.3, \S5.3}
+\end{frame}
+
+% ---------------------------------------------------------------- 8
+\begin{frame}{Fault Tolerance: Worker-Pod Kill on GKE}
+  \framesubtitle{Spark worker 1 deleted while stream batch 1 was in flight}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.19\textwidth}\kpi{0}{lost records}
+    \column{0.19\textwidth}\kpi{0}{duplicate outputs}
+    \column{0.19\textwidth}\kpi{+11,560}{re-read input rows}
+    \column{0.19\textwidth}\kpi{18.9 s}{worker re-registered}
+    \column{0.19\textwidth}\kpi{+51 s}{end to end vs.\ baseline}
+  \end{columns}
+  \vspace{6pt}
+  \begin{adjustbox}{max width=\linewidth,center}
+  \begin{tikzpicture}[x=0.85cm]
+    \draw[thick, slate] (0,0) -- (16.5,0);
+    \foreach \x/\tm/\lab in {0/0/{pod\\deleted}, 1.6/+1.4 s/{executor\\lost}, 3.4/+16.3 s/{pod\\Ready}, 5.2/+18.9 s/{worker\\registered}, 8.6/+5 min 13 s/{batch 1\\committed once}, 12.6/+12 min 31 s/{first Gold\\publication}, 16.5/+15 min 57 s/{converged\\(clock 15:00)}}{
+      \fill[navy] (\x,0) circle (2.2pt);
+      \node[above, font=\scriptsize\bfseries, color=navy] at (\x,0.08) {\tm};
+      \node[below, font=\scriptsize, align=center] at (\x,-0.08) {\lab};
+    }
+  \end{tikzpicture}
+  \end{adjustbox}
+  \vspace{4pt}
+  \begin{callout}[fontupper=\footnotesize]
+    \textbf{Honest semantics:} at-least-once \emph{execution} $\rightarrow$ effectively-once \emph{observable results} from Kafka to Gold, via deterministic \code{row\_id}, atomic Iceberg commits, the content-verified slot ledger, stage receipts and the frozen Gold plan. Observed for one worker kill (n = 1); +51 s is partly workload, not fault.
+  \end{callout}
+  \src{Report Table 5.4, Table 5.5, Table 5.6}
+\end{frame}
+
+% ================================================================= PART 3 (about 3 min)
+% ---------------------------------------------------------------- 9
+\begin{frame}{RQ1 and RQ3: Throughput, Freshness, and Scale-Out}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.49\textwidth}\fig[0.56]{fig-6-1.tex}
+    \column{0.49\textwidth}\fig[0.56]{fig-6-2.tex}
+  \end{columns}
+  \vspace{2pt}
+  \begin{callout}[fontupper=\footnotesize]
+    \textbf{Headroom:} keeps up at 15$\times$ the real rate; 7.2$\times$ real time at maximum rate.
+    \textbf{But:} 11--12 min publish-to-Gold vs.\ the 120 s objective, and sub-linear scale-out ($S(2) = 1.17$, $E(2) = 58\%$, Amdahl $f_s \approx 0.71$).
+    \textbf{Same root cause:} fixed per-batch (87--96 s) and per-tick (≥ 184 s) coordination cost.
+  \end{callout}
+  \src{Report Fig.~6.1, Fig.~6.2, Table 6.3, Table 6.5}
+\end{frame}
+
+% ---------------------------------------------------------------- 10
+\begin{frame}{RQ3 and RQ2: Data Volume and Window Cost}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.6\textwidth}
+    {\footnotesize\setlength{\tabcolsep}{4pt}
+    \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X r r r@{}}
+      \toprule
+      \textbf{Bootstrap on GKE} & \textbf{2-day} & \textbf{9-day} & \textbf{Ratio}\\
+      \midrule
+      Compressed input (ZIP) & 2.73 GB & 11.07 GB & 4.06$\times$\\
+      Uncompressed input (TSV) & 8.749 GB & 35.545 GB & 4.06$\times$\\
+      Bronze $\rightarrow$ Silver time & 1,206 s & 4,731.3 s & \textbf{3.92$\times$}\\
+      Silver $\rightarrow$ Gold time & 1,351 s & 3,829.2 s & 2.83$\times$\\
+      Silver bytes on GCS & 0.915 GB & 3.727 GB & 4.07$\times$\\
+      \bottomrule
+    \end{tabularx}}
+    \vspace{2pt}
+    {\scriptsize 9-day run: integrity checks pass, no oracle. Scratch $\approx$\,14 GiB of \code{20~Gi}: headroom is thin.\par}
+    \column{0.36\textwidth}
+    \begin{callout}[fontupper=\footnotesize]
+      \textbf{Silver scales linearly:} 3.92$\times$ time for 4.06$\times$ bytes.
+    \end{callout}
+    \begin{callout}[fontupper=\footnotesize]
+      \textbf{Window cost (local, Gold only):} 15m / 1h / 24h alone take 80.7 / 90.1 / 93.3 s vs.\ 115.6 s for all three $\Rightarrow$ $\approx$\,74 s shared, width-independent work.
+    \end{callout}
+  \end{columns}
+  \src{Report Table 6.4, Table 6.6, Table 3.6}
+\end{frame}
+
+% ---------------------------------------------------------------- 11
+\begin{frame}{Real-Data Burst Demo (9-Day Dataset)}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.47\textwidth}
+    \centering
+    \IfFileExists{figures/fig-7-2-grafana-9day-demo.png}{\includegraphics[width=\linewidth,height=0.55\textheight,keepaspectratio]{figures/fig-7-2-grafana-9day-demo.png}}{%
+      \IfFileExists{figures/fig-8-2-grafana.png}{\includegraphics[width=\linewidth,height=0.55\textheight,keepaspectratio]{figures/fig-8-2-grafana.png}}{%
+        \fbox{\parbox[c][0.5\textheight][c]{0.92\linewidth}{\centering\color{slate}\footnotesize Grafana screenshot pending:\\ save as \code{figures/fig-7-2-grafana-9day-demo.png}}}}}
+    \par\vspace{2pt}{\scriptsize\color{slate}Static one-off projection of the 9-day Gold into ClickHouse/Grafana (41,173 windows; 28,125 bursts), not release-gated serving.\par}
+    \column{0.5\textwidth}
+    {\scriptsize\setlength{\tabcolsep}{3pt}
+    \begin{tabularx}{\linewidth}{@{}r >{\raggedright\arraybackslash}X r r r@{}}
+      \toprule
+      \textbf{\#} & \textbf{Label (15m window, 2026-12-11)} & \textbf{$x$} & \textbf{Score} & \textbf{Sources}\\
+      \midrule
+      1 & schibsted (06:30) & 87 & 297.44 & 1\\
+      2 & don mclean (02:30) & 50 & 220.56 & 43\\
+      3 & don mclean (02:15) & 47 & 215.60 & 41\\
+      4 & buddy holly (02:15) & 39 & 178.90 & 34\\
+      5 & kirt webster (02:15) & 36 & 165.14 & 30\\
+      \bottomrule
+    \end{tabularx}}
+    \begin{itemize}\footnotesize
+      \item \textbf{Real event:} ranks 2--8 are one story, the death of Don McLean, carried by up to 43 distinct sources.
+      \item \textbf{Floor-driven:} expected $N\mu = 0$ in all top 10, so score = share $\div$ the $10^{-4}$ floor.
+      \item \textbf{Single-source inflation:} ranks 1, 9 and 10 have source diversity 1.
+    \end{itemize}
+  \end{columns}
+  \src{Report Table 4.4, Fig.~7.2, Table 7.1}
+\end{frame}
+
+% ---------------------------------------------------------------- 12
+\begin{frame}{Trade-off Synthesis, Honest Gaps, and Next Steps}
+  \footnotesize
+  \begin{columns}[T,onlytextwidth]
+    \column{0.32\textwidth}
+    \begin{tcolorbox}[colback=okgreen!6,colframe=okgreen!70,title=\textbf{Verified on GKE},fonttitle=\small,boxrule=0.5pt,arc=2pt,left=3pt,right=3pt]
+      \begin{itemize}
+        \item 2-day oracle 0/0 (779,541 windows)
+        \item 4 live runs, identical results
+        \item Worker kill: 0 lost, 0 duplicates
+        \item Iceberg on GCS 8/8
+      \end{itemize}
+    \end{tcolorbox}
+    \column{0.32\textwidth}
+    \begin{tcolorbox}[colback=accent!5,colframe=accent!70,title=\textbf{Honest limitations},fonttitle=\small,boxrule=0.5pt,arc=2pt,left=3pt,right=3pt]
+      \begin{itemize}
+        \item 120 s objective not met (11--12 min)
+        \item No oracle on the live stream or 9-day run; no stream-driver or publisher kill on GKE
+        \item Release-gated serving designed, not built
+      \end{itemize}
+    \end{tcolorbox}
+    \column{0.32\textwidth}
+    \begin{tcolorbox}[colback=boxfill,colframe=navy!70,title=\textbf{Priority roadmap},fonttitle=\small,boxrule=0.5pt,arc=2pt,left=3pt,right=3pt]
+      \begin{enumerate}
+        \item Oracle on stream output and 9-day run
+        \item Driver and publisher kills; n ≥ 3
+        \item Profile and cut fixed batch/tick costs
+        \item Release-gated serving
+      \end{enumerate}
+    \end{tcolorbox}
+  \end{columns}
+  \vspace{4pt}
+  \begin{callout}[fontupper=\small]
+    Correctness was never traded for speed: every speedup came from removing redundant work at exact parity. What remains is coordination cost.
+  \end{callout}
+  \src{Report Table 7.2, \S7.3}
+\end{frame}
+
+% ================================================================= BACKUP
+\appendix
+
+% ---------------------------------------------------------------- B1
+\begin{frame}{Backup 1: GKE 2-Node Topology and Quota}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.6\textwidth}\fig[0.78]{fig-2-2.tex}
+    \column{0.36\textwidth}
+    \begin{itemize}\footnotesize
+      \item 2 $\times$ \code{e2-standard-4} (3.92 vCPU, 13.0 GiB allocatable each)
+      \item Pod anti-affinity: one Spark worker per node
+      \item Worker: 2 cores, 4 GiB Spark memory, 8 GiB container, \code{20~Gi} scratch
+      \item Live apps: 1-core, 1.5 GiB executors
+      \item 4/8 workers not run (2-node trial quota)
+    \end{itemize}
+  \end{columns}
+  \src{Report Fig.~2.2, Table 2.4}
+\end{frame}
+
+% ---------------------------------------------------------------- B2
+\begin{frame}{Backup 2: Three State Stores and Safe Re-Execution}
+  \fig[0.62]{fig-5-2.tex}
+  \begin{callout}[fontupper=\footnotesize]
+    Kafka offsets, the Spark checkpoint and Iceberg commits share no transaction. A crash after the Silver commit but before \code{commits/n} replays the batch; stage receipts skip committed steps and \code{row\_id} collapses re-read rows.
+  \end{callout}
+  \src{Report Fig.~5.2, \S5.2}
+\end{frame}
+
+% ---------------------------------------------------------------- B3
+\begin{frame}{Backup 3: Release-Gated Serving (Designed)}
+  \fig[0.6]{fig-7-1.tex}
+  \begin{callout}[fontupper=\footnotesize]
+    One complete revision per changed endpoint; a \code{releases} row is inserted only when the row count matches Gold; Grafana reads only \code{released\_*} views. Designed, not implemented.
+  \end{callout}
+  \src{Report Fig.~7.1, \S7.1}
+\end{frame}
+
+% ---------------------------------------------------------------- B4
+\begin{frame}{Backup 4: Production Hardening Lessons}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.48\textwidth}
+    \begin{tcolorbox}[colback=boxfill,colframe=navy!70,title=\textbf{1. Executor heap OOM},fonttitle=\small,boxrule=0.5pt,arc=2pt]
+      \footnotesize
+      \begin{itemize}
+        \item 16 oversized reader partitions unrolled 0.4--1.7 GB each onto a 3 GiB heap
+        \item Fix: 16 MiB reader groups / Parquet row groups + disk-only caching
+        \item Unrolls 55--60 $\rightarrow$ 0; heap peak $-$570--600 MiB; identical digests; 0 OOMs in later Silver stages
+      \end{itemize}
+    \end{tcolorbox}
+    \column{0.48\textwidth}
+    \begin{tcolorbox}[colback=boxfill,colframe=navy!70,title=\textbf{2. Gold-driver crash (real incident)},fonttitle=\small,boxrule=0.5pt,arc=2pt]
+      \footnotesize
+      \begin{itemize}
+        \item Two drivers matched one shared Service: executors fetched broadcasts from the wrong driver
+        \item Fix: only the stream keeps the Service label
+        \item Restart re-ran the same frozen plan (\code{resumed:~true}); no partial Gold publication; 148 s to restart, 300 s to publish
+      \end{itemize}
+    \end{tcolorbox}
+  \end{columns}
+  \src{Report \S5.4, \S6.4}
+\end{frame}
+
+\end{document}

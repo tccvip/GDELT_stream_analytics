@@ -1,0 +1,19 @@
+\begin{tikzpicture}
+\node[store=3.6cm] (RAW) at (0,0) {\textbf{Bronze ZIP archive}\\T total lines\\identity =\\(file\_version\_id, row\_number)};
+\node[box=2.6cm] (PARSE) at (4.8,0) {Line decode\\\& TSV parse};
+\node[box=2.6cm] (TYPE) at (9.2,0) {Typed\\normalization};
+\node[box=3.0cm] (TR) at (15.2,1.1) {\textbf{TYPED\_REJECT}\\Silver quarantine};
+\node[box=3.0cm] (ACC) at (15.2,-1.1) {\textbf{ACCEPTED}\\Silver observations};
+\node[box=4.4cm, fill=white] (PR) at (4.8,-3.8) {\textbf{PARSER\_REJECT (R)}\\{}[row\_number, reason]\\in publication metadata\\raw bytes stay in Bronze};
+\node[dec=3.2cm] (INV) at (10.2,-3.8) {Exact partition\\S ∩ R = ∅\\row\_number ∈ [1..T]\\|S| + |R| = T};
+\node[box=3.0cm] (S) at (15.2,-3.8) {Landed Silver set (S)};
+\draw[arr] (RAW) -- (PARSE);
+\draw[arr] (PARSE) -- node[elabel, above, fill=none] {valid TSV} (TYPE);
+\draw[arr] (PARSE) -- node[elabel, right, fill=none, align=left] {UTF-8 / column-\\count error} (PR);
+\draw[arr] (TYPE.east) -- ++(0.3,0) |- node[elabel, pos=0.72, above, fill=none] {schema / type error} (TR.west);
+\draw[arr] (TYPE.east) -- ++(0.3,0) |- node[elabel, pos=0.72, below, fill=none] {valid typed row} (ACC.west);
+\draw[arr] (TR.east) -- ++(0.5,0) |- (S.east);
+\draw[arr] (ACC) -- (S);
+\draw[arr] (S) -- (INV);
+\draw[arr] (PR) -- (INV);
+\end{tikzpicture}

@@ -1,0 +1,32 @@
+\begin{tikzpicture}
+\node[er] (OBS) at (0,0) {\begin{tabular}{@{\,}lll@{\,}}
+\multicolumn{3}{c}{\textbf{OBSERVATIONS\_THIN}}\\ \hline
+string & row\_id & PK\\ string & dataset & \\ string & feed & \\ string & file\_version\_id & \\
+int & row\_number & \\ timestamp & observed\_at & \\ string & business\_key & FK\\ string & payload\_hash & \\
+string & gkg\_record\_id & \\ timestamp & ingested\_at & \\
+\end{tabular}};
+\node[er] (CAN) at (9.0,0) {\begin{tabular}{@{\,}lll@{\,}}
+\multicolumn{3}{c}{\textbf{CANONICAL\_TABLES}}\\ \hline
+string & business\_key & PK\\ string & row\_id & FK\\ timestamp & observed\_at & \\
+string & status & \emph{VALID or DISPUTED}\\ int & source\_occurrences & \\ array & quality\_flags & \\
+array & source\_fields & \emph{GKG: 14 of 27 kept}\\
+\end{tabular}};
+\node[er] (QUA) at (16.2,0) {\begin{tabular}{@{\,}lll@{\,}}
+\multicolumn{3}{c}{\textbf{QUARANTINE}}\\ \hline
+string & row\_id & PK\\ string & dataset & \\ string & file\_version\_id & \\ int & row\_number & \\
+string & rejection\_reason & \\ string & source\_fields & \\
+\end{tabular}};
+\node[er] (CEL) at (9.0,-5.0) {\begin{tabular}{@{\,}lll@{\,}}
+\multicolumn{3}{c}{\textbf{GOLD\_CELLS}}\\ \hline
+timestamp & quarter\_start & PK\\ string & metric\_id & PK\\ string & dimension\_key & PK\\
+long & count\_or\_membership & \\
+\end{tabular}};
+\node[er] (END) at (0,-5.0) {\begin{tabular}{@{\,}lll@{\,}}
+\multicolumn{3}{c}{\textbf{GOLD\_ENDPOINTS}}\\ \hline
+timestamp & window\_end & PK\\ int & width\_minutes & PK\\ string & metric\_id & PK\\
+string & dimension\_key & PK\\ double & value\_or\_burst\_score & \\ string & quality\_status & \\
+\end{tabular}};
+\draw[link] (OBS.east) -- node[elabel, above, fill=none] {collapses by\\business\_key} node[elabel, pos=0.12, below, fill=none] {0..*} node[elabel, pos=0.88, below, fill=none] {1} (CAN.west);
+\draw[link] (CAN.south) -- node[elabel, right, fill=none] {aggregates into 15m cells} node[elabel, pos=0.12, left, fill=none] {1} node[elabel, pos=0.88, left, fill=none] {0..*} (CEL.north);
+\draw[link] (CEL.west) -- node[elabel, above, fill=none] {assembled via\\gap algorithm} node[elabel, pos=0.12, below, fill=none] {1} node[elabel, pos=0.88, below, fill=none] {0..*} (END.east);
+\end{tikzpicture}

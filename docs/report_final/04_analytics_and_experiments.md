@@ -1,6 +1,6 @@
 # Chapters 6 and 7 — Windowed Analytics, Burst Detection, and Performance & Scalability Experiments
 
-> **Status:** Draft 1 (English, 2026-12-13), aligned with `00_outline_and_conventions.md` (Revision 2).
+> **Status:** Draft 3 (English, 2026-12-14: E01 paced and max rate, E02 manifest analysis, E03 1 vs. 2 workers, E04 2-day vs. 9-day, §7.10; all GKE runs h-run2/h3/h4/h6 included), aligned with `00_outline_and_conventions.md` (Revision 2).
 > **Evaluation rubric mapping (`problem.md` §9):** Chapter 6 directly serves *Analytics* (10%) and supports *Streaming processing correctness* through oracle agreement. Chapter 7 directly serves *Throughput and scalability experiments* (15%) and supports *Storage and data model* through supplementary volume scaling (E04).
 > **Conventions:** Value-type labels: **[M]** directly measured · **[D]** derived · **[E]** estimate · **[H]** hypothesis · **[NM]** not measured · **[TBD]** pending experiment. Main results use only evidence dated **2026-12-12 or later** (including 2026-12-13 verification records cited with explicit date and path). All timestamps are UTC; windows are half-open `[T − W, T)`.
 
@@ -165,7 +165,7 @@ flowchart LR
 |---:|---|---|---:|---:|---:|---:|---:|---:|---:|
 | `1…k` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` (`≥ 7`) | `[TBD]` |
 
-*Table 6.8. Top-$k$ `RANKED` bursting themes on real GDELT data (pending a `≥ 7`-day valid historical corpus; no real `RANKED` rows exist yet). Source: `docs/report/project_report.md` §6.*
+*Table 6.8. Top-$k$ `RANKED` bursting themes on real GDELT data. The 9-day bootstrap (attempt g, 2026-12-13) supplies the `≥ 7` days of history that a minimum support of 7 requires, and it wrote `18,537,290` burst rows [M] (`.local-data/m6-cloud-g/run/gdelt-m6g-bootstrap.log`). The top-$k$ `RANKED` rows have **not** yet been queried from that namespace (`m6g_9d_20261213g`), so the table stays empty and no theme is reported. Source: `docs/report/project_report.md` §6.*
 
 ## 6.7 Interpretive Limits
 
@@ -218,7 +218,22 @@ To prevent misleading performance claims, every formal experiment in `docs/plann
 
 ## 7.2 Experimental Environment and Workload
 
-All distributed experiments target the GKE cluster `gdelt-trial` (`us-central1-a`, namespace `gdelt-a9`): `2 × e2-standard-4` nodes (`3.92 vCPU`, `13.0 GiB` allocatable each), Spark Standalone with **2 anti-affine workers** (`2 cores`, `3 GiB` executor heap, `8 GiB` container limit, `20 GiB` scratch `emptyDir` each), GCS Bronze and Lake buckets, and PostgreSQL JDBC catalog (Chapter 2, §2.6, Table 2.7). Trial quota caps the cluster at **2 worker nodes**, bounding E03 to `1` vs. `2` independent workers.
+All distributed experiments target the GKE cluster `gdelt-trial` (`us-central1-a`, namespace `gdelt-a9`): `2 × e2-standard-4` nodes (`3.92 vCPU`, `13.0 GiB` allocatable each), Spark Standalone with **2 anti-affine workers** (`2 cores`, `4 GiB` Spark memory, `8 GiB` container limit, `20 GiB` scratch `emptyDir` each), GCS Bronze and Lake buckets, and PostgreSQL JDBC catalog (Chapter 2, §2.6, Table 2.7). Trial quota caps the cluster at **2 worker nodes**, bounding E03 to `1` vs. `2` independent workers.
+
+**Incremental-path campaign of 2026-12-14 ("experiment h", §7.10).** Every live-path run uses the same real workload and code:
+
+| Item | Value |
+|---|---|
+| Image / code | `bprime-m6-20261214e`, `application@sha256:d803a24f…5f26`, commit `79c988c`, processing artifact `fe7528e8…` [M] |
+| Bootstrap | 4 real slots, 2026-12-11 12:00–13:00 UTC (24 versions), selection `m6_4s_20261211h`; natural cadence; `lean`; oracle **off** (`reconcile_oracle = false`); ledger with 24 `HISTORICAL_COMMITTED` sources |
+| Handoff | `W = 2026-12-11 13:00 UTC`; per-partition end offsets of `gdelt-a9-01.{events,mentions,gkg}` (3 partitions each) |
+| Replay | 8 real slots, 13:00–15:00 UTC: `48` versions, `94,775` records, `148,610,081 B` compressed [M], already registered in Bronze and replayed by `processing/streaming/replay_feeder.py` (no download) |
+| Live applications | Stream (trigger 5 s, `maxOffsetsPerTrigger = 200,000`) and Gold driver (`lean` incremental flag, full cadence from `W`; §2.1.1), each a separate Spark application with 1-core / `1536m` executors |
+| Stop rule | A watcher sends `SIGTERM` to both live pods once the feeder is done and the Gold driver has published clock `15:00` with nothing pending |
+
+*Table 7.2a. Common configuration of the 2026-12-14 GKE incremental-path runs. Source: `.local-data/m6-cloud-h/README.md`; `.local-data/m6-image-20261214e/provenance.json`; `run/run2/47-chain.out`; `run/h3-chain.out`.*
+
+The reference rate $r_{\text{ref}}$ is GDELT's own cadence: **one slot per 15 minutes**. The replay rate is expressed as a multiple of it.
 
 ## 7.3 End-to-End Latency Protocol and Freshness Objective
 
@@ -248,11 +263,26 @@ sequenceDiagram
 
 | Window Width | `t1 − t0` (Detect) | `t3 − t2` (Kafka) | `t6 − t4` (Spark S+G) | `t8 − t0` P50 | `t8 − t0` P95 (SLO `≤ 120 s`) | `t8 − t0` P99 |
 |---|---|---|---|---|---|---|
-| `15 min` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
-| `1 h` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
-| `24 h` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
+| `15 min` | [NM] | [NM] | [NM] | [NM] | [NM] | [NM] |
+| `1 h` | [NM] | [NM] | [NM] | [NM] | [NM] | [NM] |
+| `24 h` | [NM] | [NM] | [NM] | [NM] | [NM] | [NM] |
 
-*Table 7.4. End-to-end latency breakdown `t0`–`t8` per window width on GKE (pending live B′ execution). Source: `docs/planning/experiment_plan.md` §B′.*
+*Table 7.4. End-to-end latency breakdown `t0`–`t8` per window width on GKE. Not measurable with the current build: there is no live `lastupdate` detector (`t0`/`t1`) and no `m05-v3` ClickHouse release (`t7`/`t8`), and the Gold driver publishes all three widths in one commit, so per-width `t6` does not exist. Source: `docs/planning/experiment_plan.md` §B′.*
+
+The 2026-12-14 runs measure the segment that does exist, from **Kafka publication (≈ `t3`)** to **Silver commit (≈ `t5`)** and to **Gold publication (`t6`)**, for the first and last replayed slots (slot 13:00 and slot 14:45):
+
+| Run | Topology | Feeder Rate | Publish → Silver: first / last slot | Publish → Gold: first / last slot |
+|---|---|---|---|---|
+| h-run2 | 2 workers | max (8 slot starts in `1 min 24 s`, ≈ `75×` $r_{\text{ref}}$ [D]) | `5 min 58 s` / `7 min 47 s` | `13 min 14 s` / `15 min 12 s` |
+| h3 | 1 worker | max (`1 min 10 s`, ≈ `90×` $r_{\text{ref}}$ [D]) | `2 min 54 s` / `8 min 15 s` | `19 min 22 s` / `18 min 12 s` |
+| h4-fault | 2 workers, worker killed | max (`1 min 31 s`) | `6 min 50 s` / `8 min 38 s` | `14 min 08 s` / `16 min 03 s` |
+| **h6-paced** | 2 workers | **1 slot/min** (`7 min 00 s`, `15×` $r_{\text{ref}}$) | **`5 min 14 s` / `5 min 34 s`** | **`11 min 05 s` / `11 min 37 s`** |
+
+*Table 7.4a. Measured publish-to-Silver and publish-to-Gold latency on GKE [M] (n = 1 per configuration). "First" = first slot published → first non-empty batch commit / first Gold publication; "last" = last slot published → final batch commit / final Gold publication (clock `15:00`). Source: `.local-data/m6-cloud-h/run/99-all-runs-summary.md` (side-by-side comparison).*
+
+Even the lowest of these latencies (h6, `≈ 11–12 min` to Gold) is about `5.5–5.8×` the A19 objective of `120 s` for the
+whole `t0 → t8` path [D]. **The freshness SLO is therefore not met by the current build**, and the shortfall is
+structural, not a matter of load (§7.4, §7.9 item 6).
 
 ## 7.4 Input Throughput Experiment (E01)
 
@@ -270,55 +300,161 @@ flowchart LR
 
 *Fig. 7.2. Five-phase experiment clock for input throughput (E01). Source: `docs/planning/phase6/E01-input-throughput.md`.*
 
-| Offered Rate Tier | Achieved / Ack / Committed Rate (`rec/s`) | Kafka Lag Slope | P95 `t8 − t3` | Peak CPU / RSS / Scratch | Drain Time | Limiting Stage |
+| Offered Rate Tier | Offered (feeder) | Silver Processing | Gold Publication | Kafka Lag at End | Peak Resources (live phase) | Bottleneck |
 |---|---|---|---|---|---|---|
-| `1×` $r_{\text{ref}}$ | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
-| `2×` $r_{\text{ref}}$ | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
-| `5×` $r_{\text{ref}}$ | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
-| `10×` $r_{\text{ref}}$ | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
+| `1×` $r_{\text{ref}}$ (1 slot / 15 min) | `NOT_RUN` (8 slots would take 2 h) | — | — | — | — | — |
+| **`15×`** $r_{\text{ref}}$ (**h6-paced**, 2 workers) | 1 slot/min: 8 slot starts `05:13:15` → `05:20:15` (`7 min 00 s`); `94,775` records, `148.6 MB` [M] | 4 batches: b0 `0` rows `95 s`; b1 `22,906` rows `216 s`; b2 `47,112` rows `240 s`; b3 `24,753` rows `197 s`; `94,771` accepted [M]. First publish → last Silver commit `754 s` ⇒ `126` rows/s [D] | 3 publications: `341.8 s` (2 quarters, clock 13:30), `267.7 s` (4 quarters, 14:30), `184.4 s` (2 quarters, 15:00), each `0` pending [M]. First publish → final Gold `1,117 s` [D] | `0`; ledger `48/48 CONSUMED` [M] | Workers `4.8 GiB` RAM, scratch `4.3 GiB`; stream `1.6`, Gold driver `2.3`, Kafka `1.9 GiB`; no OOM or restart [M] | Fixed per-batch and per-tick cost (§7.9 item 6) [H] |
+| **Max** ≈ `75×` $r_{\text{ref}}$ (**h-run2**, 2 workers) | 8 slot starts in `1 min 24 s` (spacing `12.0 s`) [M]; same records and bytes | 3 batches: b0 `0` rows `87 s` (empty first trigger); b1 `79,534` rows `276 s`; b2 `15,237` rows `192 s`; `94,771` accepted [M]. First publish → last Silver commit `551.3 s` ⇒ `172` rows/s, **`13.1×`** real time [D] | 2 publications: `434.8 s` (6 quarters, 14:30, 1 pending), `202.1 s` (2 quarters, 15:00) [M]. First publish → final Gold `995.8 s` ⇒ **`7.2×`** real time [D] | `0`; ledger `48/48 CONSUMED` [M] | Workers `4.5 GiB` RAM, scratch `2.6 GiB`; stream `1.4`, Gold driver `2.2`, Kafka `1.5 GiB`; no OOM, restart, or executor loss [M] | Same [H] |
 
-*Table 7.5. Input throughput (E01) results by offered replay rate on GKE (pending). Source: `docs/planning/phase6/E01-input-throughput.md`.*
+*Table 7.5. Input throughput (E01) on GKE, 2026-12-14 (n = 1 per tier). "Real time" = GDELT time covered (8 slots = 2 h = 7,200 s) ÷ processing time [D]. Peak values are maxima over 30 s kubelet samples during the live phase. Source: `.local-data/m6-cloud-h/run/99-all-runs-summary.md`; `run/run2/`, `run/h6/` (`gdelt-m6h-{feeder,stream,driver}.log`); `run/samples.jsonl` (h-run2), `run/samples-h3-h6.jsonl` (h6).*
 
-> **Fig. 7.3 `[TBD]` (Chart placeholder):** *Offered vs. committed throughput and Kafka lag over time across rate tiers, identifying the saturation knee. To be plotted after E01 executes on GKE.*
+**Interpretation.**
+- **Keep-up at `15×` $r_{\text{ref}}$.** In h6 the per-slot latency barely grew from the first slot to the last: `+20 s` to
+  Silver and `+32 s` to Gold over 7 minutes of load [D]. The micro-batches grew to absorb the input: 2, 4 and 2 slots
+  per batch, each processed in `197–240 s`. Kafka lag ended at `0`. Within this short window, the system **kept up
+  with 15× the real GDELT rate** [D]. The protocol asks for `≥ 30 min` of measured load after a `≥ 5 min` warm-up
+  (Table 7.1); h6 had `7 min`. The keep-up verdict therefore holds only for this window, and no lag slope can be fitted.
+- **Saturation at maximum rate.** In h-run2, all 8 slots reached Kafka in `84 s`, much faster than the system can
+  consume them. The run is a drain measurement: the backlog went through in two non-empty batches, and 2 hours of GDELT
+  time became a published Gold head in `16.6 min` (`7.2×` real time). The batches were larger, so per-slot latency
+  rose to `13–15 min`.
+- **Latency, not throughput, is the binding constraint.** Pacing cut per-slot Gold latency from `13–15 min` to
+  `11–12 min`, but even the empty first batch costs `87–96 s`, and the cheapest Gold tick costs `184 s` [M]. At
+  $r_{\text{ref}}$ (1 slot/15 min), each slot would still pay at least one batch and one tick, roughly
+  `≥ 95 s + ≥ 184 s ≈ 4.7 min` [E] from Kafka to Gold, against the 120 s SLO for the entire `t0 → t8` path.
+- **Knee.** Both measured tiers drained to zero lag, so the knee lies **above `75×`** $r_{\text{ref}}$ in throughput
+  terms for this 8-slot workload [D]. Throughput headroom is large; freshness is the weakness.
+
+```mermaid
+xychart-beta
+    title "Publish-to-Gold latency per run (seconds; bars = last slot, line = first slot)"
+    x-axis ["h-run2 max 2w", "h3 max 1w", "h4 max 2w kill", "h6 paced 2w"]
+    y-axis "Seconds" 0 --> 1300
+    bar [912, 1092, 963, 697]
+    line [794, 1162, 848, 665]
+```
+
+*Fig. 7.3. Kafka-publication-to-Gold-publication latency for the first and last replayed slot in each GKE run (n = 1 each). The A19 SLO of 120 s for the whole path is far below every value. Source: Table 7.4a.*
 
 ## 7.5 Window Size Experiment (E02)
 
-E02 isolates the compute, memory, shuffle, and materialization cost of `15m`, `1h`, and `24h` windows on the same pinned input. **Design conflict disclosed (`E02-window-size.md`):** the current production pipeline has no CLI/configuration option to isolate a single window width; consequently, independent-width cells are marked **`NOT_READY`** until width isolation is added.
+E02 isolates the compute, memory, shuffle, and materialization cost of `15m`, `1h`, and `24h` windows on the same pinned input. **The planned run `h5-15m` was skipped.** The widths are a module constant, `WIDTHS = (15, 60, 1440)` in `storage/gold.py:18`, used by every Gold-core path. No CLI or configuration option selects a single width, and adding one would change application code outside this campaign's scope. The isolated-width cells therefore stay **`NOT_RUN`** rather than being estimated.
 
-| Width × Mode × Cache | Wall Time (P50 / P95) | Peak CPU / RSS | Shuffle / Spill | Output Rows | Status |
+| Width × Mode | Wall Time | Peak CPU / RSS | Shuffle / Spill | Output Rows | Status |
 |---|---|---|---|---|---|
-| `15m` isolated | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `NOT_READY` (no width-isolation flag) |
-| `1h` isolated | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `NOT_READY` (no width-isolation flag) |
-| `24h` isolated | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `NOT_READY` (no width-isolation flag) |
-| Combined (`15m + 1h + 24h`) | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
+| `15m` isolated | — | — | — | — | `NOT_RUN` (`h5-15m` skipped: widths hard-coded) |
+| `1h` isolated | — | — | — | — | `NOT_RUN` (same reason) |
+| `24h` isolated | — | — | — | — | `NOT_RUN` (same reason) |
+| Combined, full cadence (Gold driver, h3: 8 ends 13:15–15:00, one publication) | `591.0 s` tick [M] | Gold-driver pod RAM peak `2.8 GiB`, worker `4.4 GiB` [M] (`samples-h3-h6.jsonl` via `99-all-runs-summary.md`); CPU [NM] | [NM] | windows `1,555,755`, baselines `955,867`, bursts `955,867` written [M] | Measured (n = 1) |
+| Combined, natural cadence (bootstrap, 4 ends 12:15–13:00) | Gold stage `169.2–197.6 s` (three runs) [M] | [NM] | [NM] | windows `134,315`, baselines `87,383`, bursts `87,383` [M] | Measured (n = 3) |
 
-*Table 7.6. Window-size cost attribution (E02) on GKE (pending). Source: `docs/planning/phase6/E02-window-size.md`.*
+*Table 7.6. Window-size cost attribution (E02). Source: `storage/gold.py:18`; `.local-data/m6-cloud-h/run/h3/70-gold-manifest-1500.json` (`written_rows`); bootstrap `M6_POST` receipts in `run1/`, `run2/`, `h3/`.*
+
+**What the manifests do show.** The 8 full-cadence ends wrote `1,555,755` window rows, `194,469` per end on average
+[D]. The 4 natural-cadence ends of the bootstrap wrote `134,315`, `33,579` per end [D]. Natural cadence over this range
+emits `15m` at every end and `1h` only at `13:00`; `24h` lands only at `00:00` and so never occurs in it. Full cadence
+emits all three widths at every end. The bootstrap count plus the written count equals the head's total exactly:
+`134,315 + 1,555,755 = 1,690,070` [D]. This confirms that the driver added rows only for the new ends. The `≈ 5.8×`
+per-end ratio is **not** a per-width cost: Gold manifests record row counts per table, not per width, so the
+per-width split is [NM]. Because the Silver range starts at `12:00`, a `24h` window ending at, say, `14:00` holds only
+two hours of data, which understates the `24h` cost that a full 28-day history would show. Attributing the ratio to the
+`24h` and `1h` widths is a hypothesis [H] until widths can be isolated.
 
 ## 7.6 Distributed Scale-Out Experiment (E03)
 
 To satisfy `problem.md` §6.3, E03 scales across **genuinely independent GKE worker nodes** (anti-affine pods on separate `e2-standard-4` VMs). Scaling is evaluated using Speedup $S(N) = \frac{T_1}{T_N}$, Parallel Efficiency $E(N) = \frac{S(N)}{N}$, and total **worker-seconds** $N \cdot T_N$. Under **Amdahl's Law**, $S(N) \le \frac{1}{f_s + (1 - f_s)/N}$, where the serial fraction $f_s$ in this pipeline includes single-driver Iceberg CAS catalog commits (`p95 = 1.03 s` `[M]`), PostgreSQL ledger transactions, and Spark driver coordination, while inter-node shuffle over the network adds distributed overhead that further pulls $E(N)$ below `1.0`. Because GKE trial quota limits the cluster to 2 nodes, `4` and `8` workers are recorded as **`NOT_RUN`** rather than extrapolated.
 
-| Independent Workers ($N$) | Total Executor Cores | Throughput (`rec/s`) | Wall Time $T_N$ (P50 / P95) | Speedup $S(N)$ | Efficiency $E(N)$ | Worker-Seconds ($N \cdot T_N$) | Status |
-|---:|---:|---|---|---|---|---|---|
-| `1` (1 VM) | `2` | `[TBD]` | `[TBD]` | `1.00×` | `100%` | `[TBD]` | `[TBD]` |
-| `2` (2 VMs, anti-affine) | `4` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
-| `4` | `8` | — | — | — | — | — | `NOT_RUN` (GKE 2-node trial quota) |
-| `8` | `16` | — | — | — | — | — | `NOT_RUN` (GKE 2-node trial quota) |
+| Phase (same 4 + 8 real slots) | $N = 1$ (h3) [M] | $N = 2$ (h-run2) [M] | $S(2) = T_1/T_2$ [D] | $E(2)$ [D] |
+|---|---:|---:|---:|---:|
+| Executor cores (stream + Gold driver) | `1 + 1` | `2 + 2` | — | — |
+| Bootstrap Silver (`bronze_to_silver`) | `250.8 s` | `215.6 s` (h4 `203.7`, h6 `212.8`; mean of 3 = `210.7`) | `1.16` (vs. mean: `1.19`; range `1.16–1.23`) | `58%` (`60%`) |
+| Bootstrap Gold (`silver_to_gold`) | `197.6 s` | `169.2 s` (h4 `166.0`, h6 `175.8`; mean of 3 = `170.3`) | `1.17` (vs. mean: `1.16`; range `1.12–1.19`) | `58%` (`58%`) |
+| Live stream batches (rows, processing time) | b0 `1,817` rows `168 s`; b1 `92,954` rows `389 s` | b0 `0` rows `87 s`; b1 `79,534` rows `276 s`; b2 `15,237` rows `192 s` | — | — |
+| Live Silver: first publish → last stream commit | `565.1 s` | `551.3 s` | `1.03` | `51%` |
+| Live Gold: sum of driver ticks | `591.0 s` (1 tick, 8 quarters) | `636.8 s` (2 ticks, 6 + 2 quarters) | `0.93` | — |
+| **End to end: first publish → final Gold publication** | **`1,161.8 s`** | **`995.8 s`** | **`1.17`** | **`58%`** |
+| Worker-seconds $N \cdot T_N$ (end to end) | `1,161.8` | `1,991.5` | — | — |
+| Peak RAM (live): worker / Gold driver pod | `4.4 GiB` / `2.8 GiB` | `4.5 GiB` / `2.2 GiB` | — | — |
+| Final Gold head (8 tables) | identical row counts; identical hashes for the 5 generation-free tables (Table 5.7) | | — | — |
+| `4` / `8` workers | `NOT_RUN` (GKE 2-node trial quota) | | | |
 
-*Table 7.7. Distributed scale-out (E03) across independent GKE nodes (pending). Source: `docs/planning/phase6/E03-scale-out.md`; `problem.md` §6.3.*
+*Table 7.7. Distributed scale-out (E03) across independent GKE nodes, 2026-12-14. Live-phase values: n = 1 per configuration. The 2-worker bootstrap was repeated three times (h-run2, h4, h6; the h4 fault came only after the bootstrap), which gives the only variance estimate: `±3%` around the mean [D]. The 1-worker topology was confirmed by the Spark master before the live phase: `10.116.1.103` `DEAD`, only `10.116.0.75` `ALIVE` (`h3/55-gate.json`). The bootstrap's executor placement is not logged [H]. Source: `.local-data/m6-cloud-h/run/99-all-runs-summary.md`; `run/h3-chain.out`, `run/h3/`; `run/run2/`; `M6_POST` records in `run/h4/`, `run/h6/`.*
 
-> **Fig. 7.4 `[TBD]` (Chart placeholder):** *Speedup $S(N)$ and parallel efficiency $E(N)$ vs. independent worker count $N$, plotted against ideal linear scaling and Amdahl's bound. To be plotted after E03 executes on GKE.*
+```mermaid
+xychart-beta
+    title "Measured speedup S(2) = T1/T2 by phase (ideal = 2.0)"
+    x-axis ["Boot Silver", "Boot Gold", "Live Silver", "Live Gold ticks", "End to end"]
+    y-axis "Speedup" 0 --> 2.2
+    bar [1.19, 1.16, 1.03, 0.93, 1.17]
+    line [2.0, 2.0, 2.0, 2.0, 2.0]
+```
+
+*Fig. 7.4. Measured speedup per phase from 1 to 2 independent workers (bars; bootstrap bars use the 3-run 2-worker mean) against ideal linear scaling (line). Source: Table 7.7.*
+
+**Analysis.** Doubling the workers reduced end-to-end time by 14% (`S = 1.17`, `E = 58%`), at the cost of 71% more
+worker-seconds. Under Amdahl's law, $S = 1/(f_s + (1-f_s)/2)$ gives an **apparent serial fraction**
+$f_s = 2/S - 1 \approx 0.71$ end to end and $\approx 0.95$ for the live Silver phase [D]. This is an upper-bound
+reading: it lumps true serial work together with run-to-run variance and with differences in batch decomposition. In
+this workload the parallelizable share is small, for three reasons:
+
+1. **Live Silver is dominated by per-batch fixed cost.** The sum of batch processing times is almost the same on 1 and
+   2 workers (`557 s` vs. `554 s`). An empty batch costs `87–96 s` on 2 workers (h-run2, h4, h6) [M]. Each batch runs a
+   fixed sequence of per-table Iceberg commits, receipt checks and ledger transactions on the driver, and that
+   sequence does not shrink with more executors [H].
+2. **Gold time depends more on the number of ticks than on cores.** Across all 2-worker ticks, a 2-quarter tick cost
+   `184.4–205.7 s`, except the first h6 tick at `341.8 s`; a 4-quarter tick cost `267.7 s`, and a 6-quarter tick
+   `434.8–437.8 s` [M]. Tick cost therefore rises with quarters but carries a large fixed part, and it is not
+   determined by the quarter count alone. The single 8-quarter tick on 1 worker (`591.0 s`) was cheaper than the total
+   Gold time of every 2-worker run: `636.8 s` (2 ticks, h-run2), `643.5 s` (2 ticks, h4) and `793.8 s` (3 ticks, h6)
+   [M]. Fewer, larger ticks save more than a second worker does at this input size.
+3. **Bootstrap phases scale best** (`1.16–1.19` against the 3-run mean), consistent with larger, more parallel Spark
+   stages over 24 files.
+
+The result is **sub-linear scaling, explained by the per-batch and per-tick fixed costs of a small incremental
+workload**. It is not evidence that the engine cannot scale. The bootstrap repetitions show `±3%` variance, but the
+live phase ran once per configuration. A `14%` end-to-end gain is larger than the bootstrap variance, though this does
+not establish that it exceeds live-phase variance [H].
 
 ## 7.7 Data Volume Experiment (E04, Supplementary)
 
-| Genuine Volume Tier | Compressed / Uncompressed Input | Wall Time | Peak Memory / Scratch | Storage Amplification | Status |
-|---|---|---|---|---|---|
-| `1×` (baseline real span) | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
-| `2×` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
-| `5×` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
-| `10×` (toward `20–100 GB`) | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` (or `NOT_RUN` if quota-bound) |
+E04 compares the same bootstrap code (image `sha256:b2730b4e…8965`, commit `da5315e`, natural cadence, `lean`) on two genuine spans on GKE (the 9-day span contains the 2-day span). No files were duplicated and no timestamps were shifted:
 
-*Table 7.8. Supplementary genuine data-volume scaling (E04) on GKE (pending). Source: `docs/planning/phase6/E04-data-volume.md`.*
+| Item | 1× — attempt f (2 days, 2026-12-10/11) | ≈ 4× — attempt g (9 days, 2026-12-03 → 12-12) | Ratio g / f [D] |
+|---|---:|---:|---:|
+| Slots / source versions | `192` / `1,152` | `864` / `5,184` | `4.5×` / `4.5×` |
+| Compressed input | `2,728,659,131 B` | `11,068,041,725 B` | **`4.06×`** |
+| GKG share of input bytes | `≈ 97.8–97.9%` (OD-3) | `97.79%` [D] | — |
+| Silver accepted rows | `1,855,263` | `7,639,644` | `4.12×` |
+| Prepare | `104 s` | `744.4 s` | `7.16×` |
+| Bronze → Silver | `1,206 s` | `4,731.3 s` | **`3.92×`** |
+| Silver throughput (4 executor cores) | `2.26 MB/s` [D] | `2.34 MB/s` [D] | `1.03×` |
+| Silver → Gold | `1,351 s` | `3,829.2 s` | **`2.83×`** |
+| Gold window rows (natural cadence) | `7.2 M` | `29,659,834` | `4.12×` |
+| Other Gold tables (g) | — | occ `83,997,332`; evidence `77,119,877`; baselines / bursts `18,537,290`; cells_distinct `11,659,689` | — |
+| Validation | `3,615 s` (**with** watermark oracle) | `398.9 s` (**no** oracle) | not comparable |
+| Total wall time | `6,305 s` | `9,703.8 s` | `1.54×` |
+| Worker memory peak | anon `≤ 4.3 GiB`, cgroup `≤ 7.8 GiB` | `7,781 MiB` / `6,056 MiB` (`kubectl top`, workers 0 / 1) | different tools |
+| Worker scratch peak (`20 GiB` limit) | `5.5 GiB` | `11G` / `14G` (`du -h`, workers 0 / 1) | `≈ 2.5×` |
+| Worker CPU peak | — | `1,999m` / `2,000m` (both cores saturated) | — |
+| Evictions / OOMs | `0` / `0` | none recorded by the observer | — |
+| Integrity checks | all pass; oracle `0/0` | all pass (Chapter 5, §5.9); **oracle not run** | — |
+
+*Table 7.8. Data-volume scaling (E04) of the historical bootstrap on GKE. Source: attempt f — `docs/verification/m6_bootstrap_qualification.md` §14 (2026-12-13); attempt g — `.local-data/m6-cloud-g/run/gdelt-m6g-bootstrap.log` (`M6_POST` stage timings and receipts), `.local-data/m6-cloud-g/jobs/freeze.result.json` (sizes of 5,184 sources), `.local-data/m6-cloud-g/run/observer.log` (samples during the bootstrap window 18:18–21:00 UTC). Stage timers are as recorded and overlap slightly (their sum exceeds wall time by 25 s for g).*
+
+**Findings.**
+- **Silver scales linearly with bytes.** 4.06× the input took 3.92× the time, and throughput per 4 cores stayed at
+  `2.3 MB/s` [D]. The ADR-010 thin index and bounded reader groups behaved at 9 days as they did at 2.
+- **Gold scales sub-linearly** (`2.83×` time for `4.12×` window rows) [D]. Fixed per-day and per-table costs are
+  amortized over more output [H].
+- **Prepare scales super-linearly** (`7.16×` for `4.5×` versions). This is the one stage whose growth outpaces the
+  input. It is a candidate bottleneck at the 20–100 GB scale [H], and the cause was not profiled.
+- **Headroom.** Scratch peaked at `14G` of `20 GiB` on one worker, and a worker's working set reached `7.6 GiB` near
+  its `8 Gi` limit. Both CPUs were saturated. A 2× larger span on the same 2 workers would likely exceed scratch [H].
+- **Scale target.** 11.07 GB is `55%` of the 20 GB lower bound of the coursework target [D]. It is the largest
+  genuine corpus processed. A 20 GB run (`≈ 16` days by the same bytes/day, `≈ 1.23 GB/day` [D]) was not attempted
+  and is not extrapolated.
+- **Limitation.** n = 1 per tier and no oracle at 9 days. The 2×/5×/10× tiers of the E04 plan were not run; the
+  two available tiers are reported instead of interpolating between them.
 
 ## 7.8 Pre-Experiment Measurements
 
@@ -386,4 +522,62 @@ Applying the **Observe → Hypothesize → Intervene → Verify** discipline to 
    - *Intervene:* Deploy **multiple changes together** in attempt f: natural bootstrap cadence (ADR-012), `16 MiB` `evidence` Parquet row groups, `DISK_ONLY` oracle checkpoints, and exploded-row drill-down comparison.
    - *Verify:* Window rows dropped `123.8 M → 7.2 M`, Gold fell `4,600 s → 1,351 s`, scratch peak fell `8.5 → 5.5 GiB`, and validation completed cleanly (`0 / 0` oracle differences) `[M]`. **Attribution caveat:** because attempt e → f combined ADR-012, oracle memory safeguards, row-group sizing, and a new image in one step, attributing the runtime or memory gain to any single ADR remains a hypothesis `[H]`.
 
+5. **Shared Spark driver Service (correctness defect found on GKE, 2026-12-14):**
+   - *Observe:* In run1, the stream and the Gold driver ran as concurrent Spark applications. Executors failed with `INTERNAL_ERROR_BROADCAST`, the Gold driver Job failed, and the stream stalled `[M]` (Chapter 5, §5.12.1).
+   - *Hypothesize:* Both driver pods carried the label selected by the single `spark-driver` Service, so executors of one application reached the other application's driver `[H]`.
+   - *Intervene:* Only the stream keeps the Service label; every other driver sets `spark.driver.host` to its pod IP.
+   - *Verify:* h-run2 and h3 ran both applications concurrently to completion with no broadcast failures, no executor loss and no restarts `[M]`.
+6. **Per-batch and per-tick fixed costs in the live path (2026-12-14):**
+   - *Observe:* Empty stream batches took `87–96 s` (h-run2, h4, h6) `[M]`. Gold ticks took `184.4–437.8 s` on 2 workers, at least `184 s` even for 2 quarters `[M]`. Publish-to-Gold latency was `11–12 min` at 1 slot/min and `13–15 min` at maximum rate `[M]` (Table 7.4a).
+   - *Hypothesize:* Each batch and each tick pays a fixed cost (planning, presence object, per-table commits with receipts, ledger updates) that does not shrink with more executors. This fixed cost, not executor capacity, limits both latency and the scale-out gain `[H]`.
+   - *Intervene:* The three Step-3 scan bounds (Chapter 2, Table 2.1a) removed the history-proportional part of that cost. After them, `committed_step` costs `1.6–2.7 s` per tick and ledger status `< 0.01 s` per call `[M]`. Before/after figures on identical input are not available [NM].
+   - *Verify:* The paced run kept up with `15×` $r_{\text{ref}}$ (bounded lag, §7.4), so throughput is not the constraint. The fixed costs still put per-slot freshness at `≥ ≈ 4.7 min` even at $r_{\text{ref}}$ [E], far above the A19 SLO. Reducing them is the next optimization target, and it remains bound by the ADR-009 oracle-equivalence rule. The remaining fixed cost has not yet been profiled step by step [NM].
+7. **Scratch accumulation across consecutive runs (operational):** Worker scratch peaks grew `2.6 → 3.7 → 3.7 → 4.3 GiB` over h-run2, h3, h4 and h6, against an ephemeral-storage request of `10 GiB` `[M]` (`99-all-runs-summary.md`). Checkpoints and event logs stay on `/work` between runs [H]. Long campaigns need cleanup between runs to avoid the eviction mode seen in cloud attempts 1–2.
+
 Finally, the 4-executor-core GKE cluster cannot meet the `20–100 GB` in `120 s` replay objective on any measured basis (`≈ 140 / 350 / 700 vCPU` required for Silver alone `[E]`, Table 7.9); meeting that objective would require horizontal cluster expansion beyond the trial quota.
+
+## 7.10 Incremental-Path Experiment Campaign on GKE (2026-12-14): Provenance and Run Log
+
+### 7.10.1 Image and Rollout Provenance
+
+The image `bprime-m6-20261214e` was built from commit `79c988c` on `main` (158 source files, processing artifact
+`fe7528e8…`) and pushed as `application@sha256:d803a24f40ab…5f26`. All four gates passed: build, F5 classpath probe
+(`CLASSPATH_PROBE_OK`), runtime verify (Python `3.14.4`, Java `17.0.21.0.3`, Scala `2.13.17`, PySpark `4.1.3`), and the
+Step-2/3 module check [M] (`.local-data/m6-image-20261214e/provenance.json`, `runtime-verify.json`). The cluster
+rollout did not go cleanly. The first `update-image --execute` (`02:14:59Z` → `02:25:19Z`) failed with "Pods did not
+become Ready on the new image", leaving a guarded `FAILED` record (`11-worker0-crash.log`: "Inspect guarded
+prerequisites; no automatic retry or owner release"). A second attempt failed at a `kubectl delete`. A third reported
+`NO_CHANGE` (configuration digest `73a92479…`) [M] (`.local-data/m6-cloud-h/run/11-*`, `14-*`, `15-*`). The
+cause of the first failure is not analyzed in this draft. Every live Job of h-run2 and h3 ran image
+`sha256:d803a24f…` [M] (`run2/`, `h3/gdelt-m6h-stream.job.json`). The precheck found the canonical owner `STOPPED` with
+`0` unfinished operations (`00-precheck.txt`). The additive control schema (`m04.slot_ledger`, `m04.stream_batches`)
+was applied (`20-schema-apply.txt`), and acquisition for both selections succeeded with no download, because Bronze
+already held 2026-12-11 (`21-acquire.out`, `.local-data/m6-cloud-h/acquisition/`).
+
+### 7.10.2 Run Inventory
+
+| Run | Purpose | Topology | Outcome | Evidence |
+|---|---|---|---|---|
+| run1 | First live run | 2 workers, 2 + 2 cores | Bootstrap `COMPLETE` (`425 s`). The live phase failed on the shared-Service defect. Gold driver crash **recovered** (`resumed: true`); stream stalled, run abandoned (Chapter 5, §5.12.1) | `run/run1/` |
+| h-run2 | Reference max-rate run (E01, E03 N = 2) | 2 workers, 2 + 2 cores | `COMPLETE`, after the guarded owner/operation recovery of the bootstrap (§5.12.2); `48/48 CONSUMED`; Gold clock `15:00` | `run/run2/` |
+| h3 | E03 N = 1 | 1 worker, 1 + 1 cores | `COMPLETE`; `48/48 CONSUMED`; Gold clock `15:00`; final Gold head equal to h-run2's (Table 5.7) | `run/h3/`, `run/h3-chain.out` |
+| h4-fault | FR: worker-pod kill (Chapter 5, §5.14) | 2 workers; `spark-workers-1` deleted at `04:46:29.567Z` | `COMPLETE`; worker re-registered in `18.9 s`; `94,771` rows, `48/48 CONSUMED`; final Gold head equal to h-run2's; no Job failure | `run/h4/`, `65-fault.log` |
+| h5-15m | E02 single width | — | **Skipped**: widths hard-coded (`storage/gold.py:18`) | — |
+| h6-paced | E01 at 1 slot/min (`15×` $r_{\text{ref}}$) | 2 workers | `COMPLETE`; 4 stream batches, 3 Gold publications; bounded lag; publish → Gold `11 min 05 s` – `11 min 37 s` | `run/h6/` |
+| (all) | Unified cross-run summary | — | — | `run/99-all-runs-summary.md` |
+
+*Table 7.13. GKE incremental-path runs of 2026-12-14. Source: `.local-data/m6-cloud-h/` (README, `*.env`, run directories).*
+
+### 7.10.3 Reproduction
+
+Each run is a fresh, isolated set of identifiers (bootstrap, ledger, stream, epoch, Silver and Gold namespaces)
+selected by an env file (`.local-data/m6-cloud-h/h2.env`, `h3.env`, …). It is driven by
+`.local-data/m6-cloud-h/run.sh` through the steps `freeze → bootstrap → handoff → live → feed → collect`, with the
+gate (`gate.sh`) checking that both applications hold their executors before the feeder starts. Checkpoints and Spark
+event logs live on the pods' `/work` `emptyDir`; the runs are experiments, not a service.
+
+### 7.10.4 The Shared Driver Service Fix
+
+The concurrent-driver defect and its fix are recorded in item 5 of §7.9 and in Chapter 5, §5.12.1. Its configuration
+consequence (Table 2.7) is that **at most one Spark driver per namespace may carry the `spark-driver` Service label**.
+Every other concurrent driver must advertise its pod IP, which the NetworkPolicy admits by the `component=driver` label.

@@ -1,0 +1,14 @@
+\begin{tikzpicture}
+\node[box=3.6cm] (SIL) at (0,0) {\textbf{Canonical Silver}\\(VALID rows only)};
+\node[box=3.6cm, fill=storefill] (OCC) at (4.8,0) {\textbf{Quarter-hour tables (96/day)}\\occ · evidence · event counts · coords};
+\node[box=3.6cm, fill=decfill] (GAP) at (9.6,0) {\textbf{Gap algorithm (cells\_distinct)}\\count u in q ∈ [T−W, T)\\iff prev\_q(u) < T−W};
+\node[box=3.6cm] (ASM) at (9.6,-3.0) {\textbf{Endpoint assembler}\\15m · 1h · 24h\\(window-scoped quality applied)};
+\node[box=3.6cm] (BASE) at (4.8,-3.0) {\textbf{28-day baseline}\\T − k·24h, k = 1…28\\support ≥ 7, N > 0};
+\node[box=3.6cm, fill=storefill] (BRST) at (0,-3.0) {\textbf{Burst score \& ranking}\\sparse outputs};
+\draw[arr] (SIL) -- (OCC);
+\draw[arr] (OCC) -- (GAP);
+\draw[arr] (GAP) -- (ASM);
+\draw[arr] (ASM) -- (BASE);
+\draw[arr] (BASE) -- (BRST);
+\draw[arr] (OCC.south east) -- (ASM.north west);
+\end{tikzpicture}

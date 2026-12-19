@@ -1,0 +1,19 @@
+\begin{tikzpicture}
+\node[box=4.2cm] (W) at (0,0) {Window (T, W) = [T−W, T)};
+\node[dec=4.6cm] (R1) at (0,-1.8) {(a) Any required slot in the window\\missing or not consumed?};
+\node[dec=4.6cm] (R2) at (0,-3.9) {(b) Any parser or type reject\\attributed to a slot in the window?};
+\node[dec=4.6cm] (R3) at (0,-6.1) {(c) Any DISPUTED row overlapping the window\\(incl. a disputed event's mentions)?};
+\node[box=6.0cm, fill=storefill] (DEG) at (8.0,-3.9) {\textbf{INCOMPLETE\_OR\_DEGRADED}\\excluded from ranking and future baselines};
+\node[dec=3.2cm] (OK) at (0,-8.3) {Support n ≥ 7,\\x ≥ 10, excess ≥ 5?};
+\node[box=2.6cm, fill=boxfill] (RNK) at (-3.6,-10.3) {\textbf{RANKED}};
+\node[box=4.8cm] (INS) at (4.0,-10.3) {\textbf{INSUFFICIENT\_HISTORY}\\(or below volume threshold)};
+\draw[arr] (W) -- (R1);
+\draw[arr] (R1) -- node[elabel, right] {No} (R2);
+\draw[arr] (R2) -- node[elabel, right] {No} (R3);
+\draw[arr] (R3) -- node[elabel, right] {No} (OK);
+\draw[arr] (R1.east) -| node[elabel, pos=0.25, above] {Yes} (DEG.north);
+\draw[arr] (R2.east) -- node[elabel, above] {Yes} (DEG.west);
+\draw[arr] (R3.east) -| node[elabel, pos=0.25, below] {Yes} (DEG.south);
+\draw[arr] (OK.west) -| node[elabel, pos=0.25, above] {Yes} (RNK.north);
+\draw[arr] (OK.east) -| node[elabel, pos=0.25, above] {No} (INS.north);
+\end{tikzpicture}

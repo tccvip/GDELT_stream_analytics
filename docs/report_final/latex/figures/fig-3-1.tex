@@ -1,0 +1,36 @@
+\begin{tikzpicture}
+\node[actor=3.00cm] (GD) at (0.00,0) {GDELT 2.0 Portal};
+\node[actor=3.00cm] (ING) at (4.20,0) {Ingestion Job};
+\node[actor=3.00cm] (GCS) at (8.40,0) {GCS Bronze\\(create-only)};
+\node[actor=3.00cm] (PG) at (12.60,0) {PostgreSQL\\(control \& slot ledger)};
+\node[actor=3.00cm] (K) at (16.80,0) {Kafka\\(events · mentions · gkg)};
+\begin{scope}[on background layer]
+\draw[life] (GD.south) -- (0.00,-17.94);
+\draw[life] (ING.south) -- (4.20,-17.94);
+\draw[life] (GCS.south) -- (8.40,-17.94);
+\draw[life] (PG.south) -- (12.60,-17.94);
+\draw[life] (K.south) -- (16.80,-17.94);
+\end{scope}
+\draw[msg] (4.20,-1.77) -- node[mlabel=3.80cm] {\textbf{1}\enspace Discover files (coverage plan / lastupdate*.txt)} (0.00,-1.77);
+\draw[rmsg] (0.00,-2.94) -- node[mlabel=3.80cm] {\textbf{2}\enspace File URLs, sizes, upstream MD5} (4.20,-2.94);
+\draw[msg] (4.20,-3.81) -- node[mlabel=3.80cm] {\textbf{3}\enspace Download ZIP archive} (0.00,-3.81);
+\draw[msg] (4.20,-4.31) -- ++(0.45,0) -- ++(0,-0.4) -- ++(-0.45,0);
+\node[selflabel=3.20cm] at (4.75,-4.51) {\textbf{4}\enspace Verify MD5 and ZIP structure, compute SHA-256};
+\draw[msg] (4.20,-6.68) -- node[mlabel=3.80cm] {\textbf{5}\enspace Upload ZIP (if\_generation\_match=0, SHA-256 metadata)} (8.40,-6.68);
+\node[frametag] at (3.10,-7.03) {alt};
+\node[framecond] at (3.89,-7.03) {[Object already exists]};
+\draw[rmsg] (8.40,-8.20) -- node[mlabel=3.80cm] {\textbf{6}\enspace 412 Precondition Failed} (4.20,-8.20);
+\draw[msg] (4.20,-9.67) -- node[mlabel=3.80cm] {\textbf{7}\enspace Read existing SHA-256 (reuse if identical, fail if different)} (8.40,-9.67);
+\draw[frame, dashed] (3.10,-9.97) -- (9.50,-9.97);
+\node[framecond] at (3.15,-9.97) {[Created]};
+\draw[rmsg] (8.40,-11.44) -- node[mlabel=3.80cm] {\textbf{8}\enspace 200 OK (generation pinned)} (4.20,-11.44);
+\draw[frame] (3.10,-7.03) rectangle (9.50,-11.84);
+\draw[msg] (4.20,-12.66) -- node[mlabel=3.80cm] {\textbf{9}\enspace Write source manifest} (8.40,-12.66);
+\draw[msg] (4.20,-13.53) -- node[mlabel=8.00cm] {\textbf{10}\enspace Register file version; slot ledger = ACQUIRED} (12.60,-13.53);
+\node[frametag] at (3.10,-13.88) {opt};
+\node[framecond] at (3.89,-13.88) {[Incremental / replay path]};
+\draw[msg] (4.20,-15.05) -- node[mlabel=12.20cm] {\textbf{11}\enspace Produce rows (idempotent producer, acks=all)} (16.80,-15.05);
+\draw[msg] (4.20,-15.92) -- node[mlabel=12.20cm] {\textbf{12}\enspace flush() --- fail closed on any unresolved delivery} (16.80,-15.92);
+\draw[msg] (4.20,-17.09) -- node[mlabel=8.00cm] {\textbf{13}\enspace Write completion marker (offset ranges, digest, rejects); PUBLISHED} (12.60,-17.09);
+\draw[frame] (3.10,-13.88) rectangle (17.90,-17.49);
+\end{tikzpicture}

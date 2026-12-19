@@ -1,0 +1,225 @@
+% Generated from FINAL_REPORT_CONCISE.md; edit the Markdown or this file consistently.
+\chapter{Windowed Analytics and Exact Burst Detection}\label{ch:4}
+
+Chapter 3 defined what is stored; this chapter defines what is computed from it. The streaming and recovery machinery in Chapter 5 exists to keep these exact values correct under replay and failure.
+
+\section{Mandatory Metrics and a Worked Example}\label{sec:4.1}
+
+Every metric is evaluated over a declared canonical Silver population, a half-open interval \texttt{[T − W,\allowbreak{} T)} and a pinned policy version. Four rules apply:
+
+\begin{itemize}
+\item records are filtered to the interval \textbf{before} distinct identities are taken;
+\item disputed and invalid rows are excluded, with explicit counts;
+\item missing optional dimensions go to an \texttt{unknown} bucket;
+\item partial windows disclose their coverage and never pass as complete zeros.
+\end{itemize}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.660\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.500\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.840\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Mandatory metrics A01–A07]{Mandatory metrics A01–A07.}\label{tab:4.1}\\
+\toprule
+\bfseries Metric & \bfseries Definition, Grain and Formula & \bfseries Denominator and Edge Cases \\
+\midrule
+\endfirsthead
+\multicolumn{3}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Metric & \bfseries Definition, Grain and Formula & \bfseries Denominator and Edge Cases \\
+\midrule
+\endhead
+\midrule
+\multicolumn{3}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+\textbf{A01} Event activity by country and time & $n_c = \lvert\{\text{event\_id with ActionGeo\_CountryCode} = c\}\rvert$ by \texttt{DATEADDED}; total $E = \sum_c n_c + n_{\text{unknown}}$ & Counts sum exactly to $E$; \texttt{unknown} kept explicitly \\
+\textbf{A02} Event-category distribution & $\text{share}_k = n_k / E$ by root, base or full CAMEO code & Hierarchy levels never mixed; at $E = 0$ shares are \texttt{unavailable} \\
+\textbf{A03} Emerging themes and entities & For label $d$: $x_d = \lvert\{\text{doc} : d \in \text{labels(doc)}\}\rvert$, share $p_d = x_d / N$ & $N$ = eligible documents, \textbf{including} those with no labels; $\sum_d x_d$ may exceed $N$ \\
+\textbf{A04} Media-attention trends & Per event $m_e$ = distinct (event, document) pairs; $M = \sum_e m_e$; $A$ = distinct documents & One article mentioning two events adds 2 to $M$ and 1 to $A$ \\
+\textbf{A05} Geographic concentration & Known-country total $K$; share $s_c = n_c / K$; $\text{HHI} = \sum_c s_c^2$; coverage $K/E$ & At $K = 0$ shares and HHI are \texttt{unavailable} \\
+\textbf{A06} Rolling views & A01–A05 and A07 for $W \in \{15\text{ min}, 1\text{ h}, 24\text{ h}\}$ at every aligned 15-min end $T$ & Tumbling buckets do not satisfy A06 \\
+\textbf{A07} Relative-attention burst ranking & 28-day baseline and burst score (\S\ref{sec:4.3}) on A03's $(x_d, N)$ & Answers \emph{``Which topics increased most strongly?''} \\
+\end{xltabular}
+}
+
+An oracle that shares code with the pipeline cannot catch a shared-code bug, so a \textbf{hand-computed fixture} at \texttt{T =\allowbreak{} 01:00} is checked independently:
+
+\begin{itemize}
+\item \emph{Events:} ID 1 at 00:00 (US, root 01); ID 2 at 00:15 (US, root 14); ID 3 at 00:45 (unknown, root 14). An event at exactly 01:00 is excluded by the half-open bound.
+\item \emph{Mentions:} (1, A) at 00:00 and 00:15; (2, A) at 00:15; (2, B) at 00:45.
+\item \emph{GKG:} doc A at 00:00 and 00:15 (theme X, person P); doc B at 00:45 (themes X, Y; person P; org O); doc C at 00:45 (no labels).
+\end{itemize}
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.597\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.302\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.273\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.828\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Hand-computed acceptance fixture (symbolic, not sampled news)]{Hand-computed acceptance fixture (symbolic, not sampled news).}\label{tab:4.2}\\
+\toprule
+\bfseries Metric Group & \bfseries Expected 15m \texttt{[00:45,\allowbreak{} 01:00)} & \bfseries Expected 1h \texttt{[00:00,\allowbreak{} 01:00)} & \bfseries Expected 24h \\
+\midrule
+\endfirsthead
+\multicolumn{4}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Metric Group & \bfseries Expected 15m \texttt{[00:45,\allowbreak{} 01:00)} & \bfseries Expected 1h \texttt{[00:00,\allowbreak{} 01:00)} & \bfseries Expected 24h \\
+\midrule
+\endhead
+\midrule
+\multicolumn{4}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+A01 / A02 & $E = 1$ (unknown 1); root 14 = 1.0 & $E = 3$ (US 2, unknown 1); roots 01 = 1/3, 14 = 2/3 & Same as 1h \\
+A05 & $K = 0$; shares and HHI \texttt{unavailable}; coverage 0 & $K = 2$; coverage 2/3; HHI = 1.0 & Same as 1h \\
+A04 & $M = 1$, $A = 1$ & $M = 3$, $A = 2$ (repeat (1, A) collapsed) & Same as 1h \\
+A03 & $N = 2$ (B, C); X = 1, Y = 1, P = 1, O = 1 & $N = 3$; X = 2, Y = 1, P = 2, O = 1 (doc A counted once) & Same as 1h \\
+\end{xltabular}
+}
+
+\section{Exact Distinct Counting: Quarter Cells and the Gap Algorithm}\label{sec:4.2}
+
+\begin{plainterms}
+\textbf{In plain terms:} ``how many different documents mentioned theme X in the last hour?'' cannot be answered by adding four 15-minute answers. In the fixture, doc A mentions X in both \texttt{[00:00,\allowbreak{} 00:15)} and \texttt{[00:15,\allowbreak{} 00:30)}. Summing per-quarter counts gives X = 3, but only two documents (A and B) mention X: the true answer is 2. \textbf{Distinct counts are not additive over time}, so one document must be counted once per window, however many quarters it appears in.
+\end{plainterms}
+
+Sketches such as HyperLogLog avoid storing membership, but their estimation error changes published rankings and breaks exact oracle parity, so they were rejected. Instead, rows are aggregated once into quarter-hour cells, and every window is assembled from the 1, 4 or 96 cells it covers. The three widths are computed and published independently.
+
+\begin{figure}[htbp]
+\centering
+\begin{adjustbox}{max width=\linewidth, max totalheight=0.78\textheight}
+\input{figures/fig-4-1.tex}
+\end{adjustbox}
+\caption[15-minute, 1-hour and 24-hour sliding windows assembled from quarter-hour cells]{15-minute, 1-hour and 24-hour sliding windows assembled from quarter-hour cells.}\label{fig:4.1}
+\end{figure}
+
+\textbf{The gap algorithm} turns ``count each item once per window'' into a single pass:
+
+\begin{enumerate}
+\item For each occurrence of item \emph{u} in quarter \emph{q}, record the previous quarter in which \emph{u} appeared, \texttt{prev\_\allowbreak{}q(u)}.
+\item That occurrence is the \textbf{first appearance of \emph{u} inside \texttt{[T − W,\allowbreak{} T)}} exactly when \texttt{prev\_\allowbreak{}q(u) < T − W} (or \emph{u} never appeared before). An earlier appearance outside the window does not count, and an earlier one inside the window means this one is a repeat.
+\item Counting only first appearances gives the exact distinct count for any window, from cells alone, with no \texttt{COUNT(DISTINCT)} over raw rows.
+\end{enumerate}
+
+In the fixture's 1-hour window, doc A's 00:15 occurrence has \texttt{prev\_\allowbreak{}q =\allowbreak{} 00:00}, which is inside the window. That occurrence is skipped, so X = 2.
+
+\begin{figure}[htbp]
+\centering
+\begin{adjustbox}{max width=\linewidth, max totalheight=0.78\textheight}
+\input{figures/fig-4-2.tex}
+\end{adjustbox}
+\caption[Gold pipeline from canonical Silver to sparse burst rankings]{Gold pipeline from canonical Silver to sparse burst rankings.}\label{fig:4.2}
+\end{figure}
+
+\section{Baseline, Burst Score, and Window-Scoped Quality}\label{sec:4.3}
+
+For a label $d$ in a complete, quality-passing window ending at $T$, let $x$ be its distinct-document count, $N > 0$ the eligible document total and $p = x/N$ its share. The baseline collects every valid same-width window ending at $T - k \cdot 24\text{h}$, $k = 1 \dots 28$, under three rules:
+
+\begin{itemize}
+\item incomplete windows and windows with $N = 0$ are excluded;
+\item a valid prior window without $d$ counts as $p_k = 0$;
+\item missing source files are never treated as zero observations.
+\end{itemize}
+
+With sample mean $\mu$ and standard deviation $s$ of the $n$ eligible $p_k$:
+
+\[
+\text{Expected} = N \mu, \qquad \text{Excess} = x - N \mu, \qquad \text{Lift} = \frac{p + \varepsilon}{\mu + \varepsilon} - 1, \qquad \text{Burst score} = \frac{p - \mu}{\max(s, \sigma_{\text{floor}})}
+\]
+
+Eligible labels rank by descending burst score, then excess, then a stable identifier. Labels with fewer than 7 supporting windows are marked \texttt{INSUFFICIENT\_\allowbreak{}HISTORY}, which effectively forms a new-topic list.
+
+{\small\setlength{\tabcolsep}{4.0pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=1.159\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.653\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=1.188\hsize\linewidth=\hsize\raggedright\arraybackslash}X@{}}
+\caption[Baseline and burst parameters]{Baseline and burst parameters. They are tunable hypotheses, not calibrated significance tests.}\label{tab:4.3}\\
+\toprule
+\bfseries Parameter & \bfseries Value & \bfseries Role \\
+\midrule
+\endfirsthead
+\multicolumn{3}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Parameter & \bfseries Value & \bfseries Role \\
+\midrule
+\endhead
+\midrule
+\multicolumn{3}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Lookback $k$ & 1…28 days & Same time of day; no future leakage \\
+Minimum support $n$ & ≥ 7 & Eligible prior windows with $N > 0$ \\
+Smoothing $\varepsilon$ / standard-deviation floor $\sigma_{\text{floor}}$ & 1e-4 / 1e-4 & Stabilize lift and score near zero \\
+Minimum count $x$ / minimum excess & ≥ 10 / ≥ 5 & Filter low-volume noise \\
+\end{xltabular}
+}
+
+\textbf{Quality is judged per window.} The legacy policy marked \emph{every} window incomplete when one rejected row appeared anywhere, so nothing could ever rank. The \textbf{window-scoped quality policy} degrades a window only when a defect overlaps its own interval. Once the defect slides out of the window, later windows become eligible again.
+
+\begin{figure}[htbp]
+\centering
+\begin{adjustbox}{max width=\linewidth, max totalheight=0.78\textheight}
+\input{figures/fig-4-3.tex}
+\end{adjustbox}
+\caption[Window-scoped quality decision]{Window-scoped quality decision.}\label{fig:4.3}
+\end{figure}
+
+On real data, measured locally, the policy marked exactly the predicted 145,257 of 211,116 window rows as quality-complete. A parser-rejected row has no parsed timestamp, so it is attributed to its file's slot; this is a disclosed assumption, not a proven invariant.
+
+\section{Sparse Outputs and Real-Data Burst Analysis}\label{sec:4.4}
+
+Two output contracts remove redundant rows without changing a single value:
+
+\begin{itemize}
+\item \textbf{Sparse output contract.} \texttt{baselines} and \texttt{bursts} omit zero-count rows, which can never rank. A deterministic densifier rebuilds the dense form for oracle checks.
+\item \textbf{Natural bootstrap cadence.} A window is emitted only when $T$ is a multiple of its width. This cuts bootstrap endpoints from 288 to 121 per day.
+\begin{itemize}
+\item Every baseline end \texttt{T − k·24h} shares the same time-of-day alignment, so every emitted value is identical to its full-cadence counterpart.
+\item Quarter tables stay at 96 per day, so the live path, which runs at full cadence, can assemble any endpoint.
+\end{itemize}
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\begin{adjustbox}{max width=\linewidth, max totalheight=0.78\textheight}
+\input{figures/fig-4-4.tex}
+\end{adjustbox}
+\caption[Natural bootstrap cadence versus full live cadence]{Natural bootstrap cadence versus full live cadence.}\label{fig:4.4}
+\end{figure}
+
+The 9-day cloud bootstrap supplies the ≥ 7 days of history that ranking needs; it wrote 18,537,290 burst rows. A read-only query of its Gold tables returned the top 10:
+
+{\scriptsize\setlength{\tabcolsep}{2.5pt}\renewcommand{\arraystretch}{1.15}
+\begin{xltabular}{\linewidth}{@{}>{\hsize=0.611\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=1.728\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=1.286\hsize\linewidth=\hsize\raggedright\arraybackslash}X>{\hsize=0.733\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=0.904\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=1.101\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=0.856\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=0.789\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=0.978\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=0.789\hsize\linewidth=\hsize\raggedleft\arraybackslash}X>{\hsize=1.224\hsize\linewidth=\hsize\raggedleft\arraybackslash}X@{}}
+\caption[Top-10 \texttt{RANKED} bursts in the 9-day cloud bootstrap (GKE, queried \mbox{2026-12-14}), ordered by score, then excess]{Top-10 \texttt{RANKED} bursts in the 9-day cloud bootstrap (GKE, queried \mbox{2026-12-14}), ordered by score, then excess.}\label{tab:4.4}\\
+\toprule
+\bfseries Rank & \bfseries Label (Kind) & \bfseries Window \texttt{(T,\allowbreak{} W)} & \bfseries Count $x$ & \bfseries Share $p$ & \bfseries Expected $N\mu$ & \bfseries Excess & \bfseries Lift & \bfseries Support $n$ & \bfseries Burst Score & \bfseries Source Diversity \\
+\midrule
+\endfirsthead
+\multicolumn{11}{@{}l}{\footnotesize\emph{Table~\thetable\ (continued)}}\\
+\toprule
+\bfseries Rank & \bfseries Label (Kind) & \bfseries Window \texttt{(T,\allowbreak{} W)} & \bfseries Count $x$ & \bfseries Share $p$ & \bfseries Expected $N\mu$ & \bfseries Excess & \bfseries Lift & \bfseries Support $n$ & \bfseries Burst Score & \bfseries Source Diversity \\
+\midrule
+\endhead
+\midrule
+\multicolumn{11}{r@{}}{\footnotesize\emph{continued on next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+1 & schibsted (organization) & \mbox{2026-12-11} 06:30, 15m & 87 & 0.02974 & 0.0 & 87.0 & 297.44 & 7 & 297.44 & 1 \\
+2 & don mclean (person) & \mbox{2026-12-11} 02:30, 15m & 50 & 0.02206 & 0.0 & 50.0 & 220.56 & 7 & 220.56 & 43 \\
+3 & don mclean (person) & \mbox{2026-12-11} 02:15, 15m & 47 & 0.02156 & 0.0 & 47.0 & 215.60 & 7 & 215.60 & 41 \\
+4 & buddy holly (person) & \mbox{2026-12-11} 02:15, 15m & 39 & 0.01789 & 0.0 & 39.0 & 178.90 & 7 & 178.90 & 34 \\
+5 & kirt webster (person) & \mbox{2026-12-11} 02:15, 15m & 36 & 0.01651 & 0.0 & 36.0 & 165.14 & 7 & 165.14 & 30 \\
+6 & buddy holly (person) & \mbox{2026-12-11} 02:30, 15m & 37 & 0.01632 & 0.0 & 37.0 & 163.21 & 7 & 163.21 & 33 \\
+7 & ritchie valens (person) & \mbox{2026-12-11} 02:15, 15m & 35 & 0.01606 & 0.0 & 35.0 & 160.55 & 7 & 160.55 & 30 \\
+8 & ritchie valens (person) & \mbox{2026-12-11} 02:30, 15m & 34 & 0.01500 & 0.0 & 34.0 & 149.98 & 7 & 149.98 & 30 \\
+9 & board of health (organization) & \mbox{2026-12-11} 02:15, 15m & 32 & 0.01468 & 0.0 & 32.0 & 146.79 & 7 & 146.79 & 1 \\
+10 & shahidul mannan (person) & \mbox{2026-12-11} 02:15, 15m & 32 & 0.01468 & 0.0 & 32.0 & 146.79 & 7 & 146.79 & 1 \\
+\end{xltabular}
+}
+
+\textbf{Reading the table critically.}
+
+\begin{itemize}
+\item \textbf{A real event surfaces.} Ranks 2–8 are one news story carried by many outlets, the death of Don McLean.
+\item \textbf{Scores are floor-driven.} Every expected count is 0: these labels were absent from all 7 training windows. The score is therefore share ÷ the 10⁻⁴ floor, which equals the lift. The top 10 are labels that were new to this time of day and suddenly appeared in ≥ 10 documents.
+\item \textbf{Single-source inflation.} Ranks 1, 9 and 10 come from a single source; all 87 documents behind rank 1 come from one site. A minimum source-diversity rule is an obvious refinement.
+\item \textbf{Only 15-minute windows rank yet.} At 1h and 24h, every row is still \texttt{INSUFFICIENT\_\allowbreak{}HISTORY} or \texttt{INCOMPLETE\_\allowbreak{}OR\_\allowbreak{}DEGRADED}.
+\item \textbf{The drill-down is consistent.} For every row, the distinct evidence documents equal $x$.
+\end{itemize}

@@ -1,0 +1,52 @@
+% Generated from FINAL_REPORT_CONCISE.md; edit the Markdown or this file consistently.
+\chapter*{Executive Summary}
+\addcontentsline{toc}{chapter}{Executive Summary}
+\markboth{Executive Summary}{Executive Summary}
+\label{ch:exec}
+
+\textbf{Thesis: data contracts first; latency optimization strictly through redundant-work elimination.}
+
+The platform answers one question about global news: \emph{which topics increased most strongly in the latest window relative to historical behavior?} Before optimizing anything, we fixed explicit contracts at every layer:
+
+\begin{itemize}
+\item every source row accounted for;
+\item deterministic identities;
+\item create-only raw storage;
+\item receipted, atomic table commits;
+\item a single serialized writer.
+\end{itemize}
+
+Every control fails closed. Performance was then recovered only by removing work that the contracts proved redundant, and each such change had to match an independent reference at exact (0/0) parity. No change was accepted on an approximation.
+
+\textbf{System.} GDELT 2.0 (Events, Mentions, GKG) flows into create-only Bronze on Google Cloud Storage (GCS), then through Kafka and Spark (batch and Structured Streaming) into Apache Iceberg Silver and Gold, with PostgreSQL as the control plane. One transformation codebase serves two paths:
+
+\begin{itemize}
+\item a \textbf{historical bootstrap} that reads Bronze directly;
+\item a \textbf{live path} that takes over at a fixed watermark through a serialized handoff.
+\end{itemize}
+
+Distinct counts over 15-minute, 1-hour and 24-hour sliding windows are exact, computed with a gap algorithm over quarter-hour cells. Everything runs on Google Kubernetes Engine (GKE) with two independent worker nodes.
+
+\textbf{Headline findings (measured on GKE unless stated).}
+
+\begin{enumerate}
+\item \textbf{Exact at cloud scale.} A 2-day bootstrap (2.73 GB compressed; 8.75 GB uncompressed) matched the reference oracle with 0/0 differences across 779,541 window rows and all three widths. A 9-day bootstrap (11.07 GB compressed; 35.55 GB of uncompressed TSV) passed every integrity check, without an oracle run, and produced the first ranked bursts on real data.
+\item \textbf{Repeatable live streaming.} Four live runs varied workers, input rate and an injected fault. All four converged to the same 94,771 Silver rows and identical row counts in all eight Gold tables, with zero final Kafka lag.
+\item \textbf{Fault tolerant.} Killing a Spark worker mid-batch lost no records and produced no duplicate outputs, even though Spark re-read 11,560 input rows. \emph{Execution} was at-least-once; the \emph{resulting state} was effectively-once.
+\item \textbf{Throughput headroom, freshness shortfall.} The live path kept up with 15× the real GDELT rate, yet publish-to-Gold latency is 11–12 minutes against a 120 s objective, and scale-out is sub-linear (S(2) = 1.17). Both have one cause: fixed per-batch and per-publication coordination cost.
+\item \textbf{Optimization without approximation.} Every change below passed exact parity:
+\begin{itemize}
+\item natural output cadence: window rows 123.8 M → 7.2 M (GKE);
+\item thin Silver index: −73.8\% Silver bytes and −90.0\% bulk shuffle (local);
+\item selective GKG retention: −77.9\% canonical GKG bytes (local);
+\item lean Gold persistence: −24.5\% runtime (local).
+\end{itemize}
+\end{enumerate}
+
+\textbf{Key limitations.}
+
+\begin{itemize}
+\item The 120 s freshness objective is not met, and end-to-end latency percentiles are not yet instrumented.
+\item No oracle has been run on the GKE stream output or on the 9-day bootstrap. Only a worker kill was injected on GKE (n = 1).
+\item Release-gated serving is designed but not built. Scale is bounded by a 2-node quota. The largest corpus is 11.07 GB of compressed archives, 55\% of the 20 GB lower bound on that basis; its 35.55 GB of uncompressed TSV, decompressed and parsed by Spark, lies within the 20–100 GB range, but it has no oracle comparison.
+\end{itemize}

@@ -1,0 +1,26 @@
+% Slide-only simplification of report Fig. 2.1 (same components and paths; the full figure is too tall for a 16:9 slide).
+\begin{tikzpicture}[node distance=5mm and 6mm]
+\node[box=2.1cm] (SRC) {\textbf{GDELT 2.0}\\6 feeds × 15-min slots};
+\node[box=2.1cm, right=of SRC] (ING) {\textbf{Ingestion}\\SHA-256 verify\\manifests};
+\node[store=2.2cm, right=of ING] (BR) {\textbf{Bronze (GCS)}\\create-only\\raw ZIPs};
+\node[box=2.4cm, above right=3mm and 7mm of BR] (BS) {\textbf{(1) Bootstrap}\\Spark batch over [start, W)\\bypasses Kafka};
+\node[box=2.4cm, below right=3mm and 7mm of BR] (K) {\textbf{(2) Kafka}\\idempotent, acks=all\\PUBLISHED marker};
+\node[box=2.6cm, right=6mm of K] (SS) {\textbf{Structured Streaming}\\Silver · checkpoint\\+ Gold driver (frozen plans)};
+\node[box=2.6cm, fill=decfill, right=6mm of BS] (W) {\textbf{Serialized writer}\\shared codebase\\one writer per domain};
+\node[store=2.6cm, right=of W] (ICE) {\textbf{Iceberg on GCS}\\Silver · Gold\\commit receipts};
+\node[store=2.4cm, below=of ICE] (CH) {\textbf{ClickHouse}\\release-gated (designed)};
+\node[box=2.4cm, below=of CH] (GR) {\textbf{Grafana}\\released views only};
+\node[store=3.2cm, below=8mm of ING] (PG) {\textbf{PostgreSQL}\\catalog · slot ledger · receipts};
+\draw[arr] (SRC) -- (ING);
+\draw[arr] (ING) -- (BR);
+\draw[arr] (BR) -- (BS);
+\draw[arr] (BR) -- node[elabel, below, sloped] {replay} (K);
+\draw[arr] (K) -- (SS);
+\draw[arr] (BS) -- (W);
+\draw[arr] (SS.north) -- (W.south);
+\draw[arr] (W) -- (ICE);
+\draw[arr] (ICE) -- (CH);
+\draw[arr] (CH) -- (GR);
+\draw[darr] (ING) -- (PG);
+\draw[darr] (SS.south) -- ++(0,-0.35) -| (PG.south);
+\end{tikzpicture}
