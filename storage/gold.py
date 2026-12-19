@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import math
+import os
 import re
 
 from storage.control import FINISHED, now, canonical
@@ -15,7 +16,28 @@ from storage import repairs
 POLICY = 'm05-v1'
 # ADR-007 §7: window-scoped quality. Opt-in; m05-v1 stays the default legacy policy.
 QUALITY_POLICIES = ('m05-v1', 'm05-v2')
-WIDTHS = (15, 60, 1440)
+DEFAULT_WIDTHS = (15, 60, 1440)
+
+
+def gold_widths(value=None):
+    """Rolling widths in minutes. Opt-in E02 experiment flag BPRIME_GOLD_WIDTHS (comma-separated, e.g. "15" or
+    "60,1440") restricts Gold to a non-empty subset of DEFAULT_WIDTHS; unset means DEFAULT_WIDTHS. Fail-closed:
+    an empty, malformed, duplicate or unsupported value raises. The result keeps DEFAULT_WIDTHS order. Read once at
+    import (WIDTHS below), so set it before the process starts; outputs of a subset are experiment-only."""
+    if value is None:
+        value = os.environ.get('BPRIME_GOLD_WIDTHS')
+        if value is None:
+            return DEFAULT_WIDTHS
+    parts = [p.strip() for p in str(value).split(',')]
+    if not all(re.fullmatch(r'[0-9]+', p) for p in parts):
+        raise ValueError(f'BPRIME_GOLD_WIDTHS must be comma-separated integers from {DEFAULT_WIDTHS}: {value!r}')
+    widths = [int(p) for p in parts]
+    if len(set(widths)) != len(widths) or not set(widths) <= set(DEFAULT_WIDTHS):
+        raise ValueError(f'BPRIME_GOLD_WIDTHS must be a non-empty subset of {DEFAULT_WIDTHS} without duplicates: {value!r}')
+    return tuple(w for w in DEFAULT_WIDTHS if w in widths)
+
+
+WIDTHS = gold_widths()
 OUTPUTS = ('windows', 'baselines', 'bursts')
 
 
